@@ -32,7 +32,7 @@ jobs:
         uses: WildKernels/OnePlus_KernelSU_SUSFS/.github/actions/build-kernel@34eae44087999a2d5d1371b3fb1551fad711d32b
         with:
           op_config_json: >-
-            {"model":"OP13T-6.6.89","soc":"sun","branch":"wild/sm8750","manifest":"oneplus_13t_6.6.89_w.xml","android_version":"android15","kernel_version":"6.6","os_version":"A16","lto":"thin","zyc_compiler":"https://github.com/ZyCromerZ/Clang/releases/download/19.0.0git-20240723-release/Clang-19.0.0git-20240723.tar.gz","c_compiler":"kernel_platform/prebuilts/clang/host/linux-x86/clang-r510928/bin","rust_compiler":"","bindgen":"","rust_build":false,"disk_cleanup":false,"hmbird":true,"susfs":true,"opt":true,"ds":true,"bbg":true,"bbr":true,"bbr3":true,"ttl":true,"ip_set":true,"unicode":true,"ntsync":true,"sdp900ma":true,"blacklist_modules":"kernelsu,oplus_security_guard,oplus_qr_scan,oplus_score,oplus_vip_task,oplus_dns_cache,oplus_network_linkpower_module,oplus_data_module,oplus_secure_harden,oplus_security_keventupload,oplus_secure_guard_new,oplus_secure_guard,coresight_tpda,coresight_tgu,coresight_trace_noc,coresight_cti,coresight_qmi,coresight_dummy,coresight_remote_etm,coresight_tpdm,coresight_uetm,coresight_stm,coresight_tmc_sec,f_fs_ipc_log,qcom_iommu_debug,qti_battery_debug,rdbg,stm_heartbeat,stm_p_ost,stm_core,stm_ftrace,stm_console","uname":"OP-WILD"}
+            {"model":"OP13T-6.6.89","soc":"sun","branch":"wild/sm8750","manifest":"https://raw.githubusercontent.com/WildKernels/OnePlus_KernelSU_SUSFS/34eae44087999a2d5d1371b3fb1551fad711d32b/manifests/a15/oneplus_13t_v.xml","android_version":"android15","kernel_version":"6.6","os_version":"A16","lto":"thin","zyc_compiler":"https://github.com/ZyCromerZ/Clang/releases/download/19.0.0git-20240723-release/Clang-19.0.0git-20240723.tar.gz","c_compiler":"kernel_platform/prebuilts/clang/host/linux-x86/clang-r510928/bin","rust_compiler":"","bindgen":"","rust_build":false,"disk_cleanup":false,"hmbird":true,"susfs":true,"opt":true,"ds":true,"bbg":true,"bbr":true,"bbr3":true,"ttl":true,"ip_set":true,"unicode":true,"ntsync":true,"sdp900ma":true,"blacklist_modules":"kernelsu,oplus_security_guard,oplus_qr_scan,oplus_score,oplus_vip_task,oplus_dns_cache,oplus_network_linkpower_module,oplus_data_module,oplus_secure_harden,oplus_security_keventupload,oplus_secure_guard_new,oplus_secure_guard,coresight_tpda,coresight_tgu,coresight_trace_noc,coresight_cti,coresight_qmi,coresight_dummy,coresight_remote_etm,coresight_tpdm,coresight_uetm,coresight_stm,coresight_tmc_sec,f_fs_ipc_log,qcom_iommu_debug,qti_battery_debug,rdbg,stm_heartbeat,stm_p_ost,stm_core,stm_ftrace,stm_console","uname":"OP-WILD"}
           ksu_type: KSU
           ksu_branch_or_hash: ""
           susfs_commit_hash_or_branch: ""
@@ -47,15 +47,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          COMMON="$COMMON_KERNEL_FOLDER"
+          MODEL_DIR="$GITHUB_WORKSPACE/OP13T-6.6.89"
+          PLATFORM="$MODEL_DIR/kernel_platform"
+          COMMON="$PLATFORM/common"
           OUT="$COMMON/out"
-          PLATFORM="$KERNEL_PLATFORM_FOLDER"
           SRC="$GITHUB_WORKSPACE/airdrop"
           ART="$GITHUB_WORKSPACE/module-artifacts"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
           WONDER_HEADERS="$PLATFORM/vendor/oplus/kernel/wifi/wonder/include"
           test -s "$OUT/.config"
           test -s "$OUT/Module.symvers"
+          test -s "$OUT/arch/arm64/boot/Image"
           test -d "$WONDER_HEADERS"
           test -f "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c"
           mkdir -p "$ART"
