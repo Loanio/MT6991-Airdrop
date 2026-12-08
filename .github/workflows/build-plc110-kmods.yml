@@ -83,6 +83,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ccache
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
 
       - name: Build matching WildKernels kernel and ABI
         id: kernel
