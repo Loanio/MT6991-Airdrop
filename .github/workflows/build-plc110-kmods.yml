@@ -1,4 +1,4 @@
-name: Build PLC110 kernel modules
+name: Build Ace 5 Ultra kernel modules
 on:
   push:
     branches: [main]
@@ -10,7 +10,59 @@ permissions:
   contents: read
 
 jobs:
+  seed-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: Seed pinned WildKernels source archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="toolchain-cache"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "WildKernels toolchain cache" --notes "Source archives required by the pinned WildKernels build."
+          CACHE_DIR="$RUNNER_TEMP/wild-cache"
+          mkdir -p "$CACHE_DIR"
+          declare -a uploads=()
+          fetch_asset() {
+            local asset="$1" url="$2" file="$CACHE_DIR/$1"
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q ".assets[].name" | grep -Fxq "$asset"; then
+              echo "Cache asset already present: $asset"
+              return
+            fi
+            curl --fail --show-error --location --retry 5 --retry-delay 3 "$url" -o "$file"
+            local size
+            size=$(stat -c %s "$file")
+            if [ "$size" -gt 1800000000 ]; then
+              python3 - "$file" "$asset" "$CACHE_DIR" <<'PY'
+          import pathlib, sys
+          source, asset, destination = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+          with source.open("rb") as stream:
+              index = 0
+              while chunk := stream.read(1_700_000_000):
+                  suffix = chr(ord("a") + index)
+                  (destination / f"{asset}.part{suffix}").write_bytes(chunk)
+                  index += 1
+          source.unlink()
+          PY
+              for part in "$CACHE_DIR/$asset".part?; do uploads+=("$part"); done
+            else
+              uploads+=("$file")
+            fi
+          }
+          fetch_asset "build-tools-434f141b6d22a773a163fa9c707b19b4d254d989.tar.gz" "https://git.codelinaro.org/clo/la/kernel/prebuilts/build-tools/-/archive/434f141b6d22a773a163fa9c707b19b4d254d989/build-tools-434f141b6d22a773a163fa9c707b19b4d254d989.tar.gz"
+          fetch_asset "clang-b099698c583b8361ca771f3cc8d6af6f729f39b3.tar.gz" "https://git.codelinaro.org/clo/la/kernelplatform/prebuilts-master/clang/host/linux-x86/-/archive/b099698c583b8361ca771f3cc8d6af6f729f39b3/clang-host-linux-x86-b099698c583b8361ca771f3cc8d6af6f729f39b3.tar.gz"
+          fetch_asset "AnyKernel3-0b46673ae91aee8d60bd6ee257b4d56d3f6a0114.tar.gz" "https://github.com/WildKernels/AnyKernel3/archive/0b46673ae91aee8d60bd6ee257b4d56d3f6a0114.tar.gz"
+          if [ "${#uploads[@]}" -gt 0 ]; then gh release upload "$TAG" "${uploads[@]}" --repo "$GITHUB_REPOSITORY" --clobber; fi
+          rm -rf "$CACHE_DIR"
+
   build-kmods:
+    needs: seed-cache
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -32,7 +84,7 @@ jobs:
         uses: WildKernels/OnePlus_KernelSU_SUSFS/.github/actions/build-kernel@34eae44087999a2d5d1371b3fb1551fad711d32b
         with:
           op_config_json: >-
-            {"model":"OP13T-6.6.89","soc":"sun","branch":"wild/sm8750","manifest":"https://raw.githubusercontent.com/WildKernels/OnePlus_KernelSU_SUSFS/34eae44087999a2d5d1371b3fb1551fad711d32b/manifests/a15/oneplus_13t_v.xml","android_version":"android15","kernel_version":"6.6","os_version":"A16","lto":"thin","zyc_compiler":"https://github.com/ZyCromerZ/Clang/releases/download/19.0.0git-20240723-release/Clang-19.0.0git-20240723.tar.gz","c_compiler":"kernel_platform/prebuilts/clang/host/linux-x86/clang-r510928/bin","rust_compiler":"","bindgen":"","rust_build":false,"disk_cleanup":false,"hmbird":true,"susfs":true,"opt":true,"ds":true,"bbg":true,"bbr":true,"bbr3":true,"ttl":true,"ip_set":true,"unicode":true,"ntsync":true,"sdp900ma":true,"blacklist_modules":"kernelsu,oplus_security_guard,oplus_qr_scan,oplus_score,oplus_vip_task,oplus_dns_cache,oplus_network_linkpower_module,oplus_data_module,oplus_secure_harden,oplus_security_keventupload,oplus_secure_guard_new,oplus_secure_guard,coresight_tpda,coresight_tgu,coresight_trace_noc,coresight_cti,coresight_qmi,coresight_dummy,coresight_remote_etm,coresight_tpdm,coresight_uetm,coresight_stm,coresight_tmc_sec,f_fs_ipc_log,qcom_iommu_debug,qti_battery_debug,rdbg,stm_heartbeat,stm_p_ost,stm_core,stm_ftrace,stm_console","uname":"OP-WILD"}
+            {"model":"OP-ACE-5-ULTRA","soc":"dimensity9400","branch":"wild/mt6991","manifest":"https://raw.githubusercontent.com/WildKernels/OnePlus_KernelSU_SUSFS/34eae44087999a2d5d1371b3fb1551fad711d32b/manifests/a15/oneplus_ace5_ultra_v.xml","android_version":"android15","kernel_version":"6.6","os_version":"A15","lto":"thin","zyc_compiler":"","c_compiler":"kernel_platform/prebuilts/clang/host/linux-x86/clang-r510928/bin","rust_compiler":"","bindgen":"","rust_build":false,"disk_cleanup":false,"hmbird":true,"susfs":true,"opt":true,"ds":true,"bbg":true,"bbr":true,"bbr3":true,"ttl":true,"ip_set":true,"unicode":true,"ntsync":true,"sdp900ma":true,"blacklist_modules":"kernelsu,oplus_security_guard,oplus_qr_scan,oplus_score,oplus_vip_task,oplus_dns_cache,oplus_network_linkpower_module,oplus_data_module,oplus_secure_harden,oplus_security_keventupload,oplus_secure_guard_new,oplus_secure_guard,coresight_tpda,coresight_tgu,coresight_trace_noc,coresight_qmi,coresight_dummy,coresight_remote_etm,coresight_tpdm,coresight_uetm,coresight_stm,coresight_tmc_sec,f_fs_ipc_log,qcom_iommu_debug,qti_battery_debug,rdbg,stm_heartbeat,stm_p_ost,stm_core,stm_ftrace,stm_console,spmi_pmic_arb_debug","uname":"OP-WILD"}
           ksu_type: KSU
           ksu_branch_or_hash: ""
           susfs_commit_hash_or_branch: ""
@@ -47,7 +99,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          MODEL_DIR="$GITHUB_WORKSPACE/OP13T-6.6.89"
+          MODEL_DIR="$GITHUB_WORKSPACE/OP-ACE-5-ULTRA"
           PLATFORM="$MODEL_DIR/kernel_platform"
           COMMON="$PLATFORM/common"
           OUT="$COMMON/out"
@@ -111,7 +163,7 @@ jobs:
         shell: bash
         run: |
           cd "$GITHUB_WORKSPACE"
-          zip -9 -r airdrop-plc110-kmods.zip module-artifacts
+          zip -9 -r airdrop-ace5ultra-kmods.zip module-artifacts
 
       - name: Upload kernel module artifacts
         if: always() && steps.modules.outcome != 'skipped'
@@ -129,5 +181,5 @@ jobs:
         if: always() && steps.modules.outputs.coex_abi_failed == '1'
         shell: bash
         run: |
-          echo "::error::owly_coex.ko CRCs do not match the PLC110 kernel Module.symvers; its source or a matching build is required."
+          echo "::error::owly_coex.ko CRCs do not match the Ace 5 Ultra kernel Module.symvers; its source or a matching build is required."
           exit 1
