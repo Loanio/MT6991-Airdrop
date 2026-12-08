@@ -103,8 +103,21 @@ jobs:
           debug: true
           github_token: ${{ github.token }}
 
+      - name: Capture kernel failure log
+        if: always() && steps.kernel.outcome == 'failure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ART="$GITHUB_WORKSPACE/module-artifacts"
+          mkdir -p "$ART"
+          for log in "$COMMON_KERNEL_FOLDER/build.log" "$COMMON_KERNEL_FOLDER/install.log"; do
+            if [ -s "$log" ]; then cp "$log" "$ART/$(basename "$log")"; fi
+          done
+          if [ -s "$ART/build.log" ]; then tail -n 120 "$ART/build.log"; fi
+
       - name: Build modules and verify imported symbol CRCs
         id: modules
+        if: steps.kernel.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -168,7 +181,7 @@ jobs:
           echo "coex_abi_failed=$FAIL" >> "$GITHUB_OUTPUT"
 
       - name: Package module build results
-        if: always() && steps.modules.outcome != 'skipped'
+        if: always() && (steps.modules.outcome != 'skipped' || steps.kernel.outcome == 'failure')
         shell: bash
         run: |
           cd "$GITHUB_WORKSPACE"
@@ -178,9 +191,9 @@ jobs:
         if: always() && steps.modules.outcome != 'skipped'
         uses: actions/upload-artifact@v4
         with:
-          name: airdrop-plc110-kmods
+          name: airdrop-ace5ultra-kmods
           path: |
-            airdrop-plc110-kmods.zip
+            airdrop-ace5ultra-kmods.zip
             module-artifacts/abi-report.txt
             module-artifacts/build-info.txt
           if-no-files-found: error
