@@ -84,6 +84,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ccache dos2unix
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
 
       - name: Build matching WildKernels kernel and ABI
         id: kernel
