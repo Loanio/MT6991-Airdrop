@@ -1,4 +1,4 @@
-name: Build Ace 5 Ultra kernel modules
+name: Build Ace 5 Ultra modules and ABI
 on:
   push:
     branches: [main]
