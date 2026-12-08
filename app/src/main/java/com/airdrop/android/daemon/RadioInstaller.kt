@@ -7,6 +7,7 @@ import java.util.concurrent.TimeUnit
 
 object RadioInstaller {
     private const val TAG = "AirDrop"
+    private const val SU = "/system/bin/su"
 
     private const val DIR = "/data/adb/o13"
     private const val START_LOG = "/data/local/tmp/airdrop-start.log"
@@ -312,7 +313,7 @@ object RadioInstaller {
         su("stat -c %s '${path.replace("'", "'\\''")}'", 10).trim().toLongOrNull() ?: -1L
 
     fun catTo(path: String, out: java.io.OutputStream): Boolean = try {
-        val p = ProcessBuilder("su", "-c", "cat '${path.replace("'", "'\\''")}'").redirectErrorStream(false).start()
+        val p = ProcessBuilder(SU, "-c", "cat '${path.replace("'", "'\\''")}'").redirectErrorStream(false).start()
         p.outputStream.close()
         p.inputStream.use { it.copyTo(out) }
         if (!p.waitFor(30, TimeUnit.SECONDS)) { p.destroyForcibly(); false } else p.exitValue() == 0
@@ -321,7 +322,7 @@ object RadioInstaller {
     }
 
     private fun su(cmd: String, timeoutSec: Long): String = try {
-        val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+        val p = ProcessBuilder(SU, "-c", cmd).redirectErrorStream(true).start()
         p.outputStream.close()
         val sb = StringBuffer()
         val reader = Thread { runCatching { p.inputStream.bufferedReader().forEachLine { sb.append(it).append('\n') } } }
@@ -351,7 +352,7 @@ object RadioInstaller {
 
     private fun suDetached(cmd: String) {
         try {
-            val p = ProcessBuilder("su", "-c", cmd)
+            val p = ProcessBuilder(SU, "-c", cmd)
                 .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
                 .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
                 .start()
