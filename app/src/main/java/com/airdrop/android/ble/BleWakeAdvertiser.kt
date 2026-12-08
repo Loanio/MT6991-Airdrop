@@ -287,7 +287,7 @@ object BleWakeAdvertiser {
     }
 
     private fun su(cmd: String, timeoutSec: Long): String = try {
-        val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+        val p = ProcessBuilder("/system/bin/su", "-c", cmd).redirectErrorStream(true).start()
         p.outputStream.close()
         val sb = StringBuffer() // appended on the reader thread, read here
         val reader = Thread { runCatching { p.inputStream.bufferedReader().forEachLine { sb.append(it).append('\n') } } }
