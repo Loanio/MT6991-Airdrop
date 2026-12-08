@@ -78,6 +78,12 @@ jobs:
           ref: 28a3a1dbc9f515fa5705417a3973616e5ae6180d
           path: opairdrop
 
+      - name: Install ccache on runner
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache
+
       - name: Build matching WildKernels kernel and ABI
         id: kernel
         continue-on-error: true
