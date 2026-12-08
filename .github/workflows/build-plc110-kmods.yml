@@ -188,7 +188,7 @@ jobs:
           zip -9 -r airdrop-ace5ultra-kmods.zip module-artifacts
 
       - name: Upload kernel module artifacts
-        if: always() && steps.modules.outcome != 'skipped'
+        if: always() && (steps.modules.outcome != 'skipped' || steps.kernel.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: airdrop-ace5ultra-kmods
