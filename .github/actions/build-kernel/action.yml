@@ -922,7 +922,11 @@ runs:
         else
           curl --fail --location --proto '=https' -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$KSU_INPUT"
         fi
-        git submodule update --init --recursive
+        if [ -d "$KERNEL_PLATFORM_FOLDER/.git" ]; then
+          git -C "$KERNEL_PLATFORM_FOLDER" submodule update --init --recursive
+        else
+          echo "Manifest archive provides the kernel sources without Git metadata."
+        fi
         cd KernelSU-Next/kernel
         
         COMMITS_COUNT=$(/usr/bin/git rev-list --count HEAD)
@@ -984,7 +988,11 @@ runs:
         else
           curl --fail --location --proto '=https' -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s "$KSU_INPUT"
         fi
-        git submodule update --init --recursive
+        if [ -d "$KERNEL_PLATFORM_FOLDER/.git" ]; then
+          git -C "$KERNEL_PLATFORM_FOLDER" submodule update --init --recursive
+        else
+          echo "Manifest archive provides the kernel sources without Git metadata."
+        fi
         cd KernelSU/kernel
         BASE_VERSION=30000
         KSU_VERSION=$(expr $(/usr/bin/git rev-list --count HEAD) "+" $BASE_VERSION)
