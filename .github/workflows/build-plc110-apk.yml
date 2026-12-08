@@ -25,9 +25,13 @@ jobs:
           distribution: temurin
           java-version: "17"
       - name: Install Android 36 SDK
+        shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager="$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -x "$sdkmanager"
+          yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
+          "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "build-tools;36.0.0"
       - name: Build debug APK
         run: |
           chmod +x gradlew
