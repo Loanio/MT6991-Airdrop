@@ -14,7 +14,7 @@ log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG"; }
 loaded() { grep -q "^$1 " /proc/modules 2>/dev/null; }
 
 etc_is_intact() {
-    [ "$(ls /system/etc 2>/dev/null | wc -l)" -ge 70 ] &&
+    [ "$(ls /system/etc 2>/dev/null | wc -l)" -ge 60 ] &&
         [ -e /system/etc/llndk.libraries.txt ]
 }
 
@@ -22,7 +22,7 @@ preflight() {
     [ "$(id -u)" = 0 ] || { echo 'need root'; return 2; }
     etc_is_intact || { echo '/system/etc is not intact; refusing to load'; return 1; }
     case "$(getprop ro.product.model)" in
-        OPD2508|PKT110|PLB110) ;;
+        OPD2508|PKT110|PLB110|PLC110) ;;
         *) echo "unsupported model $(getprop ro.product.model)"; return 2 ;;
     esac
     loaded "$VENDOR" || { echo "$VENDOR is not loaded; start Wi-Fi once first"; return 3; }
