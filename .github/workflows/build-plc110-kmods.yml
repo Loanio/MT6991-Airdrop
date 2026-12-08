@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/build-plc110-kmods.yml"
+      - ".github/actions/build-kernel/action.yml"
   workflow_dispatch:
 
 permissions:
