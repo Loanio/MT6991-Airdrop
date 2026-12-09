@@ -147,8 +147,14 @@ jobs:
           printf 'kernel_release=%s\n' "$KREL" | tee "$ART/build-info.txt"
           case "$KREL" in 6.6.89-android15-OP-WILD*) ;; *) echo "::error::Unexpected kernel release: $KREL"; exit 1 ;; esac
           cat "$OUT/Module.symvers" > "$ART/all.symvers"
-          find "$PLATFORM" -name Module.symvers -type f -size +0c -exec cat {} + >> "$ART/all.symvers"
-          EXTRA_SYMVERS="$(find "$PLATFORM" -name Module.symvers -type f -size +0c -print | paste -sd ' ')"
+          mapfile -t SYMVERS_FILES < <(
+            {
+              find -H "$OUT" -type f -name Module.symvers -size +0c ! -path "$OUT/Module.symvers" -print
+              find "$PLATFORM" -name Module.symvers -type f -size +0c -print
+            } | sort -u
+          )
+          for symvers in "${SYMVERS_FILES[@]}"; do cat "$symvers" >> "$ART/all.symvers"; done
+          EXTRA_SYMVERS="$(printf '%s ' "${SYMVERS_FILES[@]}")"
           SYMVERS_ARGS="$EXTRA_SYMVERS"
           test -s "$ART/all.symvers"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
