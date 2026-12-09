@@ -129,7 +129,6 @@ jobs:
           SRC="$GITHUB_WORKSPACE/airdrop"
           ART="$GITHUB_WORKSPACE/module-artifacts"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
-          WONDER_HEADERS="$PLATFORM/vendor/oplus/kernel/wifi/wonder/include"
           require_file() {
             if [ ! -s "$1" ]; then
               echo "::error::Missing required kernel build file: $1"
@@ -139,11 +138,6 @@ jobs:
           require_file "$OUT/.config"
           require_file "$OUT/Module.symvers"
           require_file "$OUT/arch/arm64/boot/Image"
-          if [ ! -d "$WONDER_HEADERS" ]; then
-            echo "::error::Wonder headers directory not found: $WONDER_HEADERS"
-            find "$PLATFORM" -type d -path '*/oplus/kernel/wifi/wonder/include' -print | head -n 20 || true
-            exit 1
-          fi
           if [ ! -f "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" ]; then
             echo "::error::Shim source file not found: $SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c"
             exit 1
@@ -155,7 +149,7 @@ jobs:
           find "$PLATFORM" -name Module.symvers -type f -size +0c -exec cat {} + > "$ART/all.symvers"
           SYMVERS_ARGS="$(find "$PLATFORM" -name Module.symvers -type f -size +0c -print | paste -sd ' ')"
           test -s "$ART/all.symvers"
-          make -s -C "$COMMON" O="$OUT" M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$WONDER_HEADERS" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
+          make -s -C "$COMMON" O="$OUT" M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
           SHIM="$GITHUB_WORKSPACE/mtk_wonder_dev"
           mkdir -p "$SHIM"
           cp "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" "$SHIM/"
