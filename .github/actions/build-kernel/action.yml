@@ -2481,7 +2481,7 @@ runs:
         retention-days: 90
 
     - name: Upload ccache log
-      if: success() && inputs.debug == 'true' && steps.build_kernel_step.conclusion == 'success'
+      if: success() && inputs.debug == 'true' && steps.build_kernel_step.conclusion == 'success' && env.CCACHE_LOGFILE != '' && hashFiles(env.CCACHE_LOGFILE) != ''
       uses: actions/upload-artifact@v7
       with:
         name: "${{ env.OP_MODEL }}_${{ env.OP_OS_VERSION }}_${{ env.KERNEL_FULL_VER }}_ccache.log"
