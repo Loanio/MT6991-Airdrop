@@ -79,6 +79,14 @@ jobs:
           ref: 28a3a1dbc9f515fa5705417a3973616e5ae6180d
           path: opairdrop
 
+      - name: Checkout Ace 5 Ultra Android 16 WLAN source
+        uses: actions/checkout@v4
+        with:
+          repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
+          ref: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra
+          path: oneplus-modules
+          fetch-depth: 1
+
       - name: Install ccache on runner
         shell: bash
         run: |
@@ -208,6 +216,58 @@ jobs:
           sha256sum "$ART"/*.ko | tee "$ART/SHA256SUMS"
           echo "coex_abi_failed=$FAIL" >> "$GITHUB_OUTPUT"
 
+      - name: Build Ace 5 Ultra WLAN with WonderTap
+        id: vendor-wlan
+        if: always() && steps.kernel.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL_DIR="$GITHUB_WORKSPACE/OP-ACE-5-ULTRA"
+          PLATFORM="$MODEL_DIR/kernel_platform"
+          COMMON="$PLATFORM/common"
+          OUT="$COMMON/out"
+          ART="$GITHUB_WORKSPACE/module-artifacts"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          KO_NAME="wlan_drv_gen4m_6991_6653"
+          mkdir -p "$ART"
+          test -s "$OUT/.config"
+          test -s "$OUT/Module.symvers"
+          test -s "$WLAN_SRC/os/linux/gl_wondertap.c"
+          grep -q 'CONFIG_SUPPORT_WONDERTAP=y' "$WLAN_SRC/Kbuild.main"
+          printf 'Source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap source: present\n' > "$ART/wlan-build-info.txt"
+          BUILD_RC=0
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KBUILD_MODPOST_WARN=1 modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "WLAN build exit code: $BUILD_RC" | tee -a "$ART/wlan-build-info.txt"
+            tail -n 160 "$ART/wlan-build.log"
+          fi
+          KO_PATH="$(find "$WLAN_SRC" "$OUT" -type f -name "$KO_NAME.ko" -print -quit)"
+          if [ -n "$KO_PATH" ] && [ -s "$KO_PATH" ]; then
+            cp "$KO_PATH" "$ART/$KO_NAME-wondertap.ko"
+            modinfo -F vermagic "$ART/$KO_NAME-wondertap.ko" | tee -a "$ART/wlan-build-info.txt"
+            modprobe --show-modversions "$ART/$KO_NAME-wondertap.ko" > "$ART/wlan-imports.txt"
+            : > "$ART/wlan-abi-report.txt"
+            while read -r crc symbol; do
+              [ -n "$symbol" ] || continue
+              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" 2>/dev/null | sort -u)"
+              if [ -z "$rows" ]; then
+                printf 'UNRESOLVED %s %s\n' "$crc" "$symbol" >> "$ART/wlan-abi-report.txt"
+              elif ! grep -Fxq "$crc" <<<"$rows"; then
+                printf 'CRC_MISMATCH %s %s expected=%s\n' "$crc" "$symbol" "$rows" >> "$ART/wlan-abi-report.txt"
+              fi
+            done < "$ART/wlan-imports.txt"
+            strings "$ART/$KO_NAME-wondertap.ko" | grep -iE 'wondertap|vendor_wonder_dev' | head -n 40 > "$ART/wlan-wondertap-strings.txt" || true
+            sha256sum "$ART/$KO_NAME-wondertap.ko" > "$ART/wlan-SHA256SUMS"
+            echo "Built module: $KO_PATH" | tee -a "$ART/wlan-build-info.txt"
+            echo "Build exit code: $BUILD_RC" | tee -a "$ART/wlan-build-info.txt"
+          else
+            echo "WLAN output module was not produced" | tee -a "$ART/wlan-build-info.txt"
+            exit 1
+          fi
+          rm -f "$ART/wlan-imports.txt"
+          exit "$BUILD_RC"
+
       - name: Package module build results
         if: always() && (steps.modules.outcome != 'skipped' || steps.kernel.outcome == 'failure')
         shell: bash
@@ -232,6 +292,13 @@ jobs:
         shell: bash
         run: |
           echo "::error::Kernel build failed; see the uploaded build.log artifact."
+          exit 1
+
+      - name: Fail when the WonderTap WLAN module build fails
+        if: always() && steps.vendor-wlan.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error::Ace 5 Ultra WonderTap WLAN module build failed; inspect wlan-build.log in the uploaded artifact."
           exit 1
 
       - name: Fail when the original coex module ABI differs
