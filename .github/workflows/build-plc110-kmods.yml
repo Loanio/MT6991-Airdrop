@@ -146,6 +146,18 @@ jobs:
           KREL="$(make -s -C "$COMMON" O="$OUT" kernelrelease)"
           printf 'kernel_release=%s\n' "$KREL" | tee "$ART/build-info.txt"
           case "$KREL" in 6.6.89-android15-OP-WILD*) ;; *) echo "::error::Unexpected kernel release: $KREL"; exit 1 ;; esac
+          # Build the generic wireless stack as modules from the same kernel tree.
+          "$COMMON/scripts/config" --file "$OUT/.config" -m CFG80211 -m MAC80211
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -qx 'CONFIG_CFG80211=m' "$OUT/.config"
+          grep -qx 'CONFIG_MAC80211=m' "$OUT/.config"
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- modules
+
+          require_file "$OUT/net/wireless/cfg80211.ko"
+          require_file "$OUT/net/mac80211/mac80211.ko"
+          cp "$OUT/net/wireless/cfg80211.ko" "$ART/"
+          cp "$OUT/net/mac80211/mac80211.ko" "$ART/"
+
           cat "$OUT/Module.symvers" > "$ART/all.symvers"
           mapfile -t SYMVERS_FILES < <(
             {
