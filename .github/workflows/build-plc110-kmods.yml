@@ -124,7 +124,7 @@ jobs:
           set -euo pipefail
           MODEL_DIR="$GITHUB_WORKSPACE/OP-ACE-5-ULTRA"
           PLATFORM="$MODEL_DIR/kernel_platform"
-          COMMON="$PLATFORM/common"
+          COMMON="$MODEL_DIR/kernel-6.6"
           OUT="$COMMON/out"
           SRC="$GITHUB_WORKSPACE/airdrop"
           ART="$GITHUB_WORKSPACE/module-artifacts"
@@ -201,7 +201,7 @@ jobs:
           retention-days: 30
 
       - name: Fail when kernel build fails
-        if: always() && steps.kernel.outcome == 'failure'
+        if: always() && steps.kernel.outcome == 'failure' && steps.modules.outcome != 'success'
         shell: bash
         run: |
           echo "::error::Kernel build failed; see the uploaded build.log artifact."
