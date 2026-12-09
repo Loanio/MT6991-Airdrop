@@ -149,14 +149,14 @@ jobs:
           cat "$OUT/Module.symvers" > "$ART/all.symvers"
           find "$PLATFORM" -name Module.symvers -type f -size +0c -exec cat {} + >> "$ART/all.symvers"
           EXTRA_SYMVERS="$(find "$PLATFORM" -name Module.symvers -type f -size +0c -print | paste -sd ' ')"
-          SYMVERS_ARGS="$OUT/Module.symvers $EXTRA_SYMVERS"
+          SYMVERS_ARGS="$EXTRA_SYMVERS"
           test -s "$ART/all.symvers"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
           SHIM="$GITHUB_WORKSPACE/mtk_wonder_dev"
           mkdir -p "$SHIM"
           cp "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" "$SHIM/"
           printf 'obj-m += mtk_wonder_dev.o\n' > "$SHIM/Makefile"
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KBUILD_EXTRA_SYMBOLS="$WONDER_SRC/Module.symvers $SYMVERS_ARGS" modules
           cp "$WONDER_SRC/wonder.ko" "$ART/"
           cp "$SHIM/mtk_wonder_dev.ko" "$ART/"
           unzip -Z1 "$SRC/app/src/main/assets/radio-mt6991.zip" > "$ART/zip-list.txt"
