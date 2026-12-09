@@ -118,7 +118,7 @@ jobs:
 
       - name: Build modules and verify imported symbol CRCs
         id: modules
-        if: steps.kernel.outcome == 'success'
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
