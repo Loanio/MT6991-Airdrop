@@ -11,7 +11,7 @@ on:
       source_run_id:
         description: "Actions run ID that produced airdrop-ace5ultra-kmods"
         required: true
-        default: "48540825280"
+        default: "48566230283"
 
 permissions:
   actions: read
@@ -31,7 +31,7 @@ jobs:
           path: downloaded
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.event.inputs.source_run_id || '48540825280' }}
+          run-id: ${{ github.event.inputs.source_run_id || '48566230283' }}
 
       - name: Install ELF packaging tools
         shell: bash
