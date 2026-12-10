@@ -252,7 +252,7 @@ jobs:
           test -s "$OPLUS_INCLUDE_SRC/soc/oplus/system/oplus_project.h"
           test -s "$ART/all.symvers"
           test -s "$VENDOR_SYMVERS_INPUT"
-          awk -F '\\t' 'NF != 4 { exit 1 } { printf "%s\\t\\n", $0 } END { if (NR != 10) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
+          awk -F '\t' 'NF != 4 { exit 1 } { printf "%s\t\n", $0 } END { if (NR != 10) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
           grep -q 'CONFIG_SUPPORT_WONDERTAP=y' "$WLAN_SRC/Kbuild.main"
           mapfile -t WLAN_SYMVERS_FILES < <(
             {
