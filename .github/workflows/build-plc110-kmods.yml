@@ -6,6 +6,7 @@ on:
       - ".github/workflows/build-plc110-kmods.yml"
       - ".github/actions/build-kernel/action.yml"
       - ".github/abi/ace5ultra-vendor.symvers"
+      - "kernel/patches/**"
   workflow_dispatch:
 
 permissions:
@@ -75,6 +76,14 @@ jobs:
           path: oneplus-modules
           fetch-depth: 1
 
+      - name: Checkout Ace 5 Ultra Android 15 CCCI source
+        uses: actions/checkout@v4
+        with:
+          repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
+          ref: oneplus/mt6991_v_15.0.2_ace5_ultra
+          path: oneplus-modules-a15
+          fetch-depth: 1
+
       - name: Install ccache on runner
         shell: bash
         run: |
@@ -142,6 +151,8 @@ jobs:
           SRC="$GITHUB_WORKSPACE/airdrop"
           ART="$GITHUB_WORKSPACE/module-artifacts"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
+          A15_MODULES="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6"
+          CCCI_DIR="$A15_MODULES/drivers/misc/mediatek/eccci"
           require_file() {
             if [ ! -s "$1" ]; then
               echo "::error::Missing required kernel build file: $1"
@@ -151,6 +162,9 @@ jobs:
           require_file "$OUT/.config"
           require_file "$OUT/Module.symvers"
           require_file "$OUT/arch/arm64/boot/Image"
+          require_file "$CCCI_DIR/fsm/ccci_fsm.c"
+          require_file "$CCCI_DIR/Makefile"
+          grep -qx 'CONFIG_MTK_ECCCI_DRIVER=m' "$OUT/.config"
           if [ ! -f "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" ]; then
             echo "::error::Shim source file not found: $SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c"
             exit 1
@@ -182,6 +196,11 @@ jobs:
           EXTRA_SYMVERS="$(printf '%s ' "${SYMVERS_FILES[@]}")"
           SYMVERS_ARGS="$EXTRA_SYMVERS"
           test -s "$ART/all.symvers"
+          python3 "$SRC/kernel/patches/patch_ccci_unregister.py" "$CCCI_DIR/fsm/ccci_fsm.c"
+          git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $SRC/.github/abi/ace5ultra-vendor.symvers" modules
+          require_file "$CCCI_DIR/ccci_md_all.ko"
+          cp "$CCCI_DIR/ccci_md_all.ko" "$ART/ccci_md_all-fixed.ko"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
           SHIM="$GITHUB_WORKSPACE/mtk_wonder_dev"
           mkdir -p "$SHIM"
@@ -204,7 +223,7 @@ jobs:
             modprobe --show-modversions "$ko" > "$ART/imports.txt"
             while read -r crc symbol; do
               [ -n "$symbol" ] || continue
-              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" 2>/dev/null | sort -u)"
+              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$SRC/.github/abi/ace5ultra-vendor.symvers" 2>/dev/null | sort -u)"
               if [ -z "$rows" ]; then
                 printf 'UNRESOLVED %s %s\n' "$crc" "$symbol" | tee -a "$ART/abi-report.txt"
                 [ "$name" = "owly_coex-original.ko" ] && FAIL=1 || exit 1
