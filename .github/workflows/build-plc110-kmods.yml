@@ -200,7 +200,7 @@ jobs:
             modprobe --show-modversions "$ko" > "$ART/imports.txt"
             while read -r crc symbol; do
               [ -n "$symbol" ] || continue
-              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$VENDOR_SYMVERS" 2>/dev/null | sort -u)"
+              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" 2>/dev/null | sort -u)"
               if [ -z "$rows" ]; then
                 printf 'UNRESOLVED %s %s\n' "$crc" "$symbol" | tee -a "$ART/abi-report.txt"
                 [ "$name" = "owly_coex-original.ko" ] && FAIL=1 || exit 1
@@ -229,6 +229,7 @@ jobs:
           COMMON="$PLATFORM/common"
           OUT="$COMMON/out"
           ART="$GITHUB_WORKSPACE/module-artifacts"
+          SRC="$GITHUB_WORKSPACE/airdrop"
           WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           VENDOR_SYMVERS="$SRC/.github/abi/ace5ultra-vendor.symvers"
           POWER_THROTTLING_SRC="$GITHUB_WORKSPACE/oneplus-modules/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/power_throttling"
@@ -248,8 +249,8 @@ jobs:
           test -s "$DVFSRC_SRC/dvfsrc-exp.h"
           test -s "$CONN_COMMON_SRC/conn_dbg.h"
           test -s "$OPLUS_INCLUDE_SRC/soc/oplus/system/oplus_project.h"
-          require_file "$ART/all.symvers"
-          require_file "$VENDOR_SYMVERS"
+          test -s "$ART/all.symvers"
+          test -s "$VENDOR_SYMVERS"
           cp "$VENDOR_SYMVERS" "$ART/ace5ultra-vendor.symvers"
           grep -q 'CONFIG_SUPPORT_WONDERTAP=y' "$WLAN_SRC/Kbuild.main"
           mapfile -t WLAN_SYMVERS_FILES < <(
@@ -285,7 +286,7 @@ jobs:
             : > "$ART/wlan-abi-report.txt"
             while read -r crc symbol; do
               [ -n "$symbol" ] || continue
-              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" 2>/dev/null | sort -u)"
+              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$VENDOR_SYMVERS" 2>/dev/null | sort -u)"
               if [ -z "$rows" ]; then
                 printf 'UNRESOLVED %s %s\n' "$crc" "$symbol" >> "$ART/wlan-abi-report.txt"
               elif ! grep -Fxq "$crc" <<<"$rows"; then
