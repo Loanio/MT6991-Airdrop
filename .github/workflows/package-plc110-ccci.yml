@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y kmod
+          sudo apt-get install -y kmod llvm
 
       - name: Assemble CCCI preinit module
         shell: bash
@@ -58,6 +58,9 @@ jobs:
           test "$(modinfo -F vermagic "$ART/ccci_md_all-fixed.ko")" = "$EXPECTED"
           mkdir -p "$PKG/preinit/kmod"
           cp -R .github/ksu-ccci-module/. "$PKG/"
+          sed -i 's/\r$//' "$PKG/customize.sh" "$PKG/preinit/preinit.conf"
+          llvm-strip --strip-debug "$ART/ccci_md_all-fixed.ko"
+          test "$(stat -c%s "$ART/ccci_md_all-fixed.ko")" -lt 2097152
           cp "$ART/ccci_md_all-fixed.ko" "$PKG/preinit/kmod/ccci_md_all.ko"
           chmod 755 "$PKG/customize.sh"
           test -s "$PKG/preinit/preinit.conf"
