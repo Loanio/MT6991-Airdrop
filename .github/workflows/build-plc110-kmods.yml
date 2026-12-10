@@ -118,6 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           ART="$GITHUB_WORKSPACE/module-artifacts"
+          SRC="$GITHUB_WORKSPACE/airdrop"
           mkdir -p "$ART"
           for log in "$COMMON_KERNEL_FOLDER/build.log" "$COMMON_KERNEL_FOLDER/install.log"; do
             if [ -s "$log" ]; then cp "$log" "$ART/$(basename "$log")"; fi
