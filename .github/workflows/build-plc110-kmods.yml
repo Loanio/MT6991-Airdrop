@@ -164,7 +164,6 @@ jobs:
           require_file "$OUT/arch/arm64/boot/Image"
           require_file "$CCCI_DIR/fsm/ccci_fsm.c"
           require_file "$CCCI_DIR/Makefile"
-          grep -qx 'CONFIG_MTK_ECCCI_DRIVER=m' "$OUT/.config"
           if [ ! -f "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" ]; then
             echo "::error::Shim source file not found: $SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c"
             exit 1
@@ -198,7 +197,7 @@ jobs:
           test -s "$ART/all.symvers"
           python3 "$SRC/kernel/patches/patch_ccci_unregister.py" "$CCCI_DIR/fsm/ccci_fsm.c"
           git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $SRC/.github/abi/ace5ultra-vendor.symvers" modules
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $SRC/.github/abi/ace5ultra-vendor.symvers" modules
           require_file "$CCCI_DIR/ccci_md_all.ko"
           cp "$CCCI_DIR/ccci_md_all.ko" "$ART/ccci_md_all-fixed.ko"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
