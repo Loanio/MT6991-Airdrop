@@ -197,7 +197,7 @@ jobs:
           test -s "$ART/all.symvers"
           VENDOR_SYMVERS_INPUT="$SRC/.github/abi/ace5ultra-vendor.symvers"
           VENDOR_SYMVERS="$ART/ace5ultra-vendor.symvers"
-          awk -F '\\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\\t\\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
+          awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
           python3 "$SRC/kernel/patches/patch_ccci_unregister.py" "$CCCI_DIR/fsm/ccci_fsm.c"
           git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$A15_MODULES/include -include $A15_MODULES/include/linux/soc/mediatek/mtk_sip_svc.h" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $VENDOR_SYMVERS" ccci_md_all.ko
