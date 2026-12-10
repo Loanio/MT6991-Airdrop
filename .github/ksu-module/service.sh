@@ -192,7 +192,11 @@ if [ "$WIFI_WAS_ENABLED" = 1 ]; then
         sleep 1
         i=$((i + 1))
     done
-    if [ "$WIFI_CONNECTED" != 1 ]; then echo "Wi-Fi is still reconnecting; WonderTap modules remain loaded"; fi
+    if [ "$WIFI_CONNECTED" != 1 ]; then
+        echo "Wi-Fi reconnection timed out; restoring the vendor WLAN stack"
+        restore_stock
+        exit 1
+    fi
 fi
 
 BOUND=0
@@ -221,7 +225,9 @@ echo "$bid" > "$STATE/stack-boot"
 if sh "$RADIO/bin/stack.sh" up; then
     echo "WonderTap stack started"
 else
-    echo "WonderTap radio startup returned an error; kernel modules remain available for diagnosis"
+    echo "WonderTap radio startup failed; restoring the vendor WLAN stack"
+    restore_stock
+    exit 1
 fi
 
 if [ -f "$STATE/watch.pid" ] && kill -0 "$(cat "$STATE/watch.pid" 2>/dev/null)" 2>/dev/null; then
