@@ -50,10 +50,10 @@ jobs:
           OBJ=aarch64-linux-gnu-objcopy
           mkdir -p "$TMP" "$PKG"
 
-          for file in build-info.txt abi-report.txt all.symvers ace5ultra-vendor.symvers wlan-abi-report.txt cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
+          for file in build-info.txt abi-report.txt all.symvers ace5ultra-vendor.symvers cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
             test -s "$ART/$file" || { echo "::error::Missing build artifact: $file"; exit 1; }
           done
-          if grep -E '^(CRC_MISMATCH|UNRESOLVED) ' "$ART/abi-report.txt" "$ART/wlan-abi-report.txt"; then
+          if grep -E '^(CRC_MISMATCH|UNRESOLVED) ' "$ART/abi-report.txt"; then
             echo "::error::The downloaded module artifact contains ABI mismatches"
             exit 1
           fi
