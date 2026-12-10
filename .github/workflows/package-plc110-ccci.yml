@@ -1,0 +1,79 @@
+name: Package PLC110 CCCI early-load fix
+
+on:
+  workflow_run:
+    workflows: ["Build Ace 5 Ultra modules and ABI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Actions run ID that produced airdrop-ace5ultra-kmods"
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout CCCI module files
+        uses: actions/checkout@v4
+
+      - name: Download compiled CCCI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: airdrop-ace5ultra-kmods
+          path: downloaded
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id }}
+
+      - name: Install ELF inspection tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y kmod
+
+      - name: Assemble CCCI preinit module
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q downloaded/airdrop-ace5ultra-kmods.zip -d "$RUNNER_TEMP/kmods"
+          ART="$RUNNER_TEMP/kmods/module-artifacts"
+          PKG="$RUNNER_TEMP/plc110-ccci-callback-fix"
+          test -s "$ART/ccci_md_all-fixed.ko"
+          test -s "$ART/build-info.txt"
+          test -s "$ART/abi-report.txt"
+          if grep -E '^(CRC_MISMATCH|UNRESOLVED) ' "$ART/abi-report.txt"; then
+            echo "::error::The CCCI module artifact contains ABI mismatches"
+            exit 1
+          fi
+          KREL="$(sed -n 's/^kernel_release=//p' "$ART/build-info.txt" | head -n1)"
+          test "$KREL" = "6.6.89-android15-OP-WILD"
+          EXPECTED="$KREL SMP preempt mod_unload modversions aarch64"
+          test "$(modinfo -F vermagic "$ART/ccci_md_all-fixed.ko")" = "$EXPECTED"
+          mkdir -p "$PKG/preinit/kmod"
+          cp -R .github/ksu-ccci-module/. "$PKG/"
+          cp "$ART/ccci_md_all-fixed.ko" "$PKG/preinit/kmod/ccci_md_all.ko"
+          chmod 755 "$PKG/customize.sh"
+          test -s "$PKG/preinit/preinit.conf"
+          (cd "$PKG" && zip -qr9 "$GITHUB_WORKSPACE/plc110-ccci-callback-fix.zip" .)
+          sha256sum "$GITHUB_WORKSPACE/plc110-ccci-callback-fix.zip" | tee "$RUNNER_TEMP/SHA256SUMS"
+          {
+            echo "Kernel release: $KREL"
+            echo "KSU preinit module: CCCI callback unregister fix"
+            echo "ZIP SHA256: $(cut -d' ' -f1 "$RUNNER_TEMP/SHA256SUMS")"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CCCI preinit module
+        uses: actions/upload-artifact@v4
+        with:
+          name: plc110-ccci-callback-fix
+          path: plc110-ccci-callback-fix.zip
+          if-no-files-found: error
+          retention-days: 30
+

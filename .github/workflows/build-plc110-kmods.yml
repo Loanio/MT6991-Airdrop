@@ -197,7 +197,7 @@ jobs:
           test -s "$ART/all.symvers"
           python3 "$SRC/kernel/patches/patch_ccci_unregister.py" "$CCCI_DIR/fsm/ccci_fsm.c"
           git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$A15_MODULES/include" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $SRC/.github/abi/ace5ultra-vendor.symvers" ccci_md_all.ko
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$A15_MODULES/include -include $A15_MODULES/include/linux/soc/mediatek/mtk_sip_svc.h" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $SRC/.github/abi/ace5ultra-vendor.symvers" ccci_md_all.ko
           require_file "$CCCI_DIR/ccci_md_all.ko"
           cp "$CCCI_DIR/ccci_md_all.ko" "$ART/ccci_md_all-fixed.ko"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
@@ -400,3 +400,4 @@ jobs:
         run: |
           echo "::error::owly_coex.ko CRCs do not match the Ace 5 Ultra kernel Module.symvers; its source or a matching build is required."
           exit 1
+

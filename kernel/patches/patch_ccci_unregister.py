@@ -17,8 +17,7 @@ def replace_once(old: str, new: str) -> None:
 
 replace_once(
     "#include <linux/module.h>\n",
-    "#include <linux/module.h>\n#include <linux/srcu.h>\n"
-    "#include <linux/soc/mediatek/mtk_sip_svc.h>\n",
+    "#include <linux/module.h>\n#include <linux/srcu.h>\n",
 )
 replace_once(
     "\tvoid (*callback)(enum MD_STATE old_state, enum MD_STATE new_state);",
@@ -28,6 +27,13 @@ replace_once(
     "static spinlock_t state_broadcase_lock;\n",
     "static spinlock_t state_broadcase_lock;\n"
     "DEFINE_SRCU(md_state_callback_srcu);\n",
+)
+replace_once(
+    "DEFINE_SRCU(md_state_callback_srcu);\n",
+    "DEFINE_SRCU(md_state_callback_srcu);\n"
+    "static bool airdrop_ccci_fix_ready = true;\n"
+    "module_param(airdrop_ccci_fix_ready, bool, 0444);\n"
+    "MODULE_PARM_DESC(airdrop_ccci_fix_ready, \"SRCU-safe CCCI callback unregister is active\");\n",
 )
 
 start = source.index("int ccci_register_md_state_receiver(")
@@ -151,3 +157,4 @@ source = source[:start] + '''static void broadcast_md_state_kernel(int old_stat,
 ''' + source[end:]
 
 path.write_text(source)
+
