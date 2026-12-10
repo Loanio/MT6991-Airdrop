@@ -13,52 +13,29 @@ permissions:
 jobs:
   seed-cache:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 5
     permissions:
-      contents: write
+      contents: read
     steps:
-      - name: Seed pinned WildKernels source archives
+      - name: Verify pinned WildKernels source archives
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="toolchain-cache"
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "WildKernels toolchain cache" --notes "Source archives required by the pinned WildKernels build."
-          CACHE_DIR="$RUNNER_TEMP/wild-cache"
-          mkdir -p "$CACHE_DIR"
-          declare -a uploads=()
-          fetch_asset() {
-            local asset="$1" url="$2" file="$CACHE_DIR/$1"
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q ".assets[].name" | grep -Fxq "$asset"; then
-              echo "Cache asset already present: $asset"
-              return
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q ".assets[].name")
+          required=(
+            "build-tools-434f141b6d22a773a163fa9c707b19b4d254d989.tar.gz"
+            "clang-b099698c583b8361ca771f3cc8d6af6f729f39b3.tar.gz"
+            "AnyKernel3-0b46673ae91aee8d60bd6ee257b4d56d3f6a0114.tar.gz"
+          )
+          for asset in "${required[@]}"; do
+            if ! grep -Fxq "$asset" <<< "$assets"; then
+              echo "::error::Required pinned source archive is missing: $asset"
+              exit 1
             fi
-            curl --fail --show-error --location --retry 5 --retry-delay 3 "$url" -o "$file"
-            local size
-            size=$(stat -c %s "$file")
-            if [ "$size" -gt 1800000000 ]; then
-              python3 - "$file" "$asset" "$CACHE_DIR" <<'PY'
-          import pathlib, sys
-          source, asset, destination = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
-          with source.open("rb") as stream:
-              index = 0
-              while chunk := stream.read(1_700_000_000):
-                  suffix = chr(ord("a") + index)
-                  (destination / f"{asset}.part{suffix}").write_bytes(chunk)
-                  index += 1
-          source.unlink()
-          PY
-              for part in "$CACHE_DIR/$asset".part?; do uploads+=("$part"); done
-            else
-              uploads+=("$file")
-            fi
-          }
-          fetch_asset "build-tools-434f141b6d22a773a163fa9c707b19b4d254d989.tar.gz" "https://git.codelinaro.org/clo/la/kernel/prebuilts/build-tools/-/archive/434f141b6d22a773a163fa9c707b19b4d254d989/build-tools-434f141b6d22a773a163fa9c707b19b4d254d989.tar.gz"
-          fetch_asset "clang-b099698c583b8361ca771f3cc8d6af6f729f39b3.tar.gz" "https://git.codelinaro.org/clo/la/kernelplatform/prebuilts-master/clang/host/linux-x86/-/archive/b099698c583b8361ca771f3cc8d6af6f729f39b3/clang-host-linux-x86-b099698c583b8361ca771f3cc8d6af6f729f39b3.tar.gz"
-          fetch_asset "AnyKernel3-0b46673ae91aee8d60bd6ee257b4d56d3f6a0114.tar.gz" "https://github.com/WildKernels/AnyKernel3/archive/0b46673ae91aee8d60bd6ee257b4d56d3f6a0114.tar.gz"
-          if [ "${#uploads[@]}" -gt 0 ]; then gh release upload "$TAG" "${uploads[@]}" --repo "$GITHUB_REPOSITORY" --clobber; fi
-          rm -rf "$CACHE_DIR"
+          done
 
   build-kmods:
     needs: seed-cache
@@ -96,6 +73,15 @@ jobs:
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
 
+      - name: Restore kernel ccache from GitHub Actions cache
+        id: ccache-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: plc110-wild-6.6.89-ccache-v1-${{ github.run_id }}
+          restore-keys: |
+            plc110-wild-6.6.89-ccache-v1-
+
       - name: Build matching WildKernels kernel and ABI
         id: kernel
         continue-on-error: true
@@ -111,6 +97,13 @@ jobs:
           clean: false
           debug: true
           github_token: ${{ github.token }}
+
+      - name: Save kernel ccache to GitHub Actions cache
+        if: always() && steps.kernel.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: plc110-wild-6.6.89-ccache-v1-${{ github.run_id }}
 
       - name: Capture kernel failure log
         if: always() && steps.kernel.outcome == 'failure'
