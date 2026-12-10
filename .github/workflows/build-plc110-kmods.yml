@@ -248,6 +248,32 @@ jobs:
           test -s "$OUT/.config"
           test -s "$OUT/Module.symvers"
           test -s "$WLAN_SRC/os/linux/gl_wondertap.c"
+          python3 - "$WLAN_SRC/os/linux/gl_wondertap.c" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          pattern = r"static const struct wondertap_priv dhd_wonder_priv\s*=\s*\{\s*\.ver\s*=\s*WONDER_VERSION_1_4,\s*\.wonder_ops\s*=\s*&ops,\s*\};"
+          replacement = (
+              "const struct wondertap_priv dhd_wonder_priv = {\n"
+              "\t.ver = WONDER_VERSION_1_4,\n"
+              "\t.wonder_ops = &ops,\n"
+              "};\n"
+              "EXPORT_SYMBOL_GPL(dhd_wonder_priv);"
+          )
+          source, count = re.subn(pattern, replacement, source, count=1)
+          if count != 1:
+              raise SystemExit("Expected exactly one WonderTap provider descriptor")
+          include = "#include <linux/export.h>"
+          if include not in source:
+              marker = "#include <linux/poll.h>"
+              if marker not in source:
+                  raise SystemExit("Could not find gl_wondertap include insertion point")
+              source = source.replace(marker, include + "\n" + marker, 1)
+          path.write_text(source)
+          PY
+          grep -q 'EXPORT_SYMBOL_GPL(dhd_wonder_priv)' "$WLAN_SRC/os/linux/gl_wondertap.c"
           test -s "$POWER_THROTTLING_SRC/conn_power_throttling.h"
           test -s "$PCI_CONTROLLER_SRC/pcie-mediatek-gen3.h"
           test -s "$DISPLAY_NOTIFY_SRC/mtk_disp_notify.h"
@@ -268,7 +294,7 @@ jobs:
           for symvers in "${WLAN_SYMVERS_FILES[@]}"; do
             WLAN_SYMVERS_ARGS="$WLAN_SYMVERS_ARGS $symvers"
           done
-          printf 'Source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap source: present\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
+          printf 'Source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap source: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
           BUILD_RC=0
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
           if [ "$BUILD_RC" -ne 0 ]; then
@@ -278,6 +304,10 @@ jobs:
           KO_PATH="$(find "$WLAN_SRC" "$OUT" -type f -name "$KO_NAME.ko" -print -quit)"
           if [ -n "$KO_PATH" ] && [ -s "$KO_PATH" ]; then
             cp "$KO_PATH" "$ART/$KO_NAME-wondertap.ko"
+            if ! readelf -sW "$ART/$KO_NAME-wondertap.ko" | awk '$4 == "OBJECT" && $5 == "GLOBAL" && $8 == "dhd_wonder_priv" { found=1 } END { exit !found }'; then
+              echo "::error::The WLAN module does not export dhd_wonder_priv"
+              exit 1
+            fi
             modinfo -F vermagic "$ART/$KO_NAME-wondertap.ko" | tee -a "$ART/wlan-build-info.txt"
             DEPENDS="$(modinfo -F depends "$ART/$KO_NAME-wondertap.ko")"
             printf "depends=%s\n" "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
