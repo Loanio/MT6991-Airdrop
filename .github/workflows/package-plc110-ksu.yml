@@ -1,11 +1,6 @@
 name: Package PLC110 6.6.89 KSU module
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/package-plc110-ksu.yml"
-      - ".github/ksu-module/**"
   workflow_dispatch:
     inputs:
       source_run_id:
