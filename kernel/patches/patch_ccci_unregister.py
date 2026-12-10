@@ -17,7 +17,8 @@ def replace_once(old: str, new: str) -> None:
 
 replace_once(
     "#include <linux/module.h>\n",
-    "#include <linux/module.h>\n#include <linux/srcu.h>\n",
+    "#include <linux/module.h>\n#include <linux/srcu.h>\n"
+    "#include <linux/soc/mediatek/mtk_sip_svc.h>\n",
 )
 replace_once(
     "\tvoid (*callback)(enum MD_STATE old_state, enum MD_STATE new_state);",
@@ -26,7 +27,7 @@ replace_once(
 replace_once(
     "static spinlock_t state_broadcase_lock;\n",
     "static spinlock_t state_broadcase_lock;\n"
-    "static DEFINE_SRCU(md_state_callback_srcu);\n",
+    "DEFINE_SRCU(md_state_callback_srcu);\n",
 )
 
 start = source.index("int ccci_register_md_state_receiver(")
