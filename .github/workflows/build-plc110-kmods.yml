@@ -160,7 +160,7 @@ jobs:
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           grep -qx 'CONFIG_CFG80211=m' "$OUT/.config"
           grep -qx 'CONFIG_MAC80211=m' "$OUT/.config"
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS=-Wno-error=unused-variable -j"$(nproc)" net/wireless/cfg80211.ko net/mac80211/mac80211.ko
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS=-Wno-error=unused-variable -j"$(nproc)" lib/crypto/libarc4.ko net/rfkill/rfkill.ko net/wireless/cfg80211.ko net/mac80211/mac80211.ko
 
           require_file "$OUT/net/wireless/cfg80211.ko"
           require_file "$OUT/net/mac80211/mac80211.ko"
