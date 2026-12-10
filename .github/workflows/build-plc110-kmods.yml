@@ -198,9 +198,32 @@ jobs:
           VENDOR_SYMVERS_INPUT="$SRC/.github/abi/ace5ultra-vendor.symvers"
           VENDOR_SYMVERS="$ART/ace5ultra-vendor.symvers"
           awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
+          CCCI_STOCK_IMPORTS="$SRC/.github/abi/ace5ultra-ccci-stock-imports.symvers"
+          CCCI_EXTRA_SYMVERS="$ART/ccci-stock-extra.symvers"
+          python3 - "$ART/all.symvers" "$VENDOR_SYMVERS" "$CCCI_STOCK_IMPORTS" "$CCCI_EXTRA_SYMVERS" <<'PY'
+          from pathlib import Path
+          import sys
+
+          known = {}
+          for path in map(Path, sys.argv[1:3]):
+              for line in path.read_text().splitlines():
+                  crc, symbol, *_ = line.split("\t")
+                  known.setdefault(symbol, set()).add(crc)
+          extras = []
+          for line in Path(sys.argv[3]).read_text().splitlines():
+              crc, symbol, *_ = line.split("\t")
+              if symbol in known:
+                  if crc not in known[symbol]:
+                      raise SystemExit(f"Stock CCCI ABI mismatch for {symbol}: {crc} vs {sorted(known[symbol])}")
+              else:
+                  extras.append(line)
+                  known[symbol] = {crc}
+          Path(sys.argv[4]).write_text("\n".join(extras) + "\n")
+          print(f"Added {len(extras)} stock CCCI ABI records")
+          PY
           python3 "$SRC/kernel/patches/patch_ccci_unregister.py" "$CCCI_DIR/fsm/ccci_fsm.c"
           git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$A15_MODULES/include -include $A15_MODULES/include/linux/soc/mediatek/mtk_sip_svc.h" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $VENDOR_SYMVERS" ccci_md_all.ko
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$A15_MODULES/include -include $A15_MODULES/include/linux/soc/mediatek/mtk_sip_svc.h" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $VENDOR_SYMVERS $CCCI_EXTRA_SYMVERS" ccci_md_all.ko
           require_file "$CCCI_DIR/ccci_md_all.ko"
           cp "$CCCI_DIR/ccci_md_all.ko" "$ART/ccci_md_all-fixed.ko"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
@@ -225,7 +248,7 @@ jobs:
             modprobe --show-modversions "$ko" > "$ART/imports.txt"
             while read -r crc symbol; do
               [ -n "$symbol" ] || continue
-              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$SRC/.github/abi/ace5ultra-vendor.symvers" 2>/dev/null | sort -u)"
+              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$VENDOR_SYMVERS" "$CCCI_EXTRA_SYMVERS" 2>/dev/null | sort -u)"
               if [ -z "$rows" ]; then
                 printf 'UNRESOLVED %s %s\n' "$crc" "$symbol" | tee -a "$ART/abi-report.txt"
                 [ "$name" = "owly_coex-original.ko" ] && FAIL=1 || exit 1
