@@ -158,3 +158,27 @@ source = source[:start] + '''static void broadcast_md_state_kernel(int old_stat,
 
 path.write_text(source)
 
+mdee_path = path.with_name("mdee_dumper_v5.c")
+mdee_source = mdee_path.read_text()
+
+
+def replace_mdee_once(old: str, new: str) -> None:
+    global mdee_source
+    count = mdee_source.count(old)
+    if count != 1:
+        raise SystemExit(f"Expected one minidump patch anchor, found {count}: {old[:80]!r}")
+    mdee_source = mdee_source.replace(old, new, 1)
+
+
+replace_mdee_once(
+    "\t//#ifdef OPLUS_FEATURE_MODEM_MINIDUMP\n\taed_str_for_hash = aed_str;",
+    "\t#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)\n\taed_str_for_hash = aed_str;",
+)
+replace_mdee_once(
+    "\tvfree(logBuf);\n\t}\n//#endif /*OPLUS_FEATURE_MODEM_MINIDUMP*/\n"
+    "\t/* MD ID must sync with aee_dump_ccci_debug_info() */",
+    "\tvfree(logBuf);\n\t}\n#endif\n"
+    "\t/* MD ID must sync with aee_dump_ccci_debug_info() */",
+)
+mdee_path.write_text(mdee_source)
+
