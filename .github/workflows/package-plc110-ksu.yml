@@ -3,7 +3,7 @@ name: Package PLC110 6.6.89 KSU module
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/package-plc110-ksu.yml", ".github/ksu-module/customize.sh"]
+    paths: [".github/workflows/package-plc110-ksu.yml", ".github/ksu-module/customize.sh", ".github/ksu-module/module.prop", ".github/ksu-module/preinit/bind-modules.c"]
   workflow_run:
     workflows: ["Build Ace 5 Ultra modules and ABI"]
     types: [completed]
