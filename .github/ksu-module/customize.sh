@@ -1,6 +1,6 @@
 #!/system/bin/sh
 MODPATH=${MODPATH:-${0%/*}}
-if [ -s /metadata/airdrop/ksu-wondertap/preinit-trace.log ]; then cp -f /metadata/airdrop/ksu-wondertap/preinit-trace.log /data/local/tmp/airdrop-preinit-trace-lastboot.log; fi
+if [ -s /metadata/airdrop/ksu-wondertap/preinit-trace.log ]; then cp -f /metadata/airdrop/ksu-wondertap/preinit-trace.log /data/local/tmp/airdrop-preinit-trace-lastboot.log; fi\nif [ -s /data/adb/owly/stack/radio.log ]; then cp -f /data/adb/owly/stack/radio.log /data/local/tmp/airdrop-radio-before-update.log; fi
 find /vendor_dlkm/lib/modules -maxdepth 4 \( -type f -o -type l \) -print 2>&1 | sort > /data/local/tmp/vendor-dlkm-files.txt
 find /vendor/lib/modules -maxdepth 4 \( -type f -o -type l \) -print 2>&1 | sort > /data/local/tmp/vendor-lib-modules-files.txt
 STAGE=/metadata/airdrop/ksu-wondertap
