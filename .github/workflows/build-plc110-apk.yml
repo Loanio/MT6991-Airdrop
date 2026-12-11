@@ -34,6 +34,8 @@ jobs:
           yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
           set -o pipefail
           "$sdkmanager" --sdk_root="$sdk_root" "platforms;android-36" "build-tools;36.0.0"
+      - name: Regenerate the radio asset from current scripts
+        run: python3 app/src/main/radio/package-mt6991.py
       - name: Build debug APK
         run: |
           chmod +x gradlew
