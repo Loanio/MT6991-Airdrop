@@ -4,7 +4,7 @@ if [ -s /metadata/airdrop/ksu-wondertap/preinit-trace.log ]; then cp -f /metadat
 if [ -s /data/adb/owly/stack/radio.log ]; then cp -f /data/adb/owly/stack/radio.log /data/local/tmp/airdrop-radio-before-update.log; fi
 find /vendor_dlkm/lib/modules -maxdepth 4 \( -type f -o -type l \) -print 2>&1 | sort > /data/local/tmp/vendor-dlkm-files.txt
 find /vendor/lib/modules -maxdepth 4 \( -type f -o -type l \) -print 2>&1 | sort > /data/local/tmp/vendor-lib-modules-files.txt
-STAGE=/metadata/airdrop/ksu-wondertap-v134
+STAGE=/metadata/airdrop/ksu-wondertap-v136
 AVAIL=$(df -Pk /metadata | awk 'NR == 2 {print $4}')
 NEED=$(du -sk "$MODPATH/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" | awk '{print $1}')
 [ "$AVAIL" -ge "$((NEED + 1024))" ] || abort "Insufficient metadata space for the versioned early WLAN module set: available=$AVAIL KiB required=$NEED KiB plus 1024 KiB reserve"
