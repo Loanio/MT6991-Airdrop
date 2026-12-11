@@ -303,19 +303,6 @@ jobs:
           WONDERTAP_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           test -s "$WONDERTAP_SRC/os/linux/gl_wondertap.c"
           cp "$WONDERTAP_SRC/os/linux/gl_wondertap.c" "$WLAN_SRC/os/linux/gl_wondertap.c"
-          python3 - "$WLAN_SRC/os/linux/include/gl_wondertap.h" <<'PY'
-          from pathlib import Path
-          import sys
-
-          path = Path(sys.argv[1])
-          source = path.read_text()
-          old = "#define CFG_SUPPORT_WONDERTAP_UT (1)"
-          new = "#define CFG_SUPPORT_WONDERTAP_UT (0)"
-          if source.count(old) != 1:
-              raise SystemExit("Expected one WonderTap unit-test mode definition")
-          path.write_text(source.replace(old, new, 1))
-          PY
-          grep -Fqx '#define CFG_SUPPORT_WONDERTAP_UT (0)' "$WLAN_SRC/os/linux/include/gl_wondertap.h"
           python3 - "$WLAN_SRC/Kbuild.main" <<'PY'
           from pathlib import Path
           import sys
