@@ -68,11 +68,11 @@ jobs:
           grep -Fqx '#define WONDER_PROVIDER_DEV_NAME "vendor_wonder_dev"' "$WONDER_MAIN"
           git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
 
-      - name: Checkout Ace 5 Ultra Android 16 WLAN source
+      - name: Checkout Ace 5 Ultra Android 15 WLAN source
         uses: actions/checkout@v4
         with:
           repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
-          ref: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra
+          ref: oneplus/mt6991_v_15.0.2_ace5_ultra
           path: oneplus-modules
           fetch-depth: 1
 
@@ -82,6 +82,14 @@ jobs:
           repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
           ref: oneplus/mt6991_v_15.0.2_ace5_ultra
           path: oneplus-modules-a15
+          fetch-depth: 1
+
+      - name: Checkout Ace 5 Ultra Android 16 WonderTap source
+        uses: actions/checkout@v4
+        with:
+          repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
+          ref: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra
+          path: oneplus-modules-wondertap
           fetch-depth: 1
 
       - name: Install ccache on runner
@@ -291,7 +299,25 @@ jobs:
           mkdir -p "$ART"
           test -s "$OUT/.config"
           test -s "$OUT/Module.symvers"
-          test -s "$WLAN_SRC/os/linux/gl_wondertap.c"
+          WONDERTAP_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          test -s "$WONDERTAP_SRC/os/linux/gl_wondertap.c"
+          cp "$WONDERTAP_SRC/os/linux/gl_wondertap.c" "$WLAN_SRC/os/linux/gl_wondertap.c"
+          python3 - "$WLAN_SRC/Kbuild.main" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          marker = "$(MODULE_NAME)-objs  += $(COMMON_OBJS)"
+          block = (
+              "# WonderTap support sourced from the Ace 5 Ultra Android 16 WLAN branch.\n"
+              "ccflags-y += -DCFG_SUPPORT_WONDERTAP=1\n"
+              "OS_OBJS += $(OS_DIR)gl_wondertap.o\n\n"
+          )
+          if source.count(marker) != 1:
+              raise SystemExit("Expected one WLAN object aggregation point")
+          path.write_text(source.replace(marker, block + marker, 1))
+          PY
           python3 - "$WLAN_SRC/os/linux/gl_wondertap.c" <<'PY'
           from pathlib import Path
           import re
@@ -327,7 +353,8 @@ jobs:
           test -s "$ART/all.symvers"
           test -s "$VENDOR_SYMVERS_INPUT"
           awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
-          grep -q 'CONFIG_SUPPORT_WONDERTAP=y' "$WLAN_SRC/Kbuild.main"
+          grep -Fqx 'ccflags-y += -DCFG_SUPPORT_WONDERTAP=1' "$WLAN_SRC/Kbuild.main"
+          grep -Fqx 'OS_OBJS += $(OS_DIR)gl_wondertap.o' "$WLAN_SRC/Kbuild.main"
           mapfile -t WLAN_SYMVERS_FILES < <(
             {
               find -H "$OUT" -type f -name Module.symvers -size +0c ! -path "$OUT/Module.symvers" -print
