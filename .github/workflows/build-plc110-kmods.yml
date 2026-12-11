@@ -413,13 +413,18 @@ jobs:
           SHIM="$GITHUB_WORKSPACE/mtk_wonder_dev"
           test -s "$OUT/.config"
           test -s "$OUT/Module.symvers"
-          test -s "$WONDER_SRC/Module.symvers"
-          test -s "$WLAN_SRC/Module.symvers"
-          awk -F '\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"
+          if [ ! -s "$WLAN_SRC/Module.symvers" ]; then
+            echo "::error::WonderTap WLAN build did not produce Module.symvers"
+            exit 1
+          fi
+          if ! awk -F '\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"; then
+            echo "::error::WonderTap WLAN Module.symvers does not export dhd_wonder_priv"
+            exit 1
+          fi
           mkdir -p "$SHIM"
           cp "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" "$SHIM/"
           printf 'obj-m += mtk_wonder_dev.o\n' > "$SHIM/Makefile"
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KCFLAGS="-I$WONDER_SRC/include" KBUILD_EXTRA_SYMBOLS="$WONDER_SRC/Module.symvers $WLAN_SRC/Module.symvers" modules
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KCFLAGS="-I$WONDER_SRC/include" KBUILD_EXTRA_SYMBOLS="$WLAN_SRC/Module.symvers" modules
           cp "$SHIM/mtk_wonder_dev.ko" "$ART/"
           DEPENDS="$(modinfo -F depends "$ART/mtk_wonder_dev.ko")"
           printf 'Wonder provider shim dependencies: %s\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
