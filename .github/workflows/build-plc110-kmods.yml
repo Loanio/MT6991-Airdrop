@@ -312,6 +312,7 @@ jobs:
           block = (
               "# WonderTap support sourced from the Ace 5 Ultra Android 16 WLAN branch.\n"
               "ccflags-y += -DCFG_SUPPORT_WONDERTAP=1\n"
+              "ccflags-y += -DCFG_SUPPORT_WONDERTAP_UT=0\n"
               "OS_OBJS += $(OS_DIR)gl_wondertap.o\n\n"
           )
           if source.count(marker) != 1:
@@ -352,8 +353,11 @@ jobs:
           test -s "$OPLUS_INCLUDE_SRC/soc/oplus/system/oplus_project.h"
           test -s "$ART/all.symvers"
           test -s "$VENDOR_SYMVERS_INPUT"
+          test -s "$WONDER_SRC/include/wonder/wonder_ven_cmd.h"
+          test -s "$WONDER_SRC/include/wonder/wondertap.h"
           awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
           grep -Fqx 'ccflags-y += -DCFG_SUPPORT_WONDERTAP=1' "$WLAN_SRC/Kbuild.main"
+          grep -Fqx 'ccflags-y += -DCFG_SUPPORT_WONDERTAP_UT=0' "$WLAN_SRC/Kbuild.main"
           grep -Fqx 'OS_OBJS += $(OS_DIR)gl_wondertap.o' "$WLAN_SRC/Kbuild.main"
           mapfile -t WLAN_SYMVERS_FILES < <(
             {
@@ -365,9 +369,9 @@ jobs:
           for symvers in "${WLAN_SYMVERS_FILES[@]}"; do
             WLAN_SYMVERS_ARGS="$WLAN_SYMVERS_ARGS $symvers"
           done
-          printf 'Source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap source: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
+          printf 'WLAN base branch: oneplus/mt6991_v_15.0.2_ace5_ultra\nWonderTap source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap headers: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
           BUILD_RC=0
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-I$WONDER_SRC/include -I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
           if [ "$BUILD_RC" -ne 0 ]; then
             echo "WLAN build exit code: $BUILD_RC" | tee -a "$ART/wlan-build-info.txt"
             tail -n 160 "$ART/wlan-build.log"
