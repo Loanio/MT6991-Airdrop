@@ -415,76 +415,26 @@ jobs:
           test -s "$OUT/Module.symvers"
           test -s "$WONDER_SRC/Module.symvers"
           test -s "$WLAN_SRC/Module.symvers"
-          grep -q         if: always() && (steps.modules.outcome != 'skipped' || steps.kernel.outcome == 'failure')
-        shell: bash
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          zip -9 -r airdrop-ace5ultra-kmods.zip module-artifacts
-
-      - name: Upload kernel module artifacts
-        if: always() && (steps.modules.outcome != 'skipped' || steps.kernel.outcome == 'failure')
-        uses: actions/upload-artifact@v4
-        with:
-          name: airdrop-ace5ultra-kmods
-          path: |
-            airdrop-ace5ultra-kmods.zip
-            module-artifacts/abi-report.txt
-            module-artifacts/build-info.txt
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Fail when kernel build fails
-        if: always() && steps.kernel.outcome == 'failure' && steps.modules.outcome != 'success'
-        shell: bash
-        run: |
-          echo "::error::Kernel build failed; see the uploaded build.log artifact."
-          exit 1
-
-      - name: Fail when the WonderTap WLAN module build fails
-        if: always() && steps.vendor-wlan.outcome == 'failure'
-        shell: bash
-        run: |
-          echo "::error::Ace 5 Ultra WonderTap WLAN module build failed; inspect wlan-build.log in the uploaded artifact."
-          exit 1
-
-      - name: Fail when the original coex module ABI differs
-        if: always() && steps.modules.outputs.coex_abi_failed == '1'
-        shell: bash
-        run: |
-          echo "::error::owly_coex.ko CRCs do not match the Ace 5 Ultra kernel Module.symvers; its source or a matching build is required."
-          exit 1
-
-\\tdhd_wonder_priv\\t' "$WLAN_SRC/Module.symvers"
+          awk -F '\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"
           mkdir -p "$SHIM"
           cp "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" "$SHIM/"
-          printf 'obj-m += mtk_wonder_dev.o\\n' > "$SHIM/Makefile"
-          mapfile -t SHIM_SYMVERS_FILES < <(
-            {
-              find -H "$OUT" -type f -name Module.symvers -size +0c ! -path "$OUT/Module.symvers" -print
-              find "$PLATFORM" -name Module.symvers -type f -size +0c -print
-              find "$GITHUB_WORKSPACE/oneplus-modules-wondertap" -name Module.symvers -type f -size +0c -print
-            } | sort -u
-          )
-          SHIM_SYMVERS_ARGS="$WONDER_SRC/Module.symvers $WLAN_SRC/Module.symvers"
-          for symvers in "${SHIM_SYMVERS_FILES[@]}"; do
-            SHIM_SYMVERS_ARGS="$SHIM_SYMVERS_ARGS $symvers"
-          done
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KCFLAGS="-I$WONDER_SRC/include" KBUILD_EXTRA_SYMBOLS="$SHIM_SYMVERS_ARGS" modules
+          printf 'obj-m += mtk_wonder_dev.o\n' > "$SHIM/Makefile"
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KCFLAGS="-I$WONDER_SRC/include" KBUILD_EXTRA_SYMBOLS="$WONDER_SRC/Module.symvers $WLAN_SRC/Module.symvers" modules
           cp "$SHIM/mtk_wonder_dev.ko" "$ART/"
           DEPENDS="$(modinfo -F depends "$ART/mtk_wonder_dev.ko")"
-          printf 'Wonder provider shim dependencies: %s\\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
-          if ! printf '%s\\n' "$DEPENDS" | tr ',' '\\n' | grep -Fxq "$KO_NAME"; then
+          printf 'Wonder provider shim dependencies: %s\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
+          if ! printf '%s\n' "$DEPENDS" | tr ',' '\n' | grep -Fxq "$KO_NAME"; then
             echo "::error::Wonder provider shim does not pin $KO_NAME through its exported descriptor import"
             exit 1
           fi
           modprobe --show-modversions "$ART/mtk_wonder_dev.ko" > "$ART/shim-imports.txt"
           SHIM_CRC="$(awk '$2 == "dhd_wonder_priv" {print $1; exit}' "$ART/shim-imports.txt")"
-          WLAN_CRC="$(awk -F '\\t' '$2 == "dhd_wonder_priv" {print $1; exit}' "$WLAN_SRC/Module.symvers")"
+          WLAN_CRC="$(awk -F '\t' '$2 == "dhd_wonder_priv" {print $1; exit}' "$WLAN_SRC/Module.symvers")"
           if [ -z "$SHIM_CRC" ] || [ "$SHIM_CRC" != "$WLAN_CRC" ]; then
             echo "::error::Wonder provider symbol CRC mismatch: shim=$SHIM_CRC wlan=$WLAN_CRC"
             exit 1
           fi
-          printf 'Pinned provider import: dhd_wonder_priv %s\\n' "$SHIM_CRC" | tee -a "$ART/wlan-build-info.txt"
+          printf 'Pinned provider import: dhd_wonder_priv %s\n' "$SHIM_CRC" | tee -a "$ART/wlan-build-info.txt"
           rm -f "$ART/shim-imports.txt"
           sha256sum "$ART/mtk_wonder_dev.ko" >> "$ART/SHA256SUMS"
 

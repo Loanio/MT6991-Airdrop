@@ -7,7 +7,6 @@ STATE=/data/adb/owly/stack
 LOG=$STATE/radio.log
 CHAN=${WONDER_CHANNEL:-149}
 VENDOR=wlan_drv_gen4m_6991_6653
-PRIV_OFFSET=0x9b40
 
 mkdir -p "$STATE"
 log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG"; }

@@ -14,7 +14,7 @@ static unsigned long long wonder_priv;
 void cnss_set_vendor_wonder_priv_data(void *priv)
 {
 	wonder_priv = (unsigned long long)(unsigned long)priv;
-	pr_info("mtk_wonder_dev: vendor published priv %llx\\n", wonder_priv);
+	pr_info("mtk_wonder_dev: vendor published priv %llx\n", wonder_priv);
 }
 EXPORT_SYMBOL_GPL(cnss_set_vendor_wonder_priv_data);
 
@@ -36,7 +36,7 @@ static int __init mtk_wonder_dev_init(void)
 
 	platform_set_drvdata(wonder_pdev, (void *)&dhd_wonder_priv);
 
-	pr_info("mtk_wonder_dev: %s up, provider=%px\\n", WONDER_DEV_NAME, &dhd_wonder_priv);
+	pr_info("mtk_wonder_dev: %s up, provider=%px\n", WONDER_DEV_NAME, &dhd_wonder_priv);
 	return 0;
 }
 
@@ -47,7 +47,7 @@ static void __exit mtk_wonder_dev_exit(void)
 		platform_device_unregister(wonder_pdev);
 		wonder_pdev = NULL;
 	}
-	pr_info("mtk_wonder_dev: removed\\n");
+	pr_info("mtk_wonder_dev: removed\n");
 }
 
 module_init(mtk_wonder_dev_init);
