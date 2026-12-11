@@ -14,9 +14,10 @@ if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
     exit 1
 fi
 
-FIX_READY=$(cat /sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready 2>/dev/null)
-if [ "$FIX_READY" != Y ]; then
-    echo "CCCI callback fix is not active; disabling WonderTap module"
+KSU_BIN=/data/adb/ksu/bin/ksud
+FIX_STATUS=$("$KSU_BIN" module preinit status 2>&1)
+if ! printf '%s\n' "$FIX_STATUS" | grep -qx 'mt6991_ccci_callback_fix ok'; then
+    echo "CCCI callback fix preinit status is not ok; disabling WonderTap module"
     touch "$MODDIR/disable"
     exit 1
 fi
