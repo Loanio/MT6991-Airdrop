@@ -20,7 +20,22 @@ func fail(format string, args ...any) {
 	os.Exit(1)
 }
 
+func stringTrimSpace(data []byte) string {
+	start, end := 0, len(data)
+	for start < end && (data[start] == ' ' || data[start] == '\n' || data[start] == '\r' || data[start] == '\t') {
+		start++
+	}
+	for end > start && (data[end-1] == ' ' || data[end-1] == '\n' || data[end-1] == '\r' || data[end-1] == '\t') {
+		end--
+	}
+	return string(data[start:end])
+}
+
 func main() {
+	ready, err := os.ReadFile("/sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready")
+	if err != nil || stringTrimSpace(ready) != "Y" {
+		fail("CCCI callback fix is not active")
+	}
 	if len(os.Args) < 3 || (len(os.Args)-1)%2 != 0 {
 		fail("usage: bind-gzip <source.gz> <target.ko> [...]")
 	}
