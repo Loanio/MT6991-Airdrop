@@ -124,8 +124,7 @@ jobs:
           printf '%s\n' "$KREL" > "$PKG/kernel.release"
 
           cp "$ART/owly_coex-original.ko" "$PKG/radio/owly_coex.ko"
-          "$OBJ" --dump-section ".modinfo=$TMP/owly_coex.modinfo" "$PKG/radio/owly_coex.ko"
-          python3 - "$TMP/owly_coex.modinfo" "$KREL" <<'PY'
+          python3 - "$PKG/radio/owly_coex.ko" "$KREL" <<'PY'
           from pathlib import Path
           import sys
 
@@ -133,11 +132,10 @@ jobs:
           data = path.read_bytes()
           old = b"vermagic=6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64\0"
           new = f"vermagic={sys.argv[2]} SMP preempt mod_unload modversions aarch64\0".encode()
-          if data.count(old) != 1:
-              raise SystemExit("Expected the original coex vermagic exactly once")
+          if data.count(old) != 1 or len(new) > len(old):
+              raise SystemExit("Expected one vermagic string that fits the original field")
           path.write_bytes(data.replace(old, new.ljust(len(old), b"\0"), 1))
           PY
-          "$OBJ" --update-section ".modinfo=$TMP/owly_coex.modinfo" "$PKG/radio/owly_coex.ko"
           test "$(modinfo -F vermagic "$PKG/radio/owly_coex.ko")" = "$EXPECTED"
           modprobe --show-modversions "$PKG/radio/owly_coex.ko" > "$TMP/coex-patched-imports.txt"
           diff -u "$TMP/imports.txt" "$TMP/coex-patched-imports.txt"
