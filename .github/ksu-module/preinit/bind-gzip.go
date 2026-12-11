@@ -12,6 +12,7 @@ type bindPair struct {
 	source string
 	target string
 	temp   string
+	size   int64
 }
 
 func fail(format string, args ...any) {
@@ -58,6 +59,7 @@ func main() {
 			cleanup(append(pairs, pair))
 			fail("decompress %s failed (bytes=%d): %v %v %v %v %v", pair.source, size, copyErr, syncErr, closeOutErr, closeGzipErr, closeInErr)
 		}
+		pair.size = size
 		pairs = append(pairs, pair)
 	}
 
@@ -73,7 +75,7 @@ func main() {
 			fail("bind %s to %s: %v", pair.temp, pair.target, err)
 		}
 		mounted = append(mounted, pair.target)
-		fmt.Printf("preinit bound %s (%d bytes)\n", pair.target, info.Size())
+		fmt.Printf("preinit bound %s (%d bytes)\n", pair.target, pair.size)
 	}
 }
 
