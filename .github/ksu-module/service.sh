@@ -23,6 +23,12 @@ if ! printf '%s\n' "$FIX_STATUS" | grep -q '^mt6991_ccci_callback_fix ok *$'; th
 fi
 
 loaded() { grep -q "^$1 " /proc/modules 2>/dev/null; }
+i=0
+while ! loaded wlan_drv_gen4m_6991_6653 && [ "$i" -lt 30 ]; do
+    echo "Waiting for vendor WLAN module ($i/30)"
+    sleep 2
+    i=$((i + 1))
+done
 for name in cfg80211 mac80211 wlan_drv_gen4m_6991_6653; do
     if ! loaded "$name"; then
         echo "Preinit WLAN module is missing: $name; disabling WonderTap module"
