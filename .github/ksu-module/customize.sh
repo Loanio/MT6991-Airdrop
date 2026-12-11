@@ -15,6 +15,6 @@ mkdir -p "$STAGE/lower" "$STAGE/upper" "$STAGE/work" || abort "Could not prepare
 for name in cfg80211.ko mac80211.ko wlan_drv_gen4m_6991_6653.ko; do
     cp -f "$MODPATH/system/vendor_dlkm/lib/modules/$name" "$STAGE/upper/$name" || abort "Could not stage $name"
     chown 0:0 "$STAGE/upper/$name" || abort "Could not set owner for $name"
-    chmod 0644 "$STAGE/upper/$name" || abort "Could not set mode for $name"
+    chmod 0644 "$STAGE/upper/$name" || abort "Could not set mode for $name"\n    chcon u:object_r:vendor_file:s0 "$STAGE/upper/$name" || abort "Could not label $name as vendor_file"
 done
 sync
