@@ -29,13 +29,27 @@ while ! loaded wlan_drv_gen4m_6991_6653 && [ "$i" -lt 30 ]; do
     sleep 2
     i=$((i + 1))
 done
-for name in cfg80211 mac80211 wlan_drv_gen4m_6991_6653; do
+for name in cfg80211 mac80211 wmt_chrdev_wifi_connac3 conninfra connadp oplus_bsp_boot_projectinfo pcie_mediatek_gen3 connfem; do
     if ! loaded "$name"; then
-        echo "Preinit WLAN module is missing: $name; disabling WonderTap module"
+        echo "WLAN dependency is missing: $name; disabling WonderTap module"
         touch "$MODDIR/disable"
         exit 1
     fi
 done
+if ! loaded wlan_drv_gen4m_6991_6653; then
+    WLAN_KO="$MODDIR/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"
+    echo "Vendor loader did not insert WLAN; trying the verified KSU module"
+    if ! /system/bin/insmod "$WLAN_KO"; then
+        echo "WonderTap WLAN module insertion failed; disabling module"
+        touch "$MODDIR/disable"
+        exit 1
+    fi
+fi
+if ! loaded wlan_drv_gen4m_6991_6653; then
+    echo "WonderTap WLAN module is still absent after insertion; disabling module"
+    touch "$MODDIR/disable"
+    exit 1
+fi
 if ! grep -qw dhd_wonder_priv /proc/kallsyms 2>/dev/null; then
     echo "WonderTap provider symbol is absent; disabling module"
     touch "$MODDIR/disable"
