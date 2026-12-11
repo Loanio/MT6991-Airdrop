@@ -45,7 +45,7 @@ func main() {
 		pair := bindPair{
 			source: os.Args[i],
 			target: os.Args[i+1],
-			temp:   fmt.Sprintf("/dev/ksu-wondertap-%d.ko", (i-1)/2),
+			temp:   fmt.Sprintf("/metadata/airdrop/ksu-wondertap/module-%d.ko", (i-1)/2),
 		}
 		input, err := os.Open(pair.source)
 		if err != nil {
