@@ -11,7 +11,7 @@ OLD=${OLD:-0}
 [ "$((AVAIL + OLD))" -ge "$((NEED + 2048))" ] || abort "Insufficient metadata space for the early WLAN module set: available=$((AVAIL + OLD)) KiB required=$NEED KiB plus 2048 KiB reserve"
 set_perm "$MODPATH/preinit/bin/bind-modules" 0 0 0755 || abort "Could not set the preinit helper executable mode"
 rm -rf "$STAGE" || abort "Could not clear the old WLAN preinit payload"
-mkdir -p "$STAGE/upper" "$STAGE/work" || abort "Could not prepare the WLAN overlay"
+mkdir -p "$STAGE/lower" "$STAGE/upper" "$STAGE/work" || abort "Could not prepare the WLAN overlay"
 for name in cfg80211.ko mac80211.ko wlan_drv_gen4m_6991_6653.ko; do
     cp -f "$MODPATH/system/vendor_dlkm/lib/modules/$name" "$STAGE/upper/$name" || abort "Could not stage $name"
     chown 0:0 "$STAGE/upper/$name" || abort "Could not set owner for $name"
