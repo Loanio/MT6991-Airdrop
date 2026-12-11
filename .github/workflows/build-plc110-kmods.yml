@@ -305,6 +305,8 @@ jobs:
           cp "$WONDERTAP_SRC/os/linux/gl_wondertap.c" "$WLAN_SRC/os/linux/gl_wondertap.c"
           cp "$WONDERTAP_SRC/os/linux/include/gl_wondertap.h" "$WLAN_SRC/os/linux/include/gl_wondertap.h"
           cp "$WONDERTAP_SRC/include/precomp.h" "$WLAN_SRC/include/precomp.h"
+          cp "$WONDERTAP_SRC/include/nic/adapter.h" "$WLAN_SRC/include/nic/adapter.h"
+          cp "$WONDERTAP_SRC/include/wlan_lib.h" "$WLAN_SRC/include/wlan_lib.h"
           python3 - "$WLAN_SRC/os/linux/include/gl_os.h" <<'PY'
           from pathlib import Path
           import sys
@@ -314,7 +316,11 @@ jobs:
           addition = "#if CFG_SUPPORT_WONDERTAP\n\tstruct GL_WON_DEV_INFO *prWONDevInfo;\n\tstruct GL_WON_INFO *prWONInfo[KAL_WON_NUM];\n#endif\n#if CFG_ENABLE_WIFI_DIRECT\n\tstruct GL_P2P_DEV_INFO *prP2PDevInfo;"
           if source.count(marker) != 1 or "prWONInfo[KAL_WON_NUM]" in source:
               raise SystemExit("Expected the A15 GLUE_INFO insertion point")
-          path.write_text(source.replace(marker, addition, 1))
+          source = source.replace(marker, addition, 1)
+          wake_marker = "#if CFG_MET_PACKET_TRACE_SUPPORT\n\tu_int8_t fgMetProfilingEn;"
+          wake_addition = "#if CFG_MET_PACKET_TRACE_SUPPORT\n\tu_int8_t fgMetProfilingEn;"
+          source = source.replace("#endif\n\n#if CFG_SUPPORT_TASKLET_FREE_MSDU", "#endif\n#if CFG_ENABLE_WAKE_LOCK && CFG_SUPPORT_WONDERTAP\n\tKAL_WAKE_LOCK_T *prWonWakeLock;\n#endif\n\n#if CFG_SUPPORT_TASKLET_FREE_MSDU", 1)
+          path.write_text(source)
           PY
           cp "$WONDERTAP_SRC/include/debug.h" "$WLAN_SRC/include/debug.h"
           cp "$WONDERTAP_SRC/include/config.h" "$WLAN_SRC/include/config.h"
