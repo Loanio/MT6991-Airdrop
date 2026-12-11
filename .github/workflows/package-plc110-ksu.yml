@@ -95,11 +95,6 @@ jobs:
           cp "$ART/cfg80211.ko" "$ART/mac80211.ko" "$PKG/system/vendor_dlkm/lib/modules/"
           cp "$ART/mtk_wonder_dev.ko" "$ART/wonder.ko" "$PKG/kernel/"
           cp "$ART/wlan_drv_gen4m_6991_6653-wondertap.ko" "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"
-          mkdir -p "$PKG/payload"
-          for module in cfg80211 mac80211 wlan_drv_gen4m_6991_6653; do
-            gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/$module.ko" > "$PKG/payload/$module.ko.gz"
-          done
-
           for module in \
             "$PKG/system/vendor_dlkm/lib/modules/cfg80211.ko" \
             "$PKG/system/vendor_dlkm/lib/modules/mac80211.ko" \
@@ -114,7 +109,7 @@ jobs:
             -Wl,-e,_start -Wl,--build-id=none -Wl,-z,max-page-size=4096 \
             .github/ksu-module/preinit/bind-gzip.c -o "$PKG/preinit/bin/bind-gzip"
           if aarch64-linux-gnu-readelf -l "$PKG/preinit/bin/bind-gzip" | grep -q "Requesting program interpreter"; then
-            echo "::error::Preinit gzip binder must be statically linked"
+            echo "::error::Preinit WLAN binder must be statically linked"
             exit 1
           fi
           PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
