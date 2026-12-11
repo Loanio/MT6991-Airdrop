@@ -124,6 +124,7 @@ jobs:
           printf '%s\n' "$KREL" > "$PKG/kernel.release"
 
           cp "$ART/owly_coex-original.ko" "$PKG/radio/owly_coex.ko"
+          modprobe --show-modversions "$ART/owly_coex-original.ko" > "$TMP/coex-original-imports.txt"
           python3 - "$PKG/radio/owly_coex.ko" "$KREL" <<'PY'
           from pathlib import Path
           import sys
@@ -138,7 +139,7 @@ jobs:
           PY
           test "$(modinfo -F vermagic "$PKG/radio/owly_coex.ko")" = "$EXPECTED"
           modprobe --show-modversions "$PKG/radio/owly_coex.ko" > "$TMP/coex-patched-imports.txt"
-          diff -u "$TMP/imports.txt" "$TMP/coex-patched-imports.txt"
+          diff -u "$TMP/coex-original-imports.txt" "$TMP/coex-patched-imports.txt"
           cp "$PKG/radio/owly_coex.ko" "$PKG/radio/profiles/6/owly_coex.ko"
 
           chmod 755 "$PKG/post-fs-data.sh" "$PKG/service.sh"
