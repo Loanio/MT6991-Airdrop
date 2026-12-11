@@ -1,5 +1,5 @@
 #!/system/bin/sh
-MODDIR=\${0%/*}
+MODDIR=${0%/*}
 RADIO=/data/adb/o13
 STATE=/data/adb/owly/stack
 LOG=/data/local/tmp/airdrop-wondertap-modules.log
