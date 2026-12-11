@@ -12,5 +12,5 @@ if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
     exit 1
 fi
 
-echo "Kernel release verified: $ACTUAL; WLAN replacement will run after Wi-Fi service is ready"
+echo "Kernel release verified: $ACTUAL; WonderTap modules were prepared during preinit"
 
