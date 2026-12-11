@@ -376,7 +376,7 @@ jobs:
           done
           printf 'WLAN base branch: oneplus/mt6991_v_15.0.2_ace5_ultra\nWonderTap source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap headers: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
           BUILD_RC=0
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-I$WONDER_SRC/include -I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-DKAL_WON_NUM=1 -DCFG_SUPPORT_ALARMTIMER=0 -I$WONDER_SRC/include -I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
           if [ "$BUILD_RC" -ne 0 ]; then
             echo "WLAN build exit code: $BUILD_RC" | tee -a "$ART/wlan-build-info.txt"
             tail -n 160 "$ART/wlan-build.log"
