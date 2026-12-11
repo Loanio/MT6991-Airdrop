@@ -135,10 +135,15 @@ try_up() {
     # wondertap_init needs cached channel, rate, BSSID and country before
     # mac80211 opens wonder0; set them while the interface is down.
     case "$CHAN" in
-        6)   freq=2437; bw=0 ;;
-        149) freq=5745; bw=2 ;;
-        *) log "unsupported Wonder channel $CHAN"; echo "unsupported channel $CHAN"; return 6 ;;
+        ""|*[!0-9]*) log "invalid Wonder channel $CHAN"; echo "invalid channel"; return 6 ;;
     esac
+    if [ "$CHAN" -ge 1 ] && [ "$CHAN" -le 14 ]; then
+        freq=$((2407 + CHAN * 5)); bw=0
+    elif [ "$CHAN" -ge 32 ] && [ "$CHAN" -le 177 ]; then
+        freq=$((5000 + CHAN * 5)); bw=2
+    else
+        log "unsupported Wonder channel $CHAN"; echo "unsupported channel $CHAN"; return 6
+    fi
     "$MODDIR/bin/speed-vcmd" wonder0 1 "$freq" "$bw" 2>>"$LOG" || {
         log "WonderTap frequency cache failed"; echo "frequency setup failed"; return 6;
     }
