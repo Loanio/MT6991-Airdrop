@@ -40,7 +40,8 @@ if ! loaded wlan_drv_gen4m_6991_6653; then
     WLAN_KO="$MODDIR/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"
     echo "Vendor loader did not insert WLAN; trying the verified KSU module"
     if ! /system/bin/insmod "$WLAN_KO"; then
-        echo "WonderTap WLAN module insertion failed; disabling module"
+        echo "WonderTap WLAN module insertion failed; kernel log follows"
+        dmesg | tail -n 160
         touch "$MODDIR/disable"
         exit 1
     fi
