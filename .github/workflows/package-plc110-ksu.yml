@@ -112,7 +112,9 @@ jobs:
             echo "::error::Preinit helper must be statically linked"
             exit 1
           fi
-          gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" > "$PKG/payload/wlan_drv_gen4m_6991_6653.ko.gz"
+          for module in cfg80211 mac80211 wlan_drv_gen4m_6991_6653; do
+    gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/$module.ko" > "$PKG/payload/$module.ko.gz"
+done
           PAYLOAD_BYTES="$(du -sb "$PKG/payload" | awk '{print $1}')"
           test "$PAYLOAD_BYTES" -lt 7000000 || {
             echo "::error::Staged payload exceeds the 7 MB metadata budget ($PAYLOAD_BYTES bytes)"
