@@ -1,6 +1,9 @@
 name: Package PLC110 6.6.89 KSU module
 
 on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/package-plc110-ksu.yml"]
   workflow_run:
     workflows: ["Build Ace 5 Ultra modules and ABI"]
     types: [completed]
@@ -30,6 +33,20 @@ jobs:
           go-version: "1.25.x"
           cache: false
 
+      - name: Resolve latest successful build for package workflow updates
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          if [ -z "$source_run_id" ]; then
+            echo "::error::No successful PLC110 module build is available"
+            exit 1
+          fi
+          echo "SOURCE_RUN_ID=$source_run_id" >> "$GITHUB_ENV"
+
       - name: Download compiled module artifact
         uses: actions/download-artifact@v4
         with:
@@ -37,7 +54,7 @@ jobs:
           path: downloaded
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id || '48641175066' }}
+          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id || env.SOURCE_RUN_ID || '48641175066' }}
 
       - name: Install ELF packaging tools
         shell: bash
@@ -56,7 +73,7 @@ jobs:
           OBJ=aarch64-linux-gnu-objcopy
           mkdir -p "$TMP" "$PKG"
 
-          for file in build-info.txt abi-report.txt all.symvers ace5ultra-vendor.symvers cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
+          for file in build-info.txt abi-report.txt all.symvers ace5ultra-vendor.symvers wlan-build-info.txt cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
             test -s "$ART/$file" || { echo "::error::Missing build artifact: $file"; exit 1; }
           done
           if grep -E '^(CRC_MISMATCH|UNRESOLVED) ' "$ART/abi-report.txt"; then
@@ -67,12 +84,24 @@ jobs:
           KREL="$(sed -n 's/^kernel_release=//p' "$ART/build-info.txt" | head -n1)"
           test "$KREL" = "6.6.89-android15-OP-WILD" || { echo "::error::Unexpected kernel release: $KREL"; exit 1; }
           EXPECTED="$KREL SMP preempt mod_unload modversions aarch64"
+          PROVIDER_CRC="$(sed -n 's/^Pinned provider import: dhd_wonder_priv //p' "$ART/wlan-build-info.txt" | tail -n1)"
+          if [ -z "$PROVIDER_CRC" ]; then
+            echo "::error::The build artifact has no verified WonderTap provider CRC"
+            exit 1
+          fi
 
           verify_crc() {
             module="$1"
             modprobe --show-modversions "$module" > "$TMP/imports.txt"
             while read -r crc symbol; do
               [ -n "$symbol" ] || continue
+              if [ "$symbol" = "dhd_wonder_priv" ]; then
+                if [ "$crc" != "$PROVIDER_CRC" ]; then
+                  echo "::error::Wonder provider CRC differs from the verified WLAN export"
+                  return 1
+                fi
+                continue
+              fi
               rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$ART/ace5ultra-vendor.symvers" | sort -u)"
               [ -n "$rows" ] && grep -Fxq "$crc" <<<"$rows" || {
                 echo "::error::ABI mismatch in $(basename "$module"): $symbol"
@@ -80,6 +109,12 @@ jobs:
               }
             done < "$TMP/imports.txt"
           }
+
+          SHIM_DEPENDS="$(modinfo -F depends "$ART/mtk_wonder_dev.ko")"
+          if ! printf '%s\n' "$SHIM_DEPENDS" | tr ',' '\n' | grep -Fxq "wlan_drv_gen4m_6991_6653"; then
+            echo "::error::Wonder provider shim does not depend on the WLAN module"
+            exit 1
+          fi
 
           for name in cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko; do
             test "$(modinfo -F vermagic "$ART/$name")" = "$EXPECTED" || {
