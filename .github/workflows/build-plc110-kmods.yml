@@ -236,13 +236,7 @@ jobs:
           require_file "$CCCI_DIR/ccci_md_all.ko"
           cp "$CCCI_DIR/ccci_md_all.ko" "$ART/ccci_md_all-fixed.ko"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
-          SHIM="$GITHUB_WORKSPACE/mtk_wonder_dev"
-          mkdir -p "$SHIM"
-          cp "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" "$SHIM/"
-          printf 'obj-m += mtk_wonder_dev.o\n' > "$SHIM/Makefile"
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KBUILD_EXTRA_SYMBOLS="$WONDER_SRC/Module.symvers $SYMVERS_ARGS" modules
           cp "$WONDER_SRC/wonder.ko" "$ART/"
-          cp "$SHIM/mtk_wonder_dev.ko" "$ART/"
           unzip -Z1 "$SRC/app/src/main/assets/radio-mt6991.zip" > "$ART/zip-list.txt"
           COEX_PATH="$(grep -E '(^|/)owly_coex\.ko$' "$ART/zip-list.txt" | head -n1 || true)"
           if [ -n "$COEX_PATH" ]; then unzip -p "$SRC/app/src/main/assets/radio-mt6991.zip" "$COEX_PATH" > "$ART/owly_coex-original.ko"; fi
@@ -401,6 +395,48 @@ jobs:
           fi
           rm -f "$ART/wlan-imports.txt"
           exit "$BUILD_RC"
+
+      - name: Build WLAN-pinning Wonder provider shim
+        if: always() && steps.vendor-wlan.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL_DIR="$GITHUB_WORKSPACE/OP-ACE-5-ULTRA"
+          PLATFORM="$MODEL_DIR/kernel_platform"
+          COMMON="$PLATFORM/common"
+          OUT="$COMMON/out"
+          ART="$GITHUB_WORKSPACE/module-artifacts"
+          SRC="$GITHUB_WORKSPACE/airdrop"
+          WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          KO_NAME="wlan_drv_gen4m_6991_6653"
+          SHIM="$GITHUB_WORKSPACE/mtk_wonder_dev"
+          test -s "$OUT/.config"
+          test -s "$OUT/Module.symvers"
+          test -s "$WONDER_SRC/Module.symvers"
+          test -s "$WLAN_SRC/Module.symvers"
+          awk -F '\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"
+          mkdir -p "$SHIM"
+          cp "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" "$SHIM/"
+          printf 'obj-m += mtk_wonder_dev.o\n' > "$SHIM/Makefile"
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KCFLAGS="-I$WONDER_SRC/include" KBUILD_EXTRA_SYMBOLS="$WONDER_SRC/Module.symvers $WLAN_SRC/Module.symvers" modules
+          cp "$SHIM/mtk_wonder_dev.ko" "$ART/"
+          DEPENDS="$(modinfo -F depends "$ART/mtk_wonder_dev.ko")"
+          printf 'Wonder provider shim dependencies: %s\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
+          if ! printf '%s\n' "$DEPENDS" | tr ',' '\n' | grep -Fxq "$KO_NAME"; then
+            echo "::error::Wonder provider shim does not pin $KO_NAME through its exported descriptor import"
+            exit 1
+          fi
+          modprobe --show-modversions "$ART/mtk_wonder_dev.ko" > "$ART/shim-imports.txt"
+          SHIM_CRC="$(awk '$2 == "dhd_wonder_priv" {print $1; exit}' "$ART/shim-imports.txt")"
+          WLAN_CRC="$(awk -F '\t' '$2 == "dhd_wonder_priv" {print $1; exit}' "$WLAN_SRC/Module.symvers")"
+          if [ -z "$SHIM_CRC" ] || [ "$SHIM_CRC" != "$WLAN_CRC" ]; then
+            echo "::error::Wonder provider symbol CRC mismatch: shim=$SHIM_CRC wlan=$WLAN_CRC"
+            exit 1
+          fi
+          printf 'Pinned provider import: dhd_wonder_priv %s\n' "$SHIM_CRC" | tee -a "$ART/wlan-build-info.txt"
+          rm -f "$ART/shim-imports.txt"
+          sha256sum "$ART/mtk_wonder_dev.ko" >> "$ART/SHA256SUMS"
 
       - name: Package module build results
         if: always() && (steps.modules.outcome != 'skipped' || steps.kernel.outcome == 'failure')
