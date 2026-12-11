@@ -303,6 +303,19 @@ jobs:
           WONDERTAP_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           test -s "$WONDERTAP_SRC/os/linux/gl_wondertap.c"
           cp "$WONDERTAP_SRC/os/linux/gl_wondertap.c" "$WLAN_SRC/os/linux/gl_wondertap.c"
+          python3 - "$WLAN_SRC/os/linux/include/gl_wondertap.h" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          old = "#define CFG_SUPPORT_WONDERTAP_UT (1)"
+          new = "#define CFG_SUPPORT_WONDERTAP_UT (0)"
+          if source.count(old) != 1:
+              raise SystemExit("Expected one WonderTap unit-test mode definition")
+          path.write_text(source.replace(old, new, 1))
+          PY
+          grep -Fqx '#define CFG_SUPPORT_WONDERTAP_UT (0)' "$WLAN_SRC/os/linux/include/gl_wondertap.h"
           python3 - "$WLAN_SRC/Kbuild.main" <<'PY'
           from pathlib import Path
           import sys
@@ -313,7 +326,6 @@ jobs:
           block = (
               "# WonderTap support sourced from the Ace 5 Ultra Android 16 WLAN branch.\n"
               "ccflags-y += -DCFG_SUPPORT_WONDERTAP=1\n"
-              "ccflags-y += -DCFG_SUPPORT_WONDERTAP_UT=0\n"
               "OS_OBJS += $(OS_DIR)gl_wondertap.o\n\n"
           )
           if source.count(marker) != 1:
@@ -358,7 +370,6 @@ jobs:
           test -s "$WONDER_SRC/include/wonder/wondertap.h"
           awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
           grep -Fqx 'ccflags-y += -DCFG_SUPPORT_WONDERTAP=1' "$WLAN_SRC/Kbuild.main"
-          grep -Fqx 'ccflags-y += -DCFG_SUPPORT_WONDERTAP_UT=0' "$WLAN_SRC/Kbuild.main"
           grep -Fqx 'OS_OBJS += $(OS_DIR)gl_wondertap.o' "$WLAN_SRC/Kbuild.main"
           mapfile -t WLAN_SYMVERS_FILES < <(
             {
