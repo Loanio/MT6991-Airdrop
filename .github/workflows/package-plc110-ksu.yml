@@ -1,11 +1,10 @@
 name: Package PLC110 6.6.89 KSU module
 
 on:
-  push:
+  workflow_run:
+    workflows: ["Build Ace 5 Ultra modules and ABI"]
+    types: [completed]
     branches: [main]
-    paths:
-      - ".github/ksu-module/**"
-      - ".github/workflows/package-plc110-ksu.yml"
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -19,6 +18,7 @@ permissions:
 
 jobs:
   package:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout KSU module scripts
@@ -37,7 +37,7 @@ jobs:
           path: downloaded
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.event.inputs.source_run_id || '48641175066' }}
+          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id || '48641175066' }}
 
       - name: Install ELF packaging tools
         shell: bash
