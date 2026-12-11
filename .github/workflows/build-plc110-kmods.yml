@@ -286,6 +286,7 @@ jobs:
           OUT="$COMMON/out"
           ART="$GITHUB_WORKSPACE/module-artifacts"
           SRC="$GITHUB_WORKSPACE/airdrop"
+          WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
           WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           VENDOR_SYMVERS_INPUT="$SRC/.github/abi/ace5ultra-vendor.symvers"
           VENDOR_SYMVERS="$ART/ace5ultra-vendor.symvers"
