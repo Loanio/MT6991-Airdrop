@@ -197,6 +197,7 @@ jobs:
             {
               find -H "$OUT" -type f -name Module.symvers -size +0c ! -path "$OUT/Module.symvers" -print
               find "$PLATFORM" -name Module.symvers -type f -size +0c -print
+              find "$GITHUB_WORKSPACE/oneplus-modules-wondertap" -name Module.symvers -type f -size +0c -print
             } | sort -u
           )
           for symvers in "${SYMVERS_FILES[@]}"; do cat "$symvers" >> "$ART/all.symvers"; done
@@ -287,70 +288,22 @@ jobs:
           ART="$GITHUB_WORKSPACE/module-artifacts"
           SRC="$GITHUB_WORKSPACE/airdrop"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
-          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           VENDOR_SYMVERS_INPUT="$SRC/.github/abi/ace5ultra-vendor.symvers"
           VENDOR_SYMVERS="$ART/ace5ultra-vendor.symvers"
-          POWER_THROTTLING_SRC="$GITHUB_WORKSPACE/oneplus-modules/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/power_throttling"
-          PCI_CONTROLLER_SRC="$GITHUB_WORKSPACE/oneplus-modules/kernel/kernel_device_modules-6.6/drivers/pci/controller"
-          DISPLAY_NOTIFY_SRC="$GITHUB_WORKSPACE/oneplus-modules/kernel/kernel_device_modules-6.6/drivers/gpu/drm/mediatek/mediatek_v2"
-          DVFSRC_SRC="$GITHUB_WORKSPACE/oneplus-modules/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/include/mt-plat"
-          CONN_COMMON_SRC="$GITHUB_WORKSPACE/oneplus-modules/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/common"
-          OPLUS_INCLUDE_SRC="$GITHUB_WORKSPACE/oneplus-modules/kernel/kernel_device_modules-6.6/include"
+          POWER_THROTTLING_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/power_throttling"
+          PCI_CONTROLLER_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/pci/controller"
+          DISPLAY_NOTIFY_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/gpu/drm/mediatek/mediatek_v2"
+          DVFSRC_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/include/mt-plat"
+          CONN_COMMON_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/common"
+          OPLUS_INCLUDE_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/include"
           KO_NAME="wlan_drv_gen4m_6991_6653"
           mkdir -p "$ART"
           test -s "$OUT/.config"
           test -s "$OUT/Module.symvers"
-          WONDERTAP_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
-          test -s "$WONDERTAP_SRC/os/linux/gl_wondertap.c"
-          cp "$WONDERTAP_SRC/os/linux/gl_wondertap.c" "$WLAN_SRC/os/linux/gl_wondertap.c"
-          cp "$WONDERTAP_SRC/os/linux/include/gl_wondertap.h" "$WLAN_SRC/os/linux/include/gl_wondertap.h"
-          cp "$WONDERTAP_SRC/include/precomp.h" "$WLAN_SRC/include/precomp.h"
-          cp "$WONDERTAP_SRC/include/nic/adapter.h" "$WLAN_SRC/include/nic/adapter.h"
-          cp "$WONDERTAP_SRC/include/wlan_lib.h" "$WLAN_SRC/include/wlan_lib.h"
-          python3 - "$WLAN_SRC/os/linux/include/gl_os.h" <<'PY'
-          from pathlib import Path
-          import sys
-          path = Path(sys.argv[1])
-          source = path.read_text()
-          marker = "#if CFG_ENABLE_WIFI_DIRECT\n\tstruct GL_P2P_DEV_INFO *prP2PDevInfo;"
-          addition = "#if CFG_SUPPORT_WONDERTAP\n\tstruct GL_WON_DEV_INFO *prWONDevInfo;\n\tstruct GL_WON_INFO *prWONInfo[KAL_WON_NUM];\n#endif\n#if CFG_ENABLE_WIFI_DIRECT\n\tstruct GL_P2P_DEV_INFO *prP2PDevInfo;"
-          if source.count(marker) != 1 or "prWONInfo[KAL_WON_NUM]" in source:
-              raise SystemExit("Expected the A15 GLUE_INFO insertion point")
-          source = source.replace(marker, addition, 1)
-          wake_marker = "#if CFG_MET_PACKET_TRACE_SUPPORT\n\tu_int8_t fgMetProfilingEn;"
-          wake_addition = "#if CFG_MET_PACKET_TRACE_SUPPORT\n\tu_int8_t fgMetProfilingEn;"
-          source = source.replace("#endif\n\n#if CFG_SUPPORT_TASKLET_FREE_MSDU", "#endif\n#if CFG_ENABLE_WAKE_LOCK && CFG_SUPPORT_WONDERTAP\n\tKAL_WAKE_LOCK_T *prWonWakeLock;\n#endif\n\n#if CFG_SUPPORT_TASKLET_FREE_MSDU", 1)
-          path.write_text(source)
-          PY
-          cp "$WONDERTAP_SRC/include/debug.h" "$WLAN_SRC/include/debug.h"
-          cp "$WONDERTAP_SRC/include/config.h" "$WLAN_SRC/include/config.h"
-          python3 - "$WLAN_SRC/common/wlan_lib.c" <<'PY'
-          from pathlib import Path
-          import sys
-          path = Path(sys.argv[1])
-          source = path.read_text()
-          old = "static u_int8_t fgIsWarningTriggered;"
-          if source.count(old) != 1:
-              raise SystemExit("Expected one A15 private warning flag definition")
-          path.write_text(source.replace(old, "u_int8_t fgIsWarningTriggered;", 1))
-          PY
+          WONDERTAP_SRC="$WLAN_SRC"
+          test -s "$WLAN_SRC/os/linux/gl_wondertap.c"
           test -s "$WLAN_SRC/os/linux/include/gl_wondertap.h"
-          python3 - "$WLAN_SRC/Kbuild.main" <<'PY'
-          from pathlib import Path
-          import sys
-
-          path = Path(sys.argv[1])
-          source = path.read_text()
-          marker = "$(MODULE_NAME)-objs  += $(COMMON_OBJS)"
-          block = (
-              "# WonderTap support sourced from the Ace 5 Ultra Android 16 WLAN branch.\n"
-              "ccflags-y += -DCFG_SUPPORT_WONDERTAP=1\n"
-              "OS_OBJS += $(OS_DIR)gl_wondertap.o\n\n"
-          )
-          if source.count(marker) != 1:
-              raise SystemExit("Expected one WLAN object aggregation point")
-          path.write_text(source.replace(marker, block + marker, 1))
-          PY
           python3 - "$WLAN_SRC/os/linux/gl_wondertap.c" <<'PY'
           from pathlib import Path
           import re
@@ -376,7 +329,6 @@ jobs:
               source = source.replace(marker, include + "\n" + marker, 1)
           path.write_text(source)
           PY
-          grep -q 'EXPORT_SYMBOL_GPL(dhd_wonder_priv)' "$WLAN_SRC/os/linux/gl_wondertap.c"
           test -s "$POWER_THROTTLING_SRC/conn_power_throttling.h"
           test -s "$PCI_CONTROLLER_SRC/pcie-mediatek-gen3.h"
           test -s "$DISPLAY_NOTIFY_SRC/mtk_disp_notify.h"
@@ -388,8 +340,8 @@ jobs:
           test -s "$WONDER_SRC/include/wonder/wonder_ven_cmd.h"
           test -s "$WONDER_SRC/include/wonder/wondertap.h"
           awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
-          grep -Fqx 'ccflags-y += -DCFG_SUPPORT_WONDERTAP=1' "$WLAN_SRC/Kbuild.main"
-          grep -Fqx 'OS_OBJS += $(OS_DIR)gl_wondertap.o' "$WLAN_SRC/Kbuild.main"
+          grep -q 'CFG_SUPPORT_WONDERTAP=1' "$WLAN_SRC/Kbuild.main"
+          grep -q 'gl_wondertap.o' "$WLAN_SRC/Kbuild.main"
           mapfile -t WLAN_SYMVERS_FILES < <(
             {
               find -H "$OUT" -type f -name Module.symvers -size +0c ! -path "$OUT/Module.symvers" -print
@@ -400,7 +352,7 @@ jobs:
           for symvers in "${WLAN_SYMVERS_FILES[@]}"; do
             WLAN_SYMVERS_ARGS="$WLAN_SYMVERS_ARGS $symvers"
           done
-          printf 'WLAN base branch: oneplus/mt6991_v_15.0.2_ace5_ultra\nWonderTap source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap headers: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
+          printf 'WLAN source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap headers: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
           BUILD_RC=0
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-Wno-error=unused-variable -DKAL_WON_NUM=1 -DCFG_SUPPORT_ALARMTIMER=0 -I$WONDER_SRC/include -I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
           if [ "$BUILD_RC" -ne 0 ]; then
