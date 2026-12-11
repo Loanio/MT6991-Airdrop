@@ -16,7 +16,7 @@ fi
 
 KSU_BIN=/data/adb/ksu/bin/ksud
 FIX_STATUS=$("$KSU_BIN" module preinit status 2>&1)
-if ! printf '%s\n' "$FIX_STATUS" | grep -qx 'mt6991_ccci_callback_fix ok'; then
+if ! printf '%s\n' "$FIX_STATUS" | grep -q '^mt6991_ccci_callback_fix ok *$'; then
     echo "CCCI callback fix preinit status is not ok; disabling WonderTap module"
     touch "$MODDIR/disable"
     exit 1
