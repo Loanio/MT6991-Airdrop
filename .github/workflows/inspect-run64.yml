@@ -1,0 +1,36 @@
+name: Inspect run 64 WLAN artifact
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-run64.yml"
+permissions:
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download run 64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: airdrop-ace5ultra-kmods
+          run-id: 48801997444
+          github-token: ${{ github.token }}
+      - name: Print WLAN diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -o airdrop-ace5ultra-kmods.zip -d unpacked >/dev/null
+          ART=unpacked/module-artifacts
+          echo "===== wlan-build-info.txt ====="
+          cat "$ART/wlan-build-info.txt" || true
+          echo "===== wlan-abi-report.txt ====="
+          cat "$ART/wlan-abi-report.txt" || true
+          echo "===== WLAN compiler diagnostics ====="
+          if [ -s "$ART/wlan-build.log" ]; then
+            grep -nE -C 3 'error:|fatal error:|undefined reference|Error [0-9]|No rule to make target|not found|CRC_MISMATCH|UNRESOLVED|::error::' "$ART/wlan-build.log" | tail -n 240 || tail -n 160 "$ART/wlan-build.log"
+          else
+            echo "wlan-build.log is missing or empty"
+          fi
+          echo "===== module artifact inventory ====="
+          find "$ART" -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
