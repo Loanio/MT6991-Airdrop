@@ -135,7 +135,7 @@ jobs:
           new = f"vermagic={sys.argv[2]} SMP preempt mod_unload modversions aarch64\0".encode()
           if data.count(old) != 1:
               raise SystemExit("Expected the original coex vermagic exactly once")
-          path.write_bytes(data.replace(old, new.ljust(len(old), b"\\0"), 1))
+          path.write_bytes(data.replace(old, new.ljust(len(old), b"\0"), 1))
           PY
           "$OBJ" --update-section ".modinfo=$TMP/owly_coex.modinfo" "$PKG/radio/owly_coex.ko"
           test "$(modinfo -F vermagic "$PKG/radio/owly_coex.ko")" = "$EXPECTED"
