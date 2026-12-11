@@ -1,0 +1,1 @@
+allow ksu proc_kallsyms:file { getattr open read };
