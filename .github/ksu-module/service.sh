@@ -102,15 +102,28 @@ if [ "$BOUND" = 1 ]; then
     echo "AirDrop radio modules are overlaid"
 fi
 
-STATUS=$(/system/bin/cmd wifi status 2>&1)
+i=0
+STATUS=""
+WIFI_READY=0
+while [ "$i" -lt 90 ]; do
+    STATUS=$(/system/bin/cmd wifi status 2>&1)
+    case "$STATUS" in
+        *"Wifi is connected to "*)
+            WIFI_READY=1
+            break
+            ;;
+    esac
+    if [ "$((i % 5))" -eq 0 ]; then
+        echo "Waiting for Wi-Fi connection before WonderTap start ($i/90)"
+    fi
+    sleep 2
+    i=$((i + 1))
+done
+if [ "$WIFI_READY" != 1 ]; then
+    echo "Wi-Fi connection wait expired; keeping the loaded WLAN stack active"
+    exit 0
+fi
 echo "$STATUS"
-case "$STATUS" in
-    *"Wifi is connected to "*) ;;
-    *)
-        echo "Wi-Fi is not connected; leaving the loaded WLAN stack in place"
-        exit 0
-        ;;
-esac
 
 bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 mkdir -p "$STATE"
@@ -118,7 +131,9 @@ echo "$bid" > "$STATE/stack-boot"
 if sh "$RADIO/bin/stack.sh" up; then
     echo "WonderTap stack started"
 else
-    echo "WonderTap radio startup failed; disabling module for next boot"
+    echo "WonderTap radio startup failed; stack diagnostics follow"
+    cp -f "$STATE/radio.log" /data/local/tmp/airdrop-radio.log 2>/dev/null
+    tail -n 100 "$STATE/radio.log" 2>/dev/null
     touch "$MODDIR/disable"
     exit 1
 fi
