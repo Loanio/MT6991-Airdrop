@@ -1,12 +1,17 @@
 name: Package PLC110 6.6.89 KSU module
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/ksu-module/**"
+      - ".github/workflows/package-plc110-ksu.yml"
   workflow_dispatch:
     inputs:
       source_run_id:
         description: "Actions run ID that produced airdrop-ace5ultra-kmods"
         required: true
-        default: "48577869205"
+        default: "48641175066"
 
 permissions:
   actions: read
@@ -19,6 +24,12 @@ jobs:
       - name: Checkout KSU module scripts
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: false
+
       - name: Download compiled module artifact
         uses: actions/download-artifact@v4
         with:
@@ -26,13 +37,13 @@ jobs:
           path: downloaded
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.event.inputs.source_run_id || '48577869205' }}
+          run-id: ${{ github.event.inputs.source_run_id || '48641175066' }}
 
       - name: Install ELF packaging tools
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils-aarch64-linux-gnu kmod unzip zip
+          sudo apt-get install -y binutils-aarch64-linux-gnu llvm kmod unzip zip
 
       - name: Verify ABI and assemble KSU ZIP
         shell: bash
@@ -84,6 +95,32 @@ jobs:
           cp "$ART/cfg80211.ko" "$ART/mac80211.ko" "$PKG/system/vendor_dlkm/lib/modules/"
           cp "$ART/mtk_wonder_dev.ko" "$ART/wonder.ko" "$PKG/kernel/"
           cp "$ART/wlan_drv_gen4m_6991_6653-wondertap.ko" "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"
+
+          for module in \
+            "$PKG/system/vendor_dlkm/lib/modules/cfg80211.ko" \
+            "$PKG/system/vendor_dlkm/lib/modules/mac80211.ko" \
+            "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" \
+            "$PKG/kernel/mtk_wonder_dev.ko" "$PKG/kernel/wonder.ko"; do
+            llvm-strip --strip-debug "$module"
+            verify_crc "$module"
+          done
+
+          mkdir -p "$PKG/preinit/bin" "$PKG/preinit/kmod"
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+            -o "$PKG/preinit/bin/bind-gzip" .github/ksu-module/preinit/bind-gzip.go
+          if aarch64-linux-gnu-readelf -l "$PKG/preinit/bin/bind-gzip" | grep -q "Requesting program interpreter"; then
+            echo "::error::Preinit helper must be statically linked"
+            exit 1
+          fi
+          gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/cfg80211.ko" > "$PKG/preinit/kmod/cfg80211.ko.gz"
+          gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/mac80211.ko" > "$PKG/preinit/kmod/mac80211.ko.gz"
+          gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" > "$PKG/preinit/kmod/wlan_drv_gen4m_6991_6653.ko.gz"
+          PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
+          test "$PREINIT_BYTES" -lt 7000000 || {
+            echo "::error::Preinit payload exceeds the 7 MB metadata budget ($PREINIT_BYTES bytes)"
+            exit 1
+          }
+          echo "Preinit payload: $PREINIT_BYTES bytes"
           printf '%s\n' "$KREL" > "$PKG/kernel.release"
 
           cp "$ART/owly_coex-original.ko" "$PKG/radio/owly_coex.ko"
