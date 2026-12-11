@@ -1,0 +1,27 @@
+name: Inspect PLC110 run 73 diagnostics
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-run73.yml"
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download run 73 diagnostics
+        uses: actions/download-artifact@v4
+        with:
+          name: airdrop-ace5ultra-kmods
+          run-id: 48833592095
+          github-token: ${{ github.token }}
+      - name: Print WLAN diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -p airdrop-ace5ultra-kmods.zip module-artifacts/wlan-build-info.txt || true
+          unzip -p airdrop-ace5ultra-kmods.zip module-artifacts/wlan-abi-report.txt || true
+          unzip -p airdrop-ace5ultra-kmods.zip module-artifacts/wlan-build.log | tail -n 120 || true
