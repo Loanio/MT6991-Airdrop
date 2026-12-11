@@ -95,6 +95,10 @@ jobs:
           cp "$ART/cfg80211.ko" "$ART/mac80211.ko" "$PKG/system/vendor_dlkm/lib/modules/"
           cp "$ART/mtk_wonder_dev.ko" "$ART/wonder.ko" "$PKG/kernel/"
           cp "$ART/wlan_drv_gen4m_6991_6653-wondertap.ko" "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"
+          mkdir -p "$PKG/payload"
+          cp "$PKG/system/vendor_dlkm/lib/modules/cfg80211.ko" "$PKG/payload/cfg80211.ko"
+          cp "$PKG/system/vendor_dlkm/lib/modules/mac80211.ko" "$PKG/payload/mac80211.ko"
+          cp "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" "$PKG/payload/wlan_drv_gen4m_6991_6653.ko"
 
           for module in \
             "$PKG/system/vendor_dlkm/lib/modules/cfg80211.ko" \
