@@ -72,7 +72,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
-          ref: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra
+          ref: oneplus/mt6991_v_15.0.2_ace5_ultra
           path: oneplus-modules
           fetch-depth: 1
 
@@ -303,6 +303,8 @@ jobs:
           WONDERTAP_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           test -s "$WONDERTAP_SRC/os/linux/gl_wondertap.c"
           cp "$WONDERTAP_SRC/os/linux/gl_wondertap.c" "$WLAN_SRC/os/linux/gl_wondertap.c"
+          cp "$WONDERTAP_SRC/os/linux/include/gl_wondertap.h" "$WLAN_SRC/os/linux/include/gl_wondertap.h"
+          test -s "$WLAN_SRC/os/linux/include/gl_wondertap.h"
           python3 - "$WLAN_SRC/Kbuild.main" <<'PY'
           from pathlib import Path
           import sys
@@ -368,7 +370,7 @@ jobs:
           for symvers in "${WLAN_SYMVERS_FILES[@]}"; do
             WLAN_SYMVERS_ARGS="$WLAN_SYMVERS_ARGS $symvers"
           done
-          printf 'WLAN base branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap headers: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
+          printf 'WLAN base branch: oneplus/mt6991_v_15.0.2_ace5_ultra\nWonderTap source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap headers: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
           BUILD_RC=0
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-I$WONDER_SRC/include -I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
           if [ "$BUILD_RC" -ne 0 ]; then
