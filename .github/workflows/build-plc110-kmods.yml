@@ -305,7 +305,17 @@ jobs:
           cp "$WONDERTAP_SRC/os/linux/gl_wondertap.c" "$WLAN_SRC/os/linux/gl_wondertap.c"
           cp "$WONDERTAP_SRC/os/linux/include/gl_wondertap.h" "$WLAN_SRC/os/linux/include/gl_wondertap.h"
           cp "$WONDERTAP_SRC/include/precomp.h" "$WLAN_SRC/include/precomp.h"
-          cp "$WONDERTAP_SRC/os/linux/include/gl_os.h" "$WLAN_SRC/os/linux/include/gl_os.h"
+          python3 - "$WLAN_SRC/os/linux/include/gl_os.h" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          marker = "#if CFG_ENABLE_WIFI_DIRECT\n\tstruct GL_P2P_DEV_INFO *prP2PDevInfo;"
+          addition = "#if CFG_SUPPORT_WONDERTAP\n\tstruct GL_WON_DEV_INFO *prWONDevInfo;\n\tstruct GL_WON_INFO *prWONInfo[KAL_WON_NUM];\n#endif\n#if CFG_ENABLE_WIFI_DIRECT\n\tstruct GL_P2P_DEV_INFO *prP2PDevInfo;"
+          if source.count(marker) != 1 or "prWONInfo[KAL_WON_NUM]" in source:
+              raise SystemExit("Expected the A15 GLUE_INFO insertion point")
+          path.write_text(source.replace(marker, addition, 1))
+          PY
           cp "$WONDERTAP_SRC/include/debug.h" "$WLAN_SRC/include/debug.h"
           cp "$WONDERTAP_SRC/include/config.h" "$WLAN_SRC/include/config.h"
           python3 - "$WLAN_SRC/common/wlan_lib.c" <<'PY'
