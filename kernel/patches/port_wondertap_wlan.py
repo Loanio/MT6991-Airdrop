@@ -789,8 +789,8 @@ def port_wlan_lib_apis(
             break
     if update_end is None:
         raise SystemExit("Unclosed wlanUpdateBusAccessStatus function in A15 source")
-    merged_lines[update_end + 1 : update_end + 1] = ["\n", *function, "\n"]
-    return merged_lines, len(function) + 2
+    merged_lines[update_end + 1 : update_end + 1] = ["\n", *function]
+    return merged_lines, len(function) + 1
 
 
 def port_rlm_abg_helper(
