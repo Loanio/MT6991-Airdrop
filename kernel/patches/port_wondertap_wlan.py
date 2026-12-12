@@ -963,6 +963,73 @@ def port_kal_is_pdma_scatter_allowed(
     return merged_lines, removed + len(function) + 1
 
 
+def port_scan_wondertap_beacon_handler(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Preserve the complete P2P call and append the WonderTap beacon callback."""
+    if relative.as_posix() != "mgmt/scan.c":
+        return merged_lines, 0
+
+    def block_bounds(
+        lines: list[str], marker: str, opener: re.Pattern[str]
+    ) -> tuple[int, int] | None:
+        marker_index = next(
+            (i for i, line in enumerate(lines) if marker in line), None
+        )
+        if marker_index is None:
+            return None
+        start = next(
+            (i for i in range(marker_index, -1, -1) if opener.match(lines[i])),
+            None,
+        )
+        if start is None:
+            return None
+        depth = 0
+        for i in range(start, len(lines)):
+            if re.match(r"\s*#\s*(if|ifdef|ifndef)\b", lines[i]):
+                depth += 1
+            elif re.match(r"\s*#\s*endif\b", lines[i]):
+                depth -= 1
+                if depth == 0:
+                    return start, i + 1
+        return None
+
+    p2p_opener = re.compile(r"\s*#\s*if\s+CFG_ENABLE_WIFI_DIRECT\b")
+    wonder_opener = re.compile(r"\s*#\s*if\s+CFG_SUPPORT_WONDERTAP\b")
+    p2p_base = block_bounds(
+        base_lines, "scanP2pProcessBeaconAndProbeResp(", p2p_opener
+    )
+    wonder_feature = block_bounds(
+        feature_lines, "scanWonProcessBeaconAndProbeResp(", wonder_opener
+    )
+    if p2p_base is None or wonder_feature is None:
+        raise SystemExit("Cannot locate the A15 P2P or A16 WonderTap beacon callback block")
+
+    p2p_start, p2p_end = p2p_base
+    wonder_start, wonder_end = wonder_feature
+    p2p_block = base_lines[p2p_start:p2p_end]
+    wonder_block = feature_lines[wonder_start:wonder_end]
+    p2p_merged = block_bounds(
+        merged_lines, "scanP2pProcessBeaconAndProbeResp(", p2p_opener
+    )
+    if p2p_merged is None:
+        raise SystemExit("Cannot locate the P2P beacon callback in merged A15 WLAN source")
+    merged_start, merged_p2p_end = p2p_merged
+
+    existing_wonder = block_bounds(
+        merged_lines[merged_p2p_end:],
+        "scanWonProcessBeaconAndProbeResp(",
+        wonder_opener,
+    )
+    replace_end = merged_p2p_end
+    if existing_wonder is not None:
+        replace_end = merged_p2p_end + existing_wonder[1]
+
+    removed = replace_end - merged_start
+    merged_lines[merged_start:replace_end] = [*p2p_block, *wonder_block]
+    return merged_lines, removed + len(p2p_block) + len(wonder_block)
+
+
 def port_kbuild(base_text: str, feature_text: str) -> str:
     """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
@@ -1092,6 +1159,10 @@ def main() -> None:
             relative, base_lines, feature_lines, merged
         )
         selected += rlm_lines
+        merged, scan_handler_lines = port_scan_wondertap_beacon_handler(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += scan_handler_lines
         merged, pdma_predicate_lines = port_kal_is_pdma_scatter_allowed(
             relative, base_lines, feature_lines, merged
         )
