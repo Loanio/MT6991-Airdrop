@@ -220,6 +220,93 @@ def restore_missing_feature_endifs(
         restored += 1
 
 
+def port_header_length_helper(
+    relative: Path, feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Port the packet-header helper required by the WonderTap transmit path."""
+    name = "kalQuery80211HeaderLength"
+    path = relative.as_posix()
+    if path == "os/linux/gl_kal.c":
+        # The diff can align the helper's debug guard with a later A15 guard.
+        for index, line in enumerate(merged_lines):
+            if "Calculated MacLenRet:" not in line:
+                continue
+            start = next(
+                (n for n in range(index, -1, -1)
+                 if re.match(r"\s*#\s*if\s+CFG_WONDERTAP_TX_RX_DEBUG\b", merged_lines[n])),
+                None,
+            )
+            end = next(
+                (n for n in range(index, len(merged_lines))
+                 if re.match(r"\s*#\s*endif\b", merged_lines[n])),
+                None,
+            )
+            if start is None or end is None or end < index:
+                raise SystemExit(f"Cannot isolate WonderTap helper debug block in {relative}")
+            del merged_lines[start : end + 1]
+            break
+
+        if any(re.search(rf"\b{re.escape(name)}\s*\(", line) for line in merged_lines):
+            return merged_lines, 0
+        start = next(
+            (i for i, line in enumerate(feature_lines)
+             if re.match(rf"\s*uint8_t\s+{re.escape(name)}\s*\(", line)),
+            None,
+        )
+        if start is None:
+            raise SystemExit(f"Feature source is missing the {name} definition")
+        opening = next(
+            (i for i in range(start, len(feature_lines)) if "{" in feature_lines[i]), None
+        )
+        if opening is None:
+            raise SystemExit(f"Cannot locate the {name} function body")
+        depth = 0
+        end = None
+        for i in range(opening, len(feature_lines)):
+            depth += feature_lines[i].count("{") - feature_lines[i].count("}")
+            if depth == 0:
+                end = i
+                break
+        if end is None:
+            raise SystemExit(f"Unclosed {name} function in feature source")
+        function = feature_lines[start : end + 1]
+        anchor = next(
+            (i for i, line in enumerate(merged_lines)
+             if "kalQueryPacketLength(void *pvPacket)" in line),
+            None,
+        )
+        if anchor is None:
+            raise SystemExit("Cannot locate A15 kalQueryPacketLength insertion anchor")
+        separators = [
+            i for i in range(anchor)
+            if merged_lines[i].strip() == "/*----------------------------------------------------------------------------*/"
+        ]
+        insertion = separators[-2] if len(separators) >= 2 else anchor
+        merged_lines[insertion:insertion] = ["\n", *function, "\n"]
+        return merged_lines, len(function)
+
+    if path == "os/linux/include/gl_kal.h":
+        if any(name in line for line in merged_lines):
+            return merged_lines, 0
+        prototype = next(
+            (line for line in feature_lines if name in line and line.strip().endswith(";")),
+            None,
+        )
+        if prototype is None:
+            raise SystemExit(f"Feature source is missing the {name} prototype")
+        anchor = next(
+            (i for i, line in enumerate(merged_lines)
+             if "kalQueryPacketLength(void *pvPacket);" in line),
+            None,
+        )
+        if anchor is None:
+            raise SystemExit("Cannot locate A15 kalQueryPacketLength prototype anchor")
+        merged_lines[anchor:anchor] = [prototype, "\n"]
+        return merged_lines, 1
+
+    return merged_lines, 0
+
+
 def port_kbuild(base_text: str, feature_text: str) -> str:
     """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
@@ -307,6 +394,8 @@ def main() -> None:
         merged, selected = feature_hunks(base_lines, feature_lines)
         if selected == 0:
             continue
+        merged, helper_lines = port_header_length_helper(relative, feature_lines, merged)
+        selected += helper_lines
         merged, restored_endifs = restore_missing_feature_endifs(
             merged, feature_lines, relative
         )
