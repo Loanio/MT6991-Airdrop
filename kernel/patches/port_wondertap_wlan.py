@@ -877,6 +877,92 @@ def port_netdev_wonder_flag(
     return merged_lines, 1
 
 
+def port_kal_is_pdma_scatter_allowed(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Keep the WonderTap PDMA predicate as a complete function during diff selection."""
+    if relative.as_posix() != "os/linux/hif/common/kal_pdma.c":
+        return merged_lines, 0
+    name = "kalIsPdmaScatterAllowed"
+    if re.search(rf"\b{re.escape(name)}\s*\(", "".join(base_lines)):
+        return merged_lines, 0
+
+    start = next(
+        (
+            i
+            for i, line in enumerate(feature_lines)
+            if re.match(rf"\s*static\s+bool\s+{re.escape(name)}\s*\(", line)
+        ),
+        None,
+    )
+    if start is None:
+        raise SystemExit(f"A16 WLAN source is missing {name}")
+    opening = next(
+        (i for i in range(start, len(feature_lines)) if "{" in feature_lines[i]), None
+    )
+    if opening is None:
+        raise SystemExit(f"Cannot locate the {name} function body")
+    depth = 0
+    end = None
+    for i in range(opening, len(feature_lines)):
+        depth += feature_lines[i].count("{") - feature_lines[i].count("}")
+        if depth == 0:
+            end = i
+            break
+    if end is None:
+        raise SystemExit(f"Unclosed {name} function in A16 WLAN source")
+    function = feature_lines[start : end + 1]
+    if "fgIsWONRunning" not in "".join(function):
+        raise SystemExit(f"The A16 {name} function is missing the WonderTap condition")
+
+    anchor = next(
+        (
+            i
+            for i, line in enumerate(merged_lines)
+            if re.match(r"\s*static\s+bool\s+kalWaitRxDmaDone\s*\(", line)
+        ),
+        None,
+    )
+    if anchor is None:
+        raise SystemExit("Cannot locate the A15 kalWaitRxDmaDone insertion point")
+
+    fragment = next(
+        (
+            i
+            for i, line in enumerate(merged_lines[:anchor])
+            if "fgIsWONRunning" in line or name in line or "struct ADAPTER *ad = pr->prAdapter;" in line
+        ),
+        None,
+    )
+    if fragment is None:
+        merged_lines[anchor:anchor] = [*function, "\n"]
+        return merged_lines, len(function) + 1
+
+    function_start = next(
+        (
+            i
+            for i in range(fragment, -1, -1)
+            if re.match(rf"\s*static\s+bool\s+{re.escape(name)}\s*\(", merged_lines[i])
+        ),
+        None,
+    )
+    if function_start is None:
+        function_start = next(
+            (
+                i
+                for i in range(fragment, -1, -1)
+                if re.match(r"\s*#\s*if\s+CFG_SUPPORT_WONDERTAP\b", merged_lines[i])
+            ),
+            None,
+        )
+    if function_start is None:
+        raise SystemExit(f"Cannot isolate the incomplete {name} hunk")
+
+    removed = anchor - function_start
+    merged_lines[function_start:anchor] = [*function, "\n"]
+    return merged_lines, removed + len(function) + 1
+
+
 def port_kbuild(base_text: str, feature_text: str) -> str:
     """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
@@ -1006,6 +1092,10 @@ def main() -> None:
             relative, base_lines, feature_lines, merged
         )
         selected += rlm_lines
+        merged, pdma_predicate_lines = port_kal_is_pdma_scatter_allowed(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += pdma_predicate_lines
         merged, netdev_flag_lines = port_netdev_wonder_flag(
             relative, base_lines, feature_lines, merged
         )
