@@ -158,15 +158,18 @@ jobs:
             echo "::error::Preinit helper must not require shared libraries"
             exit 1
           fi
-          gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" > "$PKG/payload/wlan_drv_gen4m_6991_6653.ko.gz"
+          for name in cfg80211.ko mac80211.ko wlan_drv_gen4m_6991_6653.ko; do
+            gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/$name" > "$PKG/payload/$name.gz"
+          done
           gcc -O2 -I .github/ksu-module/preinit-src \
             .github/ksu-module/preinit-src/puff-check.c \
             .github/ksu-module/preinit-src/puff.c -o "$TMP/puff-check"
-          "$TMP/puff-check" "$PKG/payload/wlan_drv_gen4m_6991_6653.ko.gz" \
-            "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"
+          for name in cfg80211.ko mac80211.ko wlan_drv_gen4m_6991_6653.ko; do
+            "$TMP/puff-check" "$PKG/payload/$name.gz" "$PKG/system/vendor_dlkm/lib/modules/$name"
+          done
           PAYLOAD_BYTES="$(du -sb "$PKG/payload" | awk '{print $1}')"
-          test "$PAYLOAD_BYTES" -lt 7000000 || {
-            echo "::error::Compressed WLAN payload exceeds 7 MB ($PAYLOAD_BYTES bytes)"
+          test "$PAYLOAD_BYTES" -lt 12000000 || {
+            echo "::error::Compressed WLAN provider payload exceeds 12 MB ($PAYLOAD_BYTES bytes)"
             exit 1
           }
           PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
