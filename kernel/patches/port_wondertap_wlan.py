@@ -441,6 +441,75 @@ def port_uni_cmd_hdr_trans(
     return merged_lines, added
 
 
+def port_txd_v3_chksum_op(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Keep the A16 Wonder checksum condition inside its complete function context."""
+    if relative.as_posix() != "nic/nic_txd_v3.c":
+        return merged_lines, 0
+
+    function_name = "nic_txd_v3_chksum_op"
+    feature_source = "".join(feature_lines)
+    if function_name not in feature_source:
+        return merged_lines, 0
+
+    base_start = next(
+        (i for i, line in enumerate(base_lines)
+         if re.match(rf"\s*void\s+{re.escape(function_name)}\s*\(", line)),
+        None,
+    )
+    feature_start = next(
+        (i for i, line in enumerate(feature_lines)
+         if re.match(rf"\s*void\s+{re.escape(function_name)}\s*\(", line)),
+        None,
+    )
+    merged_start = next(
+        (i for i, line in enumerate(merged_lines)
+         if re.match(rf"\s*void\s+{re.escape(function_name)}\s*\(", line)),
+        None,
+    )
+    if base_start is None or feature_start is None or merged_start is None:
+        raise SystemExit(f"Cannot locate {function_name} in the A15/A16 WLAN sources")
+
+    base_opening = next(
+        (i for i in range(base_start, len(base_lines)) if "{" in base_lines[i]),
+        None,
+    )
+    if base_opening is None:
+        raise SystemExit(f"Cannot locate the A15 {function_name} signature")
+    if any("struct ADAPTER *prAdapter" in line for line in base_lines[base_start:base_opening]):
+        return merged_lines, 0
+
+    opening = next(
+        (i for i in range(feature_start, len(feature_lines)) if "{" in feature_lines[i]),
+        None,
+    )
+    if opening is None:
+        raise SystemExit(f"Cannot locate the {function_name} function body")
+    depth = 0
+    end = None
+    for i in range(opening, len(feature_lines)):
+        depth += feature_lines[i].count("{") - feature_lines[i].count("}")
+        if depth == 0:
+            end = i
+            break
+    if end is None:
+        raise SystemExit(f"Unclosed {function_name} function in feature source")
+    function = feature_lines[feature_start : end + 1]
+    if not any("struct ADAPTER *prAdapter" in line for line in function):
+        raise SystemExit(f"Wonder checksum function is missing the prAdapter parameter")
+
+    endif = next(
+        (i for i in range(merged_start, len(merged_lines))
+         if merged_lines[i].strip() == "#endif /* CFG_TCP_IP_CHKSUM_OFFLOAD == 1 */"),
+        None,
+    )
+    if endif is None:
+        raise SystemExit(f"Cannot locate the {function_name} feature guard end")
+    merged_lines[merged_start:endif] = function
+    return merged_lines, len(function)
+
+
 def port_kbuild(base_text: str, feature_text: str) -> str:
     """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
@@ -534,6 +603,10 @@ def main() -> None:
             relative, base_lines, feature_lines, merged
         )
         selected += uni_cmd_lines
+        merged, txd_lines = port_txd_v3_chksum_op(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += txd_lines
         if selected == 0:
             continue
         merged, helper_lines = port_header_length_helper(relative, feature_lines, merged)
