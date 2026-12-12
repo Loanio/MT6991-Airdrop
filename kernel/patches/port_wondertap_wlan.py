@@ -544,6 +544,102 @@ def port_txd_v3_chksum_op(
     return merged_lines, len(function)
 
 
+def preprocessor_block_end(lines: list[str], start: int, relative: Path) -> int:
+    """Find the matching #endif for a preprocessor opener."""
+    opener = re.match(r"\s*#\s*(if|ifdef|ifndef)\b", lines[start])
+    if not opener:
+        raise SystemExit(f"Expected preprocessor opener in {relative}:{start + 1}")
+    depth = 1
+    for index in range(start + 1, len(lines)):
+        directive = re.match(r"\s*#\s*(if|ifdef|ifndef|endif)\b", lines[index])
+        if not directive:
+            continue
+        if directive.group(1) == "endif":
+            depth -= 1
+            if depth == 0:
+                return index
+        else:
+            depth += 1
+    raise SystemExit(f"Unclosed preprocessor block in {relative}:{start + 1}")
+
+
+def port_rxd_v3_radiotap(
+    relative: Path, feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Replace the complete A15 radiotap function with its A16 WonderTap form."""
+    if relative.as_posix() != "nic/nic_rxd_v3.c":
+        return merged_lines, 0
+
+    function_name = "nic_rxd_v3_fill_radiotap"
+
+    def function_guard(lines: list[str]) -> tuple[int, int]:
+        signature = next(
+            (i for i, line in enumerate(lines) if re.search(rf"\b{function_name}\s*\(", line)),
+            None,
+        )
+        if signature is None:
+            raise SystemExit(f"Cannot locate {function_name} in nic_rxd_v3.c")
+        guard = next(
+            (i for i in range(signature - 1, -1, -1)
+             if re.match(r"\s*#\s*ifdef\s+CFG_SUPPORT_SNIFFER_RADIOTAP\b", lines[i])),
+            None,
+        )
+        if guard is None:
+            raise SystemExit(f"Cannot locate the {function_name} feature guard")
+        return guard, preprocessor_block_end(lines, guard, relative)
+
+    feature_start, feature_end = function_guard(feature_lines)
+    merged_start, merged_end = function_guard(merged_lines)
+    replacement = feature_lines[feature_start : feature_end + 1]
+    if not any("IS_BSS_INDEX_WON" in line for line in replacement):
+        raise SystemExit(f"A16 {function_name} is missing the Wonder BSS handling")
+    merged_lines[merged_start : merged_end + 1] = replacement
+    return merged_lines, len(replacement)
+
+
+def port_rx_group3_rcpi_macros(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Port the Group3 RCPI accessors used when WonderTap receives Group5-free frames."""
+    if relative.as_posix() != "include/nic/nic_connac3x_rx.h":
+        return merged_lines, 0
+
+    names = (
+        "HAL_MAC_CONNAC3X_RX_VT_GET_RCPI0_G3",
+        "HAL_MAC_CONNAC3X_RX_VT_GET_RCPI1_G3",
+    )
+    base_text = "".join(base_lines)
+    if all(name in base_text for name in names):
+        return merged_lines, 0
+
+    comment = "/* Group3 C-B-3 */"
+    start = next(
+        (i for i, line in enumerate(feature_lines) if line.strip() == comment), None
+    )
+    if start is None:
+        raise SystemExit("A16 RX header is missing the Group3 RCPI accessor block")
+    end = next(
+        (i for i in range(start + 1, len(feature_lines))
+         if re.match(r"\s*/\* Group5 C-B-0 \*/", feature_lines[i])),
+        None,
+    )
+    if end is None:
+        raise SystemExit("Cannot locate the end of the Group3 RCPI accessor block")
+    block = feature_lines[start:end]
+    if not all(name in "".join(block) for name in names):
+        raise SystemExit("A16 RX Group3 RCPI accessor block is incomplete")
+
+    anchor = next(
+        (i for i, line in enumerate(merged_lines)
+         if re.match(r"\s*/\* Group5 C-B-0 \*/", line)),
+        None,
+    )
+    if anchor is None:
+        raise SystemExit("Cannot locate the A15 Group5 RX accessor anchor")
+    merged_lines[anchor:anchor] = [*block, "\n"]
+    return merged_lines, len(block) + 1
+
+
 def port_kbuild(base_text: str, feature_text: str) -> str:
     """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
@@ -641,6 +737,14 @@ def main() -> None:
             relative, base_lines, feature_lines, merged
         )
         selected += txd_lines
+        merged, rxd_lines = port_rxd_v3_radiotap(
+            relative, feature_lines, merged
+        )
+        selected += rxd_lines
+        merged, rx_macro_lines = port_rx_group3_rcpi_macros(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += rx_macro_lines
         if selected == 0:
             continue
         merged, helper_lines = port_header_length_helper(relative, feature_lines, merged)
@@ -687,4 +791,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
