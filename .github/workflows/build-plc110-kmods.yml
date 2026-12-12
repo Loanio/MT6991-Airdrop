@@ -239,8 +239,19 @@ jobs:
           awk -F '\t' '$3 == "net/mac80211/mac80211" || $3 == "net/wireless/cfg80211" {print}' "$ART/all.symvers" > "$ART/mac80211.symvers"
           test -s "$ART/mac80211.symvers"
           awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {found=1} END {exit !found}' "$ART/mac80211.symvers"
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$OUT/Module.symvers $ART/mac80211.symvers" modules
-          cp "$WONDER_SRC/wonder.ko" "$ART/"
+          WONDER_BUILD_RC=0
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$OUT/Module.symvers $ART/mac80211.symvers" modules > "$ART/wonder-build.log" 2>&1 || WONDER_BUILD_RC=$?
+          if [ -s "$ART/wonder-build.log" ]; then tail -n 120 "$ART/wonder-build.log"; fi
+          if [ "$WONDER_BUILD_RC" -ne 0 ]; then
+            echo "::error::Wonder module build failed with exit code $WONDER_BUILD_RC; see wonder-build.log"
+            exit "$WONDER_BUILD_RC"
+          fi
+          WONDER_KO="$(find "$WONDER_SRC" "$OUT" -type f -name wonder.ko -print -quit)"
+          if [ -z "$WONDER_KO" ] || [ ! -s "$WONDER_KO" ]; then
+            echo "::error::Wonder Kbuild returned success without producing wonder.ko"
+            exit 1
+          fi
+          cp "$WONDER_KO" "$ART/wonder.ko"
           WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$ART/mac80211.symvers")"
           WONDER_ACTUAL_CRC="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}')"
           if [ -z "$WONDER_EXPECTED_CRC" ] || [ "$WONDER_ACTUAL_CRC" != "$WONDER_EXPECTED_CRC" ]; then
