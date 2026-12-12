@@ -239,11 +239,8 @@ jobs:
           awk -F '\t' '$3 == "net/mac80211/mac80211" || $3 == "net/wireless/cfg80211" {print}' "$ART/all.symvers" > "$ART/mac80211.symvers"
           test -s "$ART/mac80211.symvers"
           awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {found=1} END {exit !found}' "$ART/mac80211.symvers"
-          awk -F '\t' '$3 !~ /^net\/mac80211\/mac80211(\.ko)?$/ && $3 !~ /^net\/wireless\/cfg80211(\.ko)?$/ {print}' "$OUT/Module.symvers" > "$ART/wonder-base.symvers"
-          cat "$ART/mac80211.symvers" >> "$ART/wonder-base.symvers"
-          awk -F '\t' 'NF < 4 || seen[$2]++ {invalid=1} END {exit invalid}' "$ART/wonder-base.symvers"
           WONDER_BUILD_RC=0
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$ART/wonder-base.symvers" modules > "$ART/wonder-build.log" 2>&1 || WONDER_BUILD_RC=$?
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" modules > "$ART/wonder-build.log" 2>&1 || WONDER_BUILD_RC=$?
           if [ -s "$ART/wonder-build.log" ]; then tail -n 120 "$ART/wonder-build.log"; fi
           if [ "$WONDER_BUILD_RC" -ne 0 ]; then
             echo "::error::Wonder module build failed with exit code $WONDER_BUILD_RC; see wonder-build.log"
