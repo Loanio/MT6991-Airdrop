@@ -166,7 +166,7 @@ jobs:
           path = Path(sys.argv[1])
           source = path.read_text()
           import re
-          pattern = re.compile(r"int wondertap_get_capabilities\\s*\\([^)]*\\)\\s*\\{.*?\\n\\}", re.S)
+          pattern = re.compile(r"int wondertap_get_capabilities\s*\([^)]*\)\s*\{.*?\n\}", re.S)
           matches = list(pattern.finditer(source))
           if len(matches) != 1:
               raise SystemExit(f"Expected one WonderTap capabilities implementation, found {len(matches)}")
