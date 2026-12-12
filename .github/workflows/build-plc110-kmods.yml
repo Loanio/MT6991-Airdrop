@@ -165,31 +165,26 @@ jobs:
           import sys
           path = Path(sys.argv[1])
           source = path.read_text()
-          old = """int wondertap_get_capabilities(struct wondertap_data *wondertap, struct wondertap_capability *features)
-          {
-          \tif (wondertap_ops && wondertap_ops->get_capabilities) {
-          \t\treturn wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
-          \t}
-
-          \twonder_error("Vendor operation 'get_capabilities' is not implemented\n");
-          \treturn -EOPNOTSUPP;
-          }"""
+          import re
+          pattern = re.compile(r"int wondertap_get_capabilities\\s*\\([^)]*\\)\\s*\\{.*?\\n\\}", re.S)
+          matches = list(pattern.finditer(source))
+          if len(matches) != 1:
+              raise SystemExit(f"Expected one WonderTap capabilities implementation, found {len(matches)}")
           new = """int wondertap_get_capabilities(struct wondertap_data *wondertap, struct wondertap_capability *features)
           {
-          \tif (!features)
-          \t\treturn -EINVAL;
+              if (!features)
+                  return -EINVAL;
 
-          \tif (wondertap_ops && wondertap_ops->get_capabilities)
-          \t\treturn wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
+              if (wondertap_ops && wondertap_ops->get_capabilities)
+                  return wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
 
-          \t/* Capability reporting is optional for vendor providers. */
-          \tmemset(features, 0, sizeof(*features));
-          \tfeatures->version = 0;
-          \treturn 0;
+              /* Capability reporting is optional for vendor providers. */
+              memset(features, 0, sizeof(*features));
+              features->version = 0;
+              return 0;
           }"""
-          if source.count(old) != 1:
-              raise SystemExit("Expected exactly one WonderTap capabilities implementation")
-          source = source.replace(old, new, 1)
+          match = matches[0]
+          source = source[:match.start()] + new + source[match.end():]
           if "#include <linux/string.h>" not in source:
               marker = "#include <linux/delay.h>"
               if marker not in source:
