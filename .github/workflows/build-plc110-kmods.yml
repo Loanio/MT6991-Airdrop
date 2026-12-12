@@ -66,7 +66,7 @@ jobs:
           WONDER_MAIN="$GITHUB_WORKSPACE/opairdrop/kernel/wonder/main.c"
           test -s "$WONDER_MAIN"
           sed -i 's/#define WONDER_PROVIDER_DEV_NAME "qcom,cnss-vendor-wlan-wonder"/#define WONDER_PROVIDER_DEV_NAME "mtk_airdrop_wonder_provider"/' "$WONDER_MAIN"
-          grep -Fqx '#define WONDER_PROVIDER_DEV_NAME "vendor_wonder_dev"' "$WONDER_MAIN"
+          grep -Fqx '#define WONDER_PROVIDER_DEV_NAME "mtk_airdrop_wonder_provider"' "$WONDER_MAIN"
           git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
 
       - name: Checkout Ace 5 Ultra Android 16 WLAN source
@@ -171,7 +171,7 @@ jobs:
           \t\treturn wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
           \t}
 
-          \twonder_error("Vendor operation 'get_capabilities' is not implemented\\n");
+          \twonder_error("Vendor operation 'get_capabilities' is not implemented\n");
           \treturn -EOPNOTSUPP;
           }"""
           new = """int wondertap_get_capabilities(struct wondertap_data *wondertap, struct wondertap_capability *features)
@@ -533,7 +533,7 @@ jobs:
           path = Path(sys.argv[1])
           source = path.read_text()
           provider = sys.argv[2]
-          extern = "extern const struct wondertap_priv dhd_wonder_priv;\\n\\n"
+          extern = "extern const struct wondertap_priv dhd_wonder_priv;\n\n"
           marker = "struct wonder_provider_match {"
           if source.count(marker) != 1:
               raise SystemExit("Expected one Wonder provider match structure")
@@ -550,7 +550,7 @@ jobs:
           PY
           git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
           test -s "$WLAN_SRC/Module.symvers"
-          awk -F '\\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"
+          awk -F '\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$WLAN_SRC/Module.symvers" modules
           WONDER_KO="$(find "$WONDER_SRC" "$OUT" -type f -name wonder.ko -print -quit)"
           test -s "$WONDER_KO"
@@ -560,19 +560,19 @@ jobs:
             exit 1
           fi
           DEPENDS="$(modinfo -F depends "$ART/wonder.ko")"
-          printf 'Wonder direct provider dependencies: %s\\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
-          if ! printf '%s\\n' "$DEPENDS" | tr ',' '\\n' | grep -Fxq "wlan_drv_gen4m_6991_6653"; then
+          printf 'Wonder direct provider dependencies: %s\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
+          if ! printf '%s\n' "$DEPENDS" | tr ',' '\n' | grep -Fxq "wlan_drv_gen4m_6991_6653"; then
             echo "::error::wonder.ko does not pin the WLAN provider through dhd_wonder_priv"
             exit 1
           fi
           modprobe --show-modversions "$ART/wonder.ko" > "$ART/wonder-imports.txt"
           WONDER_CRC="$(awk '$2 == "dhd_wonder_priv" {print $1; exit}' "$ART/wonder-imports.txt")"
-          WLAN_CRC="$(awk -F '\\t' '$2 == "dhd_wonder_priv" {print $1; exit}' "$WLAN_SRC/Module.symvers")"
+          WLAN_CRC="$(awk -F '\t' '$2 == "dhd_wonder_priv" {print $1; exit}' "$WLAN_SRC/Module.symvers")"
           if [ -z "$WONDER_CRC" ] || [ "$WONDER_CRC" != "$WLAN_CRC" ]; then
             echo "::error::Wonder provider CRC mismatch: wonder=$WONDER_CRC wlan=$WLAN_CRC"
             exit 1
           fi
-          printf 'Wonder direct provider import: dhd_wonder_priv %s\\n' "$WONDER_CRC" | tee -a "$ART/wlan-build-info.txt"
+          printf 'Wonder direct provider import: dhd_wonder_priv %s\n' "$WONDER_CRC" | tee -a "$ART/wlan-build-info.txt"
           rm -f "$ART/wonder-imports.txt"
           sha256sum "$ART/wonder.ko" > "$ART/wonder-SHA256SUMS"
 
