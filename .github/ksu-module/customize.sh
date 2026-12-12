@@ -5,6 +5,9 @@ if [ -s /data/adb/owly/stack/radio.log ]; then cp -f /data/adb/owly/stack/radio.
 find /vendor_dlkm/lib/modules -maxdepth 4 \( -type f -o -type l \) -print 2>&1 | sort > /data/local/tmp/vendor-dlkm-files.txt
 find /vendor/lib/modules -maxdepth 4 \( -type f -o -type l \) -print 2>&1 | sort > /data/local/tmp/vendor-lib-modules-files.txt
 STAGE=/metadata/airdrop/ksu-wondertap-v136
+if ! awk '$2 == "/vendor_dlkm/lib/modules" { found=1 } END { exit !found }' /proc/mounts; then
+    rm -rf "$STAGE" || abort "Could not clear stale WLAN overlay"
+fi
 AVAIL=$(df -Pk /metadata | awk 'NR == 2 {print $4}')
 NEED=$(du -sk "$MODPATH/system/vendor_dlkm/lib/modules" | awk '{print $1}')
 [ "$AVAIL" -ge "$((NEED + 1024))" ] || abort "Insufficient metadata space for the versioned early WLAN module set: available=$AVAIL KiB required=$NEED KiB plus 1024 KiB reserve"
