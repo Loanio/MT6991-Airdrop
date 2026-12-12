@@ -5,7 +5,7 @@ import sys
 
 path = Path(sys.argv[1])
 source = path.read_text()
-old = "\t\t\tnetif_stop_queue(wonder->vdev);\n\t\t\tschedule_work(&wonder->pdev_down_work);"
+old = "\t\tnetif_stop_queue(wonder->vdev);\n\t\t\tschedule_work(&wonder->pdev_down_work);"
 new = (
     "\t\t\t{\n"
     "\t\t\t\tstruct net_device *vdev = READ_ONCE(wonder->vdev);\n"
