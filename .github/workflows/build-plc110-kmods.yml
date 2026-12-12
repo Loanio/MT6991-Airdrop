@@ -1,7 +1,7 @@
 name: Build Ace 5 Ultra modules and ABI
 on:
   push:
-    branches: [main]
+    branches: [main, plc110-a15-wondertap-port]
     paths:
       - ".github/workflows/build-plc110-kmods.yml"
       - ".github/actions/build-kernel/action.yml"

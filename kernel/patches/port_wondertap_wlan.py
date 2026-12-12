@@ -74,12 +74,18 @@ def feature_hunks(base: list[str], feature: list[str]) -> tuple[list[str], int]:
 
 
 def select_feature_blocks(lines: list[str]) -> list[str]:
-    """Keep WonderTap preprocessor blocks and adjacent plain source statements."""
+    """Keep WonderTap blocks and the closing syntax immediately before them."""
     selected: list[str] = []
+    pending_closers: list[str] = []
     index = 0
     while index < len(lines):
         line = lines[index]
         if not line.strip():
+            index += 1
+            continue
+
+        if re.match(r"\s*(}\s*|#\s*endif\b|endif\b)", line):
+            pending_closers.append(line)
             index += 1
             continue
 
@@ -96,19 +102,122 @@ def select_feature_blocks(lines: list[str]) -> list[str]:
                     depth -= 1
                 index += 1
             if FEATURE.search("".join(block)):
+                selected.extend(pending_closers)
+                pending_closers.clear()
                 selected.extend(block)
+            else:
+                pending_closers.clear()
             continue
 
         block = [line]
         index += 1
         while index < len(lines) and lines[index].strip() and not re.match(
-            r"\s*(#\s*(if|ifdef|ifndef)\b|if(?:n?def|eq|neq)\s*\()", lines[index]
+            r"\s*(}\s*|#\s*(if|ifdef|ifndef|endif)\b|if(?:n?def|eq|neq)\s*\(|endif\b)", lines[index]
         ):
             block.append(lines[index])
             index += 1
         if FEATURE.search("".join(block)):
+            selected.extend(pending_closers)
+            pending_closers.clear()
             selected.extend(block)
+        else:
+            pending_closers.clear()
     return selected
+
+
+def check_preprocessor_balance(paths: list[Path]) -> None:
+    for path in paths:
+        if path.suffix not in {".c", ".h"}:
+            continue
+        stack = []
+        for line_number, line in enumerate(
+            path.read_text(encoding="utf-8", errors="surrogateescape").splitlines(), 1
+        ):
+            directive = re.match(r"\s*#\s*(if|ifdef|ifndef|endif)\b", line)
+            if not directive:
+                continue
+            if directive.group(1) == "endif":
+                if not stack:
+                    raise SystemExit(f"Extra #endif in {path}:{line_number}")
+                stack.pop()
+            else:
+                stack.append(line_number)
+        if stack:
+            raise SystemExit(f"Unclosed preprocessor block in {path}:{stack[-1]}")
+
+
+def restore_missing_feature_endifs(
+    merged_lines: list[str], feature_lines: list[str], relative: Path
+) -> tuple[list[str], int]:
+    """Restore closing directives that a repeated-line diff can align elsewhere."""
+    restored = 0
+    while True:
+        stack: list[tuple[int, str]] = []
+        for line_number, line in enumerate(merged_lines):
+            directive = re.match(r"\s*#\s*(if|ifdef|ifndef|endif)\b", line)
+            if not directive:
+                continue
+            if directive.group(1) == "endif":
+                if not stack:
+                    raise SystemExit(f"Extra #endif in {relative}:{line_number + 1}")
+                stack.pop()
+            else:
+                stack.append((line_number, line.strip()))
+        if not stack:
+            return merged_lines, restored
+
+        opener_line, opener_text = stack[-1]
+        if not FEATURE.search(opener_text):
+            raise SystemExit(
+                f"Unclosed non-WonderTap preprocessor block in {relative}:{opener_line + 1}"
+            )
+        occurrence = sum(
+            line.strip() == opener_text for line in merged_lines[: opener_line + 1]
+        )
+        feature_openers = [
+            index
+            for index, line in enumerate(feature_lines)
+            if line.strip() == opener_text
+        ]
+        if occurrence > len(feature_openers):
+            raise SystemExit(
+                f"Cannot map unclosed WonderTap block in {relative}:{opener_line + 1}"
+            )
+        feature_open = feature_openers[occurrence - 1]
+        feature_stack = 1
+        feature_close = None
+        for index in range(feature_open + 1, len(feature_lines)):
+            directive = re.match(r"\s*#\s*(if|ifdef|ifndef|endif)\b", feature_lines[index])
+            if not directive:
+                continue
+            if directive.group(1) == "endif":
+                feature_stack -= 1
+                if feature_stack == 0:
+                    feature_close = index
+                    break
+            else:
+                feature_stack += 1
+        if feature_close is None:
+            raise SystemExit(f"Feature source has an unclosed block in {relative}")
+
+        anchor = next(
+            (line for line in feature_lines[feature_close + 1 :] if line.strip()), None
+        )
+        if anchor is None:
+            insertion = len(merged_lines)
+        else:
+            try:
+                insertion = next(
+                    index
+                    for index in range(opener_line + 1, len(merged_lines))
+                    if merged_lines[index].strip() == anchor.strip()
+                )
+            except StopIteration:
+                raise SystemExit(
+                    f"Cannot locate post-WonderTap anchor for {relative}:{opener_line + 1}"
+                ) from None
+        merged_lines.insert(insertion, feature_lines[feature_close])
+        restored += 1
 
 
 def port_kbuild(base_text: str, feature_text: str) -> str:
@@ -159,6 +268,7 @@ def main() -> None:
 
     changed_files = 0
     changed_lines = 0
+    touched_paths: list[Path] = []
     for feature_path in feature_root.rglob("*"):
         if not feature_path.is_file():
             continue
@@ -176,6 +286,7 @@ def main() -> None:
                 base_path.write_bytes(merged_text.encode("utf-8", errors="surrogateescape"))
                 changed_files += 1
                 changed_lines += 11
+                touched_paths.append(base_path)
                 print("ported Kbuild.main: WonderTap target, flag, and object blocks")
             continue
         if not base_path.is_file():
@@ -185,6 +296,7 @@ def main() -> None:
                 shutil.copy2(feature_path, base_path)
                 changed_files += 1
                 changed_lines += len(feature_text.splitlines())
+                touched_paths.append(base_path)
                 print(f"added {relative.as_posix()}")
             continue
 
@@ -195,9 +307,14 @@ def main() -> None:
         merged, selected = feature_hunks(base_lines, feature_lines)
         if selected == 0:
             continue
+        merged, restored_endifs = restore_missing_feature_endifs(
+            merged, feature_lines, relative
+        )
+        selected += restored_endifs
         base_path.write_bytes("".join(merged).encode("utf-8", errors="surrogateescape"))
         changed_files += 1
         changed_lines += selected
+        touched_paths.append(base_path)
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
@@ -209,6 +326,7 @@ def main() -> None:
         raise SystemExit("A15 WonderTap config defaults were not ported")
     if "OS_OBJS += $(OS_DIR)gl_wondertap.o" not in kbuild:
         raise SystemExit("A15 WonderTap Kbuild object was not ported")
+    check_preprocessor_balance(touched_paths)
     if changed_files < 29 or changed_lines < 200:
         raise SystemExit(
             f"Incomplete WonderTap port: {changed_files} files, {changed_lines} lines"
