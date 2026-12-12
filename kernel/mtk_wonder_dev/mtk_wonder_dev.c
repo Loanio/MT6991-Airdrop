@@ -5,7 +5,7 @@
 #include <linux/export.h>
 #include <wonder/wondertap.h>
 
-#define WONDER_DEV_NAME "vendor_wonder_dev"
+#define WONDER_DEV_NAME "mtk_airdrop_wonder_provider"
 
 extern const struct wondertap_priv dhd_wonder_priv;
 
