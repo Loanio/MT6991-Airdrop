@@ -829,11 +829,46 @@ def port_netdev_wonder_flag(
     if relative.as_posix() != "os/linux/include/gl_os.h":
         return merged_lines, 0
     name = "ucIsWondertap"
-    if name in "".join(base_lines):
+
+    def struct_bounds(lines: list[str]) -> tuple[int, int] | None:
+        start = next(
+            (
+                i
+                for i, line in enumerate(lines)
+                if re.search(r"\bstruct\s+NETDEV_PRIVATE_GLUE_INFO\s*\{", line)
+            ),
+            None,
+        )
+        if start is None:
+            return None
+        depth = 0
+        for i in range(start, len(lines)):
+            depth += lines[i].count("{") - lines[i].count("}")
+            if depth == 0:
+                return start, i + 1
+        return None
+
+    base_bounds = struct_bounds(base_lines)
+    feature_bounds = struct_bounds(feature_lines)
+    merged_bounds = struct_bounds(merged_lines)
+    if base_bounds is None or feature_bounds is None or merged_bounds is None:
+        raise SystemExit("Cannot locate NETDEV_PRIVATE_GLUE_INFO in A15/A16 WLAN headers")
+    base_start, base_end = base_bounds
+    feature_start, feature_end = feature_bounds
+    merged_start, merged_end = merged_bounds
+    if name in "".join(base_lines[base_start:base_end]):
         return merged_lines, 0
-    field = next((line for line in feature_lines if name in line), None)
+    if name in "".join(merged_lines[merged_start:merged_end]):
+        return merged_lines, 0
+    field = next(
+        (line for line in feature_lines[feature_start:feature_end] if name in line), None
+    )
     anchor = next(
-        (i for i, line in enumerate(merged_lines) if "u4OsMgmtFrameFilter;" in line),
+        (
+            i
+            for i in range(merged_start, merged_end)
+            if "u4OsMgmtFrameFilter;" in merged_lines[i]
+        ),
         None,
     )
     if field is None or anchor is None:
