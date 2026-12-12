@@ -160,6 +160,44 @@ jobs:
           SRC="$GITHUB_WORKSPACE/airdrop"
           ART="$GITHUB_WORKSPACE/module-artifacts"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
+          python3 - "$WONDER_SRC/wondertap.c" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          old = """int wondertap_get_capabilities(struct wondertap_data *wondertap, struct wondertap_capability *features)
+          {
+          \tif (wondertap_ops && wondertap_ops->get_capabilities) {
+          \t\treturn wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
+          \t}
+
+          \twonder_error("Vendor operation 'get_capabilities' is not implemented\\n");
+          \treturn -EOPNOTSUPP;
+          }"""
+          new = """int wondertap_get_capabilities(struct wondertap_data *wondertap, struct wondertap_capability *features)
+          {
+          \tif (!features)
+          \t\treturn -EINVAL;
+
+          \tif (wondertap_ops && wondertap_ops->get_capabilities)
+          \t\treturn wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
+
+          \t/* Capability reporting is optional for vendor providers. */
+          \tmemset(features, 0, sizeof(*features));
+          \tfeatures->version = 0;
+          \treturn 0;
+          }"""
+          if source.count(old) != 1:
+              raise SystemExit("Expected exactly one WonderTap capabilities implementation")
+          source = source.replace(old, new, 1)
+          if "#include <linux/string.h>" not in source:
+              marker = "#include <linux/delay.h>"
+              if marker not in source:
+                  raise SystemExit("Could not find WonderTap include insertion point")
+              source = source.replace(marker, marker + "\n#include <linux/string.h>", 1)
+          path.write_text(source)
+          PY
+          git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
           A15_MODULES="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6"
           CCCI_DIR="$A15_MODULES/drivers/misc/mediatek/eccci"
           require_file() {
