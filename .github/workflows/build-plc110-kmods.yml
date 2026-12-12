@@ -236,12 +236,12 @@ jobs:
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$A15_MODULES/include -include $A15_MODULES/include/linux/soc/mediatek/mtk_sip_svc.h" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $VENDOR_SYMVERS $CCCI_EXTRA_SYMVERS" ccci_md_all.ko
           require_file "$CCCI_DIR/ccci_md_all.ko"
           cp "$CCCI_DIR/ccci_md_all.ko" "$ART/ccci_md_all-fixed.ko"
-          test -s "$OUT/net/mac80211/Module.symvers"
-          test -s "$OUT/net/wireless/Module.symvers"
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$OUT/Module.symvers $OUT/net/mac80211/Module.symvers $OUT/net/wireless/Module.symvers" modules
+          awk -F '\t' '$3 == "net/mac80211/mac80211" || $3 == "net/wireless/cfg80211" {print}' "$ART/all.symvers" > "$ART/mac80211.symvers"
+          test -s "$ART/mac80211.symvers"
+          awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {found=1} END {exit !found}' "$ART/mac80211.symvers"
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$OUT/Module.symvers $ART/mac80211.symvers" modules
           cp "$WONDER_SRC/wonder.ko" "$ART/"
-          cp "$OUT/net/mac80211/Module.symvers" "$ART/mac80211.symvers"
-          WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$OUT/net/mac80211/Module.symvers")"
+          WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$ART/mac80211.symvers")"
           WONDER_ACTUAL_CRC="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}')"
           if [ -z "$WONDER_EXPECTED_CRC" ] || [ "$WONDER_ACTUAL_CRC" != "$WONDER_EXPECTED_CRC" ]; then
             echo "::error::wonder.ko ieee80211_alloc_hw_nm CRC does not match the packaged mac80211 module: wonder=$WONDER_ACTUAL_CRC kernel=$WONDER_EXPECTED_CRC"
