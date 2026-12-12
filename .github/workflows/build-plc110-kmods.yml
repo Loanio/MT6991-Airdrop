@@ -236,8 +236,15 @@ jobs:
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$A15_MODULES/include -include $A15_MODULES/include/linux/soc/mediatek/mtk_sip_svc.h" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $VENDOR_SYMVERS $CCCI_EXTRA_SYMVERS" ccci_md_all.ko
           require_file "$CCCI_DIR/ccci_md_all.ko"
           cp "$CCCI_DIR/ccci_md_all.ko" "$ART/ccci_md_all-fixed.ko"
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS" modules
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$OUT/Module.symvers" modules
           cp "$WONDER_SRC/wonder.ko" "$ART/"
+          WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$OUT/Module.symvers")"
+          WONDER_ACTUAL_CRC="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}')"
+          if [ -z "$WONDER_EXPECTED_CRC" ] || [ "$WONDER_ACTUAL_CRC" != "$WONDER_EXPECTED_CRC" ]; then
+            echo "::error::wonder.ko ieee80211_alloc_hw_nm CRC does not match the packaged mac80211 module: wonder=$WONDER_ACTUAL_CRC kernel=$WONDER_EXPECTED_CRC"
+            exit 1
+          fi
+          printf 'WonderTap mac80211 CRC: ieee80211_alloc_hw_nm %s\n' "$WONDER_EXPECTED_CRC" | tee -a "$ART/wlan-build-info.txt"
           unzip -Z1 "$SRC/app/src/main/assets/radio-mt6991.zip" > "$ART/zip-list.txt"
           COEX_PATH="$(grep -E '(^|/)owly_coex\.ko$' "$ART/zip-list.txt" | head -n1 || true)"
           if [ -n "$COEX_PATH" ]; then unzip -p "$SRC/app/src/main/assets/radio-mt6991.zip" "$COEX_PATH" > "$ART/owly_coex-original.ko"; fi
