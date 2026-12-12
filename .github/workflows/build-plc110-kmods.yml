@@ -239,6 +239,9 @@ jobs:
           awk -F '\t' '$3 == "net/mac80211/mac80211" || $3 == "net/wireless/cfg80211" {print}' "$ART/all.symvers" > "$ART/mac80211.symvers"
           test -s "$ART/mac80211.symvers"
           awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {found=1} END {exit !found}' "$ART/mac80211.symvers"
+          WONDER_DLKM_SYMVERS="$OUT/target/product/canoe/dlkm/lib/modules/Module.symvers"
+          mkdir -p "$(dirname "$WONDER_DLKM_SYMVERS")"
+          if [ ! -s "$WONDER_DLKM_SYMVERS" ]; then : > "$WONDER_DLKM_SYMVERS"; fi
           WONDER_BUILD_RC=0
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" modules > "$ART/wonder-build.log" 2>&1 || WONDER_BUILD_RC=$?
           if [ -s "$ART/wonder-build.log" ]; then tail -n 120 "$ART/wonder-build.log"; fi
