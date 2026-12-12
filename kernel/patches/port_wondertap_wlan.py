@@ -10,7 +10,7 @@ import shutil
 from pathlib import Path
 
 
-FEATURE = re.compile(r"WonderTap|WONDER(?:TAP)?|wondertap|wonder|_WON(?:_|\b)|won[A-Z][A-Za-z0-9_]*")
+FEATURE = re.compile(r"WonderTap|WONDER(?:TAP)?|wondertap|wonder|_WON(?:_|\b)|won[A-Z][A-Za-z0-9_]*|nicRxHandleWonPkt")
 REQUIRED_FILES = (
     "Kbuild.main",
     "include/config.h",
@@ -410,9 +410,14 @@ def main() -> None:
     if missing:
         raise SystemExit("Required WonderTap source files are missing: " + ", ".join(missing))
     config = (base_root / "include/config.h").read_text(encoding="utf-8", errors="surrogateescape")
+    rx_header = (base_root / "include/nic/nic_rx.h").read_text(
+        encoding="utf-8", errors="surrogateescape"
+    )
     kbuild = (base_root / "Kbuild.main").read_text(encoding="utf-8", errors="surrogateescape")
     if "#define CFG_SUPPORT_WONDERTAP 0" not in config:
         raise SystemExit("A15 WonderTap config defaults were not ported")
+    if "nicRxHandleWonPkt(" not in rx_header:
+        raise SystemExit("WonderTap RX handler prototype was not ported to nic_rx.h")
     if "OS_OBJS += $(OS_DIR)gl_wondertap.o" not in kbuild:
         raise SystemExit("A15 WonderTap Kbuild object was not ported")
     check_preprocessor_balance(touched_paths)
@@ -425,3 +430,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
