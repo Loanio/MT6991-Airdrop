@@ -69,6 +69,13 @@ jobs:
           grep -Fqx '#define WONDER_PROVIDER_DEV_NAME "mtk_airdrop_wonder_provider"' "$WONDER_MAIN"
           git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
 
+      - name: Guard Wonder SSR when its virtual interface is absent
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/airdrop/kernel/patches/patch_wonder_ssr_null_vdev.py" "$GITHUB_WORKSPACE/opairdrop/kernel/wonder/ssr.c"
+          git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
+
       - name: Checkout Ace 5 Ultra Android 16 WLAN source
         uses: actions/checkout@v4
         with:
