@@ -676,6 +676,172 @@ def port_mac_header_lengths(
     return merged_lines, len(block) + 1
 
 
+def port_wlan_lib_apis(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Port the ready mask and fixed-rate helper used by the Wonder control path."""
+    path = relative.as_posix()
+    feature_source = "".join(feature_lines)
+    base_source = "".join(base_lines)
+    added = 0
+
+    if path == "include/wlan_lib.h":
+        if "WLAN_DRV_READY_CHECK_ALL" not in base_source:
+            fast = next(
+                (i for i, line in enumerate(feature_lines)
+                 if re.match(r"\s*#\s*define\s+WLAN_DRV_READY_CHECK_FAST_ON_OFF\b", line)),
+                None,
+            )
+            all_start = next(
+                (i for i, line in enumerate(feature_lines)
+                 if re.match(r"\s*#\s*define\s+WLAN_DRV_READY_CHECK_ALL\b", line)),
+                None,
+            )
+            reset = next(
+                (i for i, line in enumerate(merged_lines)
+                 if re.match(r"\s*#\s*define\s+WLAN_DRV_READY_CHECK_RESET\b", line)),
+                None,
+            )
+            if fast is None or all_start is None or reset is None:
+                raise SystemExit("Cannot locate the A16 driver-ready mask or A15 insertion point")
+            all_end = all_start
+            while all_end + 1 < len(feature_lines) and feature_lines[all_end].rstrip().endswith("\\"):
+                all_end += 1
+            block = feature_lines[fast : all_end + 1]
+            if "WLAN_DRV_READY_CHECK_ALL" not in "".join(block):
+                raise SystemExit("A16 driver-ready mask block is incomplete")
+            merged_lines[reset + 1 : reset + 1] = block
+            added += len(block)
+
+        if "wlanSetFixRate" not in base_source:
+            prototype_start = next(
+                (i for i, line in enumerate(feature_lines)
+                 if re.search(r"\buint32_t\s+wlanSetFixRate\s*\(", line)),
+                None,
+            )
+            if prototype_start is None:
+                raise SystemExit("A16 WLAN library header is missing wlanSetFixRate")
+            prototype_end = next(
+                (i for i in range(prototype_start, len(feature_lines))
+                 if ";" in feature_lines[i]),
+                None,
+            )
+            guard = next(
+                (i for i, line in enumerate(merged_lines)
+                 if line.strip() == "#endif /* _WLAN_LIB_H */"),
+                None,
+            )
+            if prototype_end is None or guard is None:
+                raise SystemExit("Cannot locate the WLAN library prototype insertion point")
+            prototype = feature_lines[prototype_start : prototype_end + 1]
+            merged_lines[guard:guard] = ["\n", *prototype, "\n"]
+            added += len(prototype) + 2
+        return merged_lines, added
+
+    if path != "common/wlan_lib.c" or "wlanSetFixRate" in base_source:
+        return merged_lines, 0
+    if not re.search(r"(?m)^\s*wlanSetFixRate\s*\(", feature_source):
+        return merged_lines, 0
+
+    feature_name = next(
+        i for i, line in enumerate(feature_lines)
+        if re.match(r"\s*wlanSetFixRate\s*\(", line)
+    )
+    feature_start = feature_name - 1
+    while feature_start >= 0 and not feature_lines[feature_start].strip():
+        feature_start -= 1
+    if feature_start < 0 or "uint32_t" not in feature_lines[feature_start]:
+        raise SystemExit("Cannot locate the wlanSetFixRate return type")
+    feature_open = next(
+        (i for i in range(feature_name, len(feature_lines)) if "{" in feature_lines[i]), None
+    )
+    if feature_open is None:
+        raise SystemExit("Cannot locate the wlanSetFixRate function body")
+    depth = 0
+    feature_end = None
+    for i in range(feature_open, len(feature_lines)):
+        depth += feature_lines[i].count("{") - feature_lines[i].count("}")
+        if depth == 0:
+            feature_end = i
+            break
+    if feature_end is None:
+        raise SystemExit("Unclosed wlanSetFixRate function in A16 source")
+    function = feature_lines[feature_start : feature_end + 1]
+
+    update = next(
+        (i for i, line in enumerate(merged_lines)
+         if re.match(r"\s*void\s+wlanUpdateBusAccessStatus\s*\(", line)),
+        None,
+    )
+    if update is None:
+        raise SystemExit("Cannot locate the A15 wlanUpdateBusAccessStatus insertion anchor")
+    opening = next(
+        (i for i in range(update, len(merged_lines)) if "{" in merged_lines[i]), None
+    )
+    if opening is None:
+        raise SystemExit("Cannot locate the wlanUpdateBusAccessStatus body")
+    depth = 0
+    update_end = None
+    for i in range(opening, len(merged_lines)):
+        depth += merged_lines[i].count("{") - merged_lines[i].count("}")
+        if depth == 0:
+            update_end = i
+            break
+    if update_end is None:
+        raise SystemExit("Unclosed wlanUpdateBusAccessStatus function in A15 source")
+    merged_lines[update_end + 1 : update_end + 1] = ["\n", *function, "\n"]
+    return merged_lines, len(function) + 2
+
+
+def port_rlm_abg_helper(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Add the 11a/b/g PHY predicate used by WonderTap rate configuration."""
+    if relative.as_posix() != "include/mgmt/rlm.h":
+        return merged_lines, 0
+    name = "RLM_NET_IS_11ABG"
+    if name in "".join(base_lines):
+        return merged_lines, 0
+    start = next(
+        (i for i, line in enumerate(feature_lines)
+         if re.match(rf"\s*#\s*define\s+{name}\b", line)),
+        None,
+    )
+    anchor = next(
+        (i for i, line in enumerate(merged_lines)
+         if re.match(r"\s*#\s*define\s+RLM_NET_IS_11N\b", line)),
+        None,
+    )
+    if start is None or anchor is None:
+        raise SystemExit("Cannot locate the A16 ABG predicate or A15 RLM insertion point")
+    end = start
+    while end + 1 < len(feature_lines) and feature_lines[end].rstrip().endswith("\\"):
+        end += 1
+    block = feature_lines[start : end + 1]
+    merged_lines[anchor:anchor] = [*block, "\n"]
+    return merged_lines, len(block) + 1
+
+
+def port_netdev_wonder_flag(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Add the per-netdev WonderTap marker consumed by the new glue device."""
+    if relative.as_posix() != "os/linux/include/gl_os.h":
+        return merged_lines, 0
+    name = "ucIsWondertap"
+    if name in "".join(base_lines):
+        return merged_lines, 0
+    field = next((line for line in feature_lines if name in line), None)
+    anchor = next(
+        (i for i, line in enumerate(merged_lines) if "u4OsMgmtFrameFilter;" in line),
+        None,
+    )
+    if field is None or anchor is None:
+        raise SystemExit("Cannot locate the A16 WonderTap netdev field or A15 insertion point")
+    merged_lines.insert(anchor + 1, field)
+    return merged_lines, 1
+
+
 def port_kbuild(base_text: str, feature_text: str) -> str:
     """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
@@ -692,11 +858,23 @@ def port_kbuild(base_text: str, feature_text: str) -> str:
             r"ifeq \(\$\(CONFIG_SUPPORT_WONDERTAP\), y\)\n"
             r"\s*OS_OBJS \+= \$\(OS_DIR\)gl_wondertap\.o\nendif"
         ),
+        re.compile(
+            r"ifeq \(\$\(CONFIG_TX_GSO\), y\)\n"
+            r"\s*ccflags-y \+= -DCFG_TX_GSO=1\n"
+            r"else\n\s*ccflags-y \+= -DCFG_TX_GSO=0\nendif"
+        ),
+        re.compile(
+            r"ifeq \(\$\(CONFIG_SW_TSO\), y\)\n"
+            r"\s*ccflags-y \+= -DCFG_SW_TSO=1\n"
+            r"else\n\s*ccflags-y \+= -DCFG_SW_TSO=0\nendif"
+        ),
     )
     anchors = (
         "# ===== Before is project setting =====",
         "# Directory List",
         "# Platform Objects List",
+        "# Directory List",
+        "# Directory List",
     )
     blocks = []
     for pattern in patterns:
@@ -743,7 +921,7 @@ def main() -> None:
             if merged_text != base_text:
                 base_path.write_bytes(merged_text.encode("utf-8", errors="surrogateescape"))
                 changed_files += 1
-                changed_lines += 11
+                changed_lines += 19
                 touched_paths.append(base_path)
                 ported_paths.append(relative.as_posix())
                 print("ported Kbuild.main: WonderTap target, flag, and object blocks")
@@ -785,6 +963,18 @@ def main() -> None:
             relative, base_lines, feature_lines, merged
         )
         selected += mac_length_lines
+        merged, wlan_lib_lines = port_wlan_lib_apis(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += wlan_lib_lines
+        merged, rlm_lines = port_rlm_abg_helper(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += rlm_lines
+        merged, netdev_flag_lines = port_netdev_wonder_flag(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += netdev_flag_lines
         if selected == 0:
             continue
         merged, helper_lines = port_header_length_helper(relative, feature_lines, merged)
