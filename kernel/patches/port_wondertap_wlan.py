@@ -544,6 +544,99 @@ def port_txd_v3_chksum_op(
     return merged_lines, len(function)
 
 
+def port_txd_chksum_callback_api(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Backport the adapter-aware checksum callback ABI across all TX descriptor versions."""
+    path = relative.as_posix()
+
+    def declaration(lines: list[str], marker: str) -> tuple[int, int] | None:
+        start = next((i for i, line in enumerate(lines) if marker in line), None)
+        if start is None:
+            return None
+        end = next((i for i in range(start, len(lines)) if ";" in lines[i]), None)
+        return (start, end + 1) if end is not None else None
+
+    def function(lines: list[str], name: str) -> tuple[int, int] | None:
+        start = next(
+            (
+                i
+                for i, line in enumerate(lines)
+                if re.match(rf"\s*void\s+{re.escape(name)}\s*\(", line)
+            ),
+            None,
+        )
+        if start is None:
+            return None
+        opening = next((i for i in range(start, len(lines)) if "{" in lines[i]), None)
+        if opening is None:
+            return None
+        depth = 0
+        for i in range(opening, len(lines)):
+            depth += lines[i].count("{") - lines[i].count("}")
+            if depth == 0:
+                return start, i + 1
+        return None
+
+    def copy_span(
+        base: tuple[int, int] | None,
+        source: tuple[int, int] | None,
+        merged: tuple[int, int] | None,
+        label: str,
+    ) -> int:
+        if base is None or source is None or merged is None:
+            raise SystemExit(f"Cannot locate the {label} checksum callback declaration")
+        if any("struct ADAPTER *prAdapter" in line for line in base_lines[base[0] : base[1]]):
+            return 0
+        source_block = feature_lines[source[0] : source[1]]
+        if not any("struct ADAPTER *prAdapter" in line for line in source_block):
+            raise SystemExit(f"A16 {label} checksum callback is missing prAdapter")
+        old_size = merged[1] - merged[0]
+        merged_lines[merged[0] : merged[1]] = source_block
+        return old_size + len(source_block)
+
+    if path == "include/nic/nic_tx.h":
+        marker = "(*nic_txd_chksum_op)("
+        return merged_lines, copy_span(
+            declaration(base_lines, marker),
+            declaration(feature_lines, marker),
+            declaration(merged_lines, marker),
+            "TX_DESC_OPS_T",
+        )
+
+    for version in ("v1", "v2"):
+        name = f"nic_txd_{version}_chksum_op"
+        if path == f"include/nic/nic_txd_{version}.h":
+            return merged_lines, copy_span(
+                declaration(base_lines, name),
+                declaration(feature_lines, name),
+                declaration(merged_lines, name),
+                name,
+            )
+        if path == f"nic/nic_txd_{version}.c":
+            return merged_lines, copy_span(
+                function(base_lines, name),
+                function(feature_lines, name),
+                function(merged_lines, name),
+                name,
+            )
+
+    if path == "nic/nic_tx.c":
+        marker = "prTxDescOps->nic_txd_chksum_op("
+        base = declaration(base_lines, marker)
+        source = declaration(feature_lines, marker)
+        merged = declaration(merged_lines, marker)
+        if base is None or source is None or merged is None:
+            raise SystemExit("Cannot locate the nic_txd_chksum_op call site")
+        if any("prAdapter" in line for line in base_lines[base[0] : base[1]]):
+            return merged_lines, 0
+        call = feature_lines[source[0] : source[1]]
+        merged_lines[merged[0] : merged[1]] = call
+        return merged_lines, (merged[1] - merged[0]) + len(call)
+
+    return merged_lines, 0
+
+
 def preprocessor_block_end(lines: list[str], start: int, relative: Path) -> int:
     """Find the matching #endif for a preprocessor opener."""
     opener = re.match(r"\s*#\s*(if|ifdef|ifndef)\b", lines[start])
@@ -1139,6 +1232,10 @@ def main() -> None:
             relative, base_lines, feature_lines, merged
         )
         selected += txd_lines
+        merged, txd_api_lines = port_txd_chksum_callback_api(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += txd_api_lines
         merged, rxd_lines = port_rxd_v3_radiotap(
             relative, feature_lines, merged
         )
