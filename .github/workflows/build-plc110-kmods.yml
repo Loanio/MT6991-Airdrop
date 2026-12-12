@@ -69,6 +69,40 @@ jobs:
           grep -Fqx '#define WONDER_PROVIDER_DEV_NAME "mtk_airdrop_wonder_provider"' "$WONDER_MAIN"
           git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
 
+      - name: Guard Wonder SSR when virtual device is absent
+        shell: bash
+        run: |
+          set -euo pipefail
+          SSR_FILE="$GITHUB_WORKSPACE/opairdrop/kernel/wonder/ssr.c"
+          test -s "$SSR_FILE"
+          python3 - "$SSR_FILE" <<'PY'
+          import pathlib
+          import re
+          import sys
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text()
+          pattern = re.compile(
+              r'case NETDEV_DOWN:\s+wonder_info\(.*?netif_stop_queue\(wonder->vdev\);\s+schedule_work\(&wonder->pdev_down_work\);\s+break;',
+              re.S,
+          )
+          replacement = """case NETDEV_DOWN:
+                  if (!wonder->vdev) {
+                      wonder_info("Physical device %s is down before the virtual interface is ready; skipping recovery.\\n",
+                          dev->name);
+                      break;
+                  }
+                  wonder_info("Physical device %s is down. Triggering recovery.\\n", dev->name);
+                  netif_stop_queue(wonder->vdev);
+                  schedule_work(&wonder->pdev_down_work);
+                  break;"""
+          source, count = pattern.subn(lambda _: replacement, source, count=1)
+          if count != 1:
+              raise SystemExit(f"Expected one NETDEV_DOWN recovery block, found {count}")
+          path.write_text(source)
+          PY
+          grep -Fq 'if (!wonder->vdev)' "$SSR_FILE"
+          git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
+
       - name: Checkout Ace 5 Ultra Android 16 WLAN source
         uses: actions/checkout@v4
         with:
