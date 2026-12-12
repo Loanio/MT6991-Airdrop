@@ -149,10 +149,31 @@ __attribute__((noreturn)) void preinit_longjmp(int env[1], int value) {
     stop("bind-gzip: invalid gzip deflate stream\n");
 }
 #include "puff.h"
-static const char temp_path[] = "/dev/airdrop-wondertap-wlan.ko";
+static int text_equal(const char *a, const char *b) {
+    while (*a && *b && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == 0 && *b == 0;
+}
+static const char *target_temp_path(const char *target) {
+    const char *base = target;
+    for (const char *p = target; *p; ++p)
+        if (*p == '/') base = p + 1;
+    if (text_equal(base, "cfg80211.ko"))
+        return "/dev/airdrop-wondertap-cfg80211.ko";
+    if (text_equal(base, "mac80211.ko"))
+        return "/dev/airdrop-wondertap-mac80211.ko";
+    if (text_equal(base, "wlan_drv_gen4m_6991_6653.ko"))
+        return "/dev/airdrop-wondertap-wlan.ko";
+    return 0;
+}
 int main(int argc, char **argv) {
     if (argc != 3)
         stop("bind-gzip: expected source.gz and target.ko\n");
+    const char *temp_path = target_temp_path(argv[2]);
+    if (!temp_path)
+        stop("bind-gzip: unsupported WLAN provider target\n");
     if (!ccci_ready())
         stop("bind-gzip: CCCI callback fix is not ready\n");
     slong target = sc4(56, AT_FDCWD, (slong)argv[2], O_RDONLY, 0);
@@ -203,7 +224,7 @@ int main(int argc, char **argv) {
         sc3(35, AT_FDCWD, (slong)temp_path, 0);
         stop("bind-gzip: WLAN bind mount failed\n");
     }
-    write_text(1, "bind-gzip: A15 WLAN module bound after CCCI readiness check\n");
+    write_text(1, "bind-gzip: A15 WLAN provider bound after CCCI readiness check\n");
     return 0;
 }
 __asm__(
