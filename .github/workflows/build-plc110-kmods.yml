@@ -107,25 +107,26 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
-          ref: oneplus/mt6991_v_15.0.2_ace5_ultra
-          path: oneplus-modules
+          ref: 9fdb8dba0f6f09003278ae14061879dcf3ec9173
+          path: oneplus-modules-a16
           fetch-depth: 1
 
       - name: Checkout Ace 5 Ultra Android 15 CCCI source
         uses: actions/checkout@v4
         with:
           repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
-          ref: oneplus/mt6991_v_15.0.2_ace5_ultra
+          ref: 76d6e1e5b8deb0bcd00355d7a9e68638a501d8bc
           path: oneplus-modules-a15
           fetch-depth: 1
 
-      - name: Checkout Ace 5 Ultra Android 16 WonderTap source
-        uses: actions/checkout@v4
-        with:
-          repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
-          ref: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra
-          path: oneplus-modules-wondertap
-          fetch-depth: 1
+      - name: Port WonderTap WLAN changes onto Android 15 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          FEATURE="$GITHUB_WORKSPACE/oneplus-modules-a16/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          python3 "$GITHUB_WORKSPACE/airdrop/kernel/patches/port_wondertap_wlan.py" --base "$BASE" --feature "$FEATURE"
+          git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
 
       - name: Install ccache on runner
         shell: bash
@@ -265,7 +266,7 @@ jobs:
             {
               find -H "$OUT" -type f -name Module.symvers -size +0c ! -path "$OUT/Module.symvers" -print
               find "$PLATFORM" -name Module.symvers -type f -size +0c -print
-              find "$GITHUB_WORKSPACE/oneplus-modules-wondertap" -name Module.symvers -type f -size +0c -print
+              find "$GITHUB_WORKSPACE/oneplus-modules-a15" -name Module.symvers -type f -size +0c -print
             } | sort -u
           )
           for symvers in "${SYMVERS_FILES[@]}"; do cat "$symvers" >> "$ART/all.symvers"; done
@@ -374,15 +375,15 @@ jobs:
           ART="$GITHUB_WORKSPACE/module-artifacts"
           SRC="$GITHUB_WORKSPACE/airdrop"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
-          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           VENDOR_SYMVERS_INPUT="$SRC/.github/abi/ace5ultra-vendor.symvers"
           VENDOR_SYMVERS="$ART/ace5ultra-vendor.symvers"
-          POWER_THROTTLING_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/power_throttling"
-          PCI_CONTROLLER_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/pci/controller"
-          DISPLAY_NOTIFY_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/gpu/drm/mediatek/mediatek_v2"
-          DVFSRC_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/include/mt-plat"
-          CONN_COMMON_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/common"
-          OPLUS_INCLUDE_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/kernel/kernel_device_modules-6.6/include"
+          POWER_THROTTLING_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/power_throttling"
+          PCI_CONTROLLER_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/pci/controller"
+          DISPLAY_NOTIFY_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/gpu/drm/mediatek/mediatek_v2"
+          DVFSRC_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/include/mt-plat"
+          CONN_COMMON_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/common"
+          OPLUS_INCLUDE_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/include"
           KO_NAME="wlan_drv_gen4m_6991_6653"
           mkdir -p "$ART"
           test -s "$OUT/.config"
@@ -438,7 +439,7 @@ jobs:
           for symvers in "${WLAN_SYMVERS_FILES[@]}"; do
             WLAN_SYMVERS_ARGS="$WLAN_SYMVERS_ARGS $symvers"
           done
-          printf 'WLAN source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap source branch: oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra\nWonderTap headers: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
+          printf 'WLAN baseline: Ace 5 Ultra Android 15\nWonderTap source: selective Android 16 backport\nWonderTap headers: present\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
           printf 'Early-load set: cfg80211, mac80211, wlan_drv_gen4m_6991_6653\n' >> "$ART/wlan-build-info.txt"
           BUILD_RC=0
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-Wno-error=unused-variable -DKAL_WON_NUM=1 -I$WONDER_SRC/include -I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
@@ -500,7 +501,7 @@ jobs:
           ART="$GITHUB_WORKSPACE/module-artifacts"
           SRC="$GITHUB_WORKSPACE/airdrop"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
-          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           KO_NAME="wlan_drv_gen4m_6991_6653"
           SHIM="$GITHUB_WORKSPACE/mtk_wonder_dev"
           test -s "$OUT/.config"
@@ -554,7 +555,7 @@ jobs:
           OUT="$COMMON/out"
           ART="$GITHUB_WORKSPACE/module-artifacts"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
-          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-wondertap/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           PROVIDER_NAME="mtk_airdrop_wonder_provider"
           python3 - "$WONDER_SRC/main.c" "$PROVIDER_NAME" <<'PY'
           from pathlib import Path
