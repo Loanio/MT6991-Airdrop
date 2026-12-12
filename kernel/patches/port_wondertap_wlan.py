@@ -640,6 +640,42 @@ def port_rx_group3_rcpi_macros(
     return merged_lines, len(block) + 1
 
 
+def port_mac_header_lengths(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Add the short-control-frame lengths required by the Wonder header helper."""
+    if relative.as_posix() != "include/nic/mac.h":
+        return merged_lines, 0
+
+    names = (
+        "WLAN_MAC_CTS_ACK_HEADER_LEN",
+        "WLAN_MAC_CF_END_HEADER_LEN",
+    )
+    base_text = "".join(base_lines)
+    missing = [name for name in names if name not in base_text]
+    if not missing:
+        return merged_lines, 0
+
+    definitions = {}
+    for line in feature_lines:
+        match = re.match(r"\s*#\s*define\s+(WLAN_MAC_(?:CTS_ACK|CF_END)_HEADER_LEN)\b", line)
+        if match:
+            definitions[match.group(1)] = line
+    if any(name not in definitions for name in missing):
+        raise SystemExit("A16 MAC header is missing a short-control-frame length definition")
+
+    anchor = next(
+        (i for i, line in enumerate(merged_lines)
+         if re.match(r"\s*#\s*define\s+QOS_CTRL_LEN\b", line)),
+        None,
+    )
+    if anchor is None:
+        raise SystemExit("Cannot locate the A15 MAC header length insertion point")
+    block = [definitions[name] for name in missing]
+    merged_lines[anchor:anchor] = [*block, "\n"]
+    return merged_lines, len(block) + 1
+
+
 def port_kbuild(base_text: str, feature_text: str) -> str:
     """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
@@ -745,6 +781,10 @@ def main() -> None:
             relative, base_lines, feature_lines, merged
         )
         selected += rx_macro_lines
+        merged, mac_length_lines = port_mac_header_lengths(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += mac_length_lines
         if selected == 0:
             continue
         merged, helper_lines = port_header_length_helper(relative, feature_lines, merged)
