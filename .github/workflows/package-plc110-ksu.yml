@@ -3,7 +3,7 @@ name: Package PLC110 6.6.89 KSU module
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/package-plc110-ksu.yml", ".github/ksu-module/customize.sh", ".github/ksu-module/module.prop", ".github/ksu-module/preinit/bind-modules.c"]
+    paths: [".github/ksu-module/module.prop"]
   workflow_run:
     workflows: ["Build Ace 5 Ultra modules and ABI"]
     types: [completed]
@@ -73,7 +73,7 @@ jobs:
           OBJ=aarch64-linux-gnu-objcopy
           mkdir -p "$TMP" "$PKG"
 
-          for file in build-info.txt abi-report.txt all.symvers ace5ultra-vendor.symvers wlan-build-info.txt cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
+          for file in build-info.txt abi-report.txt all.symvers Module.symvers mac80211.symvers ace5ultra-vendor.symvers wlan-build-info.txt cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
             test -s "$ART/$file" || { echo "::error::Missing build artifact: $file"; exit 1; }
           done
           if grep -E '^(CRC_MISMATCH|UNRESOLVED) ' "$ART/abi-report.txt"; then
@@ -123,6 +123,12 @@ jobs:
             }
             verify_crc "$ART/$name"
           done
+          WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$ART/mac80211.symvers")"
+          WONDER_ACTUAL_CRC="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}')"
+          if [ -z "$WONDER_EXPECTED_CRC" ] || [ "$WONDER_ACTUAL_CRC" != "$WONDER_EXPECTED_CRC" ]; then
+            echo "::error::wonder.ko ieee80211_alloc_hw_nm CRC differs from packaged mac80211.ko: wonder=$WONDER_ACTUAL_CRC mac80211=$WONDER_EXPECTED_CRC"
+            exit 1
+          fi
           verify_crc "$ART/owly_coex-original.ko"
 
           cp -R .github/ksu-module/. "$PKG/"
