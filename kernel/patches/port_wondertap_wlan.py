@@ -444,7 +444,41 @@ def port_uni_cmd_hdr_trans(
 def port_txd_v3_chksum_op(
     relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
 ) -> tuple[list[str], int]:
-    """Keep the A16 Wonder checksum condition inside its complete function context."""
+    """Keep the A16 Wonder checksum signature and condition in matching contexts."""
+    if relative.as_posix() == "include/nic/nic_txd_v3.h":
+        function_name = "nic_txd_v3_chksum_op"
+
+        def declaration_end(lines: list[str], start: int) -> int:
+            return next(
+                (i for i in range(start, len(lines)) if ";" in lines[i]),
+                -1,
+            )
+
+        base_start = next(
+            (i for i, line in enumerate(base_lines) if function_name in line), None
+        )
+        feature_start = next(
+            (i for i, line in enumerate(feature_lines) if function_name in line), None
+        )
+        merged_start = next(
+            (i for i, line in enumerate(merged_lines) if function_name in line), None
+        )
+        if base_start is None or feature_start is None or merged_start is None:
+            raise SystemExit(f"Cannot locate the {function_name} header prototype")
+        base_end = declaration_end(base_lines, base_start)
+        feature_end = declaration_end(feature_lines, feature_start)
+        merged_end = declaration_end(merged_lines, merged_start)
+        if min(base_end, feature_end, merged_end) < 0:
+            raise SystemExit(f"Cannot locate the end of the {function_name} prototype")
+        base_prototype = base_lines[base_start : base_end + 1]
+        if any("struct ADAPTER *prAdapter" in line for line in base_prototype):
+            return merged_lines, 0
+        prototype = feature_lines[feature_start : feature_end + 1]
+        if not any("struct ADAPTER *prAdapter" in line for line in prototype):
+            raise SystemExit(f"Wonder checksum prototype is missing prAdapter")
+        merged_lines[merged_start : merged_end + 1] = prototype
+        return merged_lines, len(prototype)
+
     if relative.as_posix() != "nic/nic_txd_v3.c":
         return merged_lines, 0
 
