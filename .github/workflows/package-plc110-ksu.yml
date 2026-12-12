@@ -141,6 +141,7 @@ jobs:
             verify_crc "$module"
           done
 
+          # KSU copies the full preinit directory to metadata; source files stay under preinit-src.
           mkdir -p "$PKG/preinit/bin" "$PKG/payload"
           aarch64-linux-gnu-gcc -Os -static -nostdlib -ffreestanding -fno-builtin \
             -fno-stack-protector -fno-pie -no-pie -fno-asynchronous-unwind-tables \
