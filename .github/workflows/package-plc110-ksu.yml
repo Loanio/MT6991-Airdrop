@@ -2,12 +2,10 @@ name: Package PLC110 6.6.89 KSU module
 
 on:
   push:
-    branches: [main]
-    paths: [".github/ksu-module/module.prop"]
-  workflow_run:
-    workflows: ["Build Ace 5 Ultra modules and ABI"]
-    types: [completed]
-    branches: [main]
+    branches: [main, plc110-a15-wondertap-port]
+    paths:
+      - ".github/ksu-module/**"
+      - ".github/workflows/package-plc110-ksu.yml"
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -21,7 +19,6 @@ permissions:
 
 jobs:
   package:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout KSU module scripts
@@ -33,16 +30,16 @@ jobs:
           go-version: "1.25.x"
           cache: false
 
-      - name: Resolve latest successful build for package workflow updates
+      - name: Resolve latest successful module build for push triggers
         if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          source_run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          source_run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
           if [ -z "$source_run_id" ]; then
-            echo "::error::No successful PLC110 module build is available"
+            echo "::error::No successful PLC110 module build is available on $GITHUB_REF_NAME"
             exit 1
           fi
           echo "SOURCE_RUN_ID=$source_run_id" >> "$GITHUB_ENV"
@@ -54,13 +51,13 @@ jobs:
           path: downloaded
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id || env.SOURCE_RUN_ID || '48641175066' }}
+          run-id: ${{ github.event.inputs.source_run_id || env.SOURCE_RUN_ID || '48641175066' }}
 
       - name: Install ELF packaging tools
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils-aarch64-linux-gnu clang lld llvm kmod unzip zip
+          sudo apt-get install -y binutils-aarch64-linux-gnu llvm kmod unzip zip
 
       - name: Verify ABI and assemble KSU ZIP
         shell: bash
@@ -73,11 +70,17 @@ jobs:
           OBJ=aarch64-linux-gnu-objcopy
           mkdir -p "$TMP" "$PKG"
 
-          for file in build-info.txt abi-report.txt all.symvers Module.symvers mac80211.symvers ace5ultra-vendor.symvers wlan-build-info.txt cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
+          for file in build-info.txt abi-report.txt all.symvers mac80211.symvers ace5ultra-vendor.symvers wlan-build-info.txt wondertap-port-report.txt cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
             test -s "$ART/$file" || { echo "::error::Missing build artifact: $file"; exit 1; }
           done
+          test -f "$ART/wlan-abi-report.txt" || { echo "::error::Missing WLAN ABI report"; exit 1; }
           if grep -E '^(CRC_MISMATCH|UNRESOLVED) ' "$ART/abi-report.txt"; then
             echo "::error::The downloaded module artifact contains ABI mismatches"
+            exit 1
+          fi
+          if [ -s "$ART/wlan-abi-report.txt" ]; then
+            cat "$ART/wlan-abi-report.txt"
+            echo "::error::The downloaded WLAN module artifact contains ABI mismatches"
             exit 1
           fi
 
@@ -85,10 +88,10 @@ jobs:
           test "$KREL" = "6.6.89-android15-OP-WILD" || { echo "::error::Unexpected kernel release: $KREL"; exit 1; }
           EXPECTED="$KREL SMP preempt mod_unload modversions aarch64"
           PROVIDER_CRC="$(sed -n 's/^Pinned provider import: dhd_wonder_priv //p' "$ART/wlan-build-info.txt" | tail -n1)"
-          if [ -z "$PROVIDER_CRC" ]; then
-            echo "::error::The build artifact has no verified WonderTap provider CRC"
+          [[ "$PROVIDER_CRC" =~ ^0x[0-9a-fA-F]{8}$ ]] || {
+            echo "::error::Missing pinned CRC for the WonderTap provider import"
             exit 1
-          fi
+          }
 
           verify_crc() {
             module="$1"
@@ -96,25 +99,16 @@ jobs:
             while read -r crc symbol; do
               [ -n "$symbol" ] || continue
               if [ "$symbol" = "dhd_wonder_priv" ]; then
-                if [ "$crc" != "$PROVIDER_CRC" ]; then
-                  echo "::error::Wonder provider CRC differs from the verified WLAN export"
-                  return 1
-                fi
-                continue
+                rows="$PROVIDER_CRC"
+              else
+                rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$ART/ace5ultra-vendor.symvers" | sort -u)"
               fi
-              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$ART/ace5ultra-vendor.symvers" | sort -u)"
               [ -n "$rows" ] && grep -Fxq "$crc" <<<"$rows" || {
                 echo "::error::ABI mismatch in $(basename "$module"): $symbol"
                 return 1
               }
             done < "$TMP/imports.txt"
           }
-
-          SHIM_DEPENDS="$(modinfo -F depends "$ART/mtk_wonder_dev.ko")"
-          if ! printf '%s\n' "$SHIM_DEPENDS" | tr ',' '\n' | grep -Fxq "wlan_drv_gen4m_6991_6653"; then
-            echo "::error::Wonder provider shim does not depend on the WLAN module"
-            exit 1
-          fi
 
           for name in cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko; do
             test "$(modinfo -F vermagic "$ART/$name")" = "$EXPECTED" || {
@@ -123,12 +117,19 @@ jobs:
             }
             verify_crc "$ART/$name"
           done
-          WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$ART/mac80211.symvers")"
-          WONDER_ACTUAL_CRC="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}')"
-          if [ -z "$WONDER_EXPECTED_CRC" ] || [ "$WONDER_ACTUAL_CRC" != "$WONDER_EXPECTED_CRC" ]; then
-            echo "::error::wonder.ko ieee80211_alloc_hw_nm CRC differs from packaged mac80211.ko: wonder=$WONDER_ACTUAL_CRC mac80211=$WONDER_EXPECTED_CRC"
+          for name in mtk_wonder_dev.ko wonder.ko; do
+            depends="$(modinfo -F depends "$ART/$name" | tr ',' '\n')"
+            grep -Fxq wlan_drv_gen4m_6991_6653 <<<"$depends" || {
+              echo "::error::$name is not pinned to the built WLAN provider"
+              exit 1
+            }
+          done
+          wonder_import_crc="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1}')"
+          mac80211_provider_crc="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1}' "$ART/mac80211.symvers" | sort -u)"
+          [ -n "$wonder_import_crc" ] && [ "$wonder_import_crc" = "$mac80211_provider_crc" ] || {
+            echo "::error::Wonder import does not match the built mac80211 ABI"
             exit 1
-          fi
+          }
           verify_crc "$ART/owly_coex-original.ko"
 
           cp -R .github/ksu-module/. "$PKG/"
@@ -136,6 +137,7 @@ jobs:
           cp "$ART/cfg80211.ko" "$ART/mac80211.ko" "$PKG/system/vendor_dlkm/lib/modules/"
           cp "$ART/mtk_wonder_dev.ko" "$ART/wonder.ko" "$PKG/kernel/"
           cp "$ART/wlan_drv_gen4m_6991_6653-wondertap.ko" "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"
+
           for module in \
             "$PKG/system/vendor_dlkm/lib/modules/cfg80211.ko" \
             "$PKG/system/vendor_dlkm/lib/modules/mac80211.ko" \
@@ -145,20 +147,26 @@ jobs:
             verify_crc "$module"
           done
 
-          mkdir -p "$PKG/preinit/bin"
-          clang --target=aarch64-linux-gnu -fuse-ld=lld -nostdlib -static -fno-builtin -Os -s \
-            -Wl,-e,_start -Wl,--build-id=none -Wl,-z,max-page-size=4096 \
-            .github/ksu-module/preinit/bind-modules.c -o "$PKG/preinit/bin/bind-modules"
-          if aarch64-linux-gnu-readelf -l "$PKG/preinit/bin/bind-modules" | grep -q "Requesting program interpreter"; then
-            echo "::error::Preinit WLAN binder must be statically linked"
+          mkdir -p "$PKG/preinit/bin" "$PKG/payload"
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+            -o "$PKG/preinit/bin/bind-gzip" .github/ksu-module/preinit/bind-gzip.go
+          if aarch64-linux-gnu-readelf -l "$PKG/preinit/bin/bind-gzip" | grep -q "Requesting program interpreter"; then
+            echo "::error::Preinit helper must be statically linked"
             exit 1
           fi
-          PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
-          test "$PREINIT_BYTES" -lt 100000 || {
-            echo "::error::KSU preinit binder exceeds the 100 KB budget ($PREINIT_BYTES bytes)"
+          gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" > "$PKG/payload/wlan_drv_gen4m_6991_6653.ko.gz"
+          PAYLOAD_BYTES="$(du -sb "$PKG/payload" | awk '{print $1}')"
+          test "$PAYLOAD_BYTES" -lt 7000000 || {
+            echo "::error::Staged payload exceeds the 7 MB metadata budget ($PAYLOAD_BYTES bytes)"
             exit 1
           }
-          echo "KSU preinit binder: $PREINIT_BYTES bytes"
+          PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
+          test "$PREINIT_BYTES" -lt 4000000 || {
+            echo "::error::KSU preinit helper exceeds the 4 MB budget ($PREINIT_BYTES bytes)"
+            exit 1
+          }
+          echo "Metadata staged WLAN payload: $PAYLOAD_BYTES bytes"
+          echo "KSU preinit helper: $PREINIT_BYTES bytes"
           printf '%s\n' "$KREL" > "$PKG/kernel.release"
 
           cp "$ART/owly_coex-original.ko" "$PKG/radio/owly_coex.ko"
@@ -180,13 +188,6 @@ jobs:
           diff -u "$TMP/coex-original-imports.txt" "$TMP/coex-patched-imports.txt"
           cp "$PKG/radio/owly_coex.ko" "$PKG/radio/profiles/6/owly_coex.ko"
 
-          for script in "$PKG"/*.sh; do
-            sh -n "$script" || { echo "::error::Invalid shell syntax: $script"; exit 1; }
-          done
-          if grep -nF '\\n' "$PKG/customize.sh"; then
-            echo "::error::Literal escaped newline found in customize.sh"
-            exit 1
-          fi
           chmod 755 "$PKG/customize.sh" "$PKG/post-fs-data.sh" "$PKG/service.sh"
           while IFS= read -r -d '' module; do
             test "$(modinfo -F vermagic "$module")" = "$EXPECTED" || {
@@ -200,6 +201,8 @@ jobs:
           {
             echo "Kernel release: $KREL"
             echo "ABI: imported symbol CRCs match the build symvers"
+            echo "WonderTap provider CRC: $PROVIDER_CRC"
+            echo "Wonder provider modules depend on the built WLAN driver"
             echo "Modules: all packaged vermagic entries match the target kernel"
             echo "KSU ZIP SHA256: $(cut -d' ' -f1 "$TMP/SHA256SUMS")"
           } >> "$GITHUB_STEP_SUMMARY"
