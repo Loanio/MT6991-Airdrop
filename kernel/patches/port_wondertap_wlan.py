@@ -307,6 +307,89 @@ def port_header_length_helper(
     return merged_lines, 0
 
 
+def port_uni_cmd_hdr_trans(
+    relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
+) -> tuple[list[str], int]:
+    """Backport the complete Wonder STA header-translation handler and table entry."""
+    if relative.as_posix() != "nic/nic_uni_cmd_event.c":
+        return merged_lines, 0
+
+    function_name = "nicUniCmdStaRecTagHdrTrans"
+    feature_source = "".join(feature_lines)
+    base_source = "".join(base_lines)
+    if function_name not in feature_source:
+        return merged_lines, 0
+
+    array_marker = "struct UNI_CMD_STAREC_TAG_HANDLE arUpdateStaRecTable[] = {"
+    merged_source = "".join(merged_lines)
+    array_start = merged_source.find(array_marker)
+    if array_start < 0:
+        raise SystemExit("Cannot locate the A15 STA record table anchor")
+
+    added = 0
+    if function_name not in base_source:
+        feature_index = next(
+            (i for i, line in enumerate(feature_lines)
+             if re.match(rf"\s*uint32_t\s+{re.escape(function_name)}\s*\(", line)),
+            None,
+        )
+        if feature_index is None:
+            raise SystemExit(f"Feature source is missing the {function_name} definition")
+        opening = next(
+            (i for i in range(feature_index, len(feature_lines)) if "{" in feature_lines[i]),
+            None,
+        )
+        if opening is None:
+            raise SystemExit(f"Cannot locate the {function_name} function body")
+        depth = 0
+        end = None
+        for i in range(opening, len(feature_lines)):
+            depth += feature_lines[i].count("{") - feature_lines[i].count("}")
+            if depth == 0:
+                end = i
+                break
+        if end is None:
+            raise SystemExit(f"Unclosed {function_name} function in feature source")
+        function = feature_lines[feature_index : end + 1]
+
+        array_line = next(
+            i for i, line in enumerate(merged_lines) if array_marker in line
+        )
+        prefix = merged_lines[:array_line]
+        suffix = merged_lines[array_line:]
+        last_endif = max(
+            (i for i, line in enumerate(prefix) if line.strip() == "#endif"),
+            default=-1,
+        )
+        if last_endif >= 0 and any(
+            "IS_BSS_INDEX_WON" in line for line in prefix[last_endif + 1 :]
+        ):
+            prefix = prefix[: last_endif + 1]
+        while prefix and not prefix[-1].strip():
+            prefix.pop()
+        merged_lines = [*prefix, "\n", *function, "\n", *suffix]
+        added += len(function)
+
+    merged_source = "".join(merged_lines)
+    array_start = merged_source.find(array_marker)
+    array_end = merged_source.find("\n};", array_start)
+    if array_end < 0:
+        raise SystemExit("Cannot locate the end of the A15 STA record table")
+    table = merged_source[array_start:array_end]
+    if function_name not in table:
+        row = f"\t{{sizeof(struct UNI_CMD_STAREC_HDR_TRANS), {function_name}}},\n"
+        mlr = re.search(
+            r"(?m)^\s*#if\s*(?:\(\s*CFG_SUPPORT_MLR\s*==\s*1\s*\)|CFG_SUPPORT_MLR)\s*$",
+            table,
+        )
+        insertion = array_start + (mlr.start() if mlr else len(table))
+        merged_source = merged_source[:insertion] + row + merged_source[insertion:]
+        merged_lines = merged_source.splitlines(keepends=True)
+        added += 1
+
+    return merged_lines, added
+
+
 def port_kbuild(base_text: str, feature_text: str) -> str:
     """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
@@ -394,6 +477,10 @@ def main() -> None:
         merged, selected = feature_hunks(base_lines, feature_lines)
         if selected == 0:
             continue
+        merged, uni_cmd_lines = port_uni_cmd_hdr_trans(
+            relative, base_lines, feature_lines, merged
+        )
+        selected += uni_cmd_lines
         merged, helper_lines = port_header_length_helper(relative, feature_lines, merged)
         selected += helper_lines
         merged, restored_endifs = restore_missing_feature_endifs(
