@@ -7,6 +7,7 @@ on:
       - ".github/actions/build-kernel/action.yml"
       - ".github/abi/ace5ultra-vendor.symvers"
       - "kernel/patches/**"
+      - "kernel/mtk_wonder_dev/**"
   workflow_dispatch:
 
 permissions:
@@ -426,6 +427,14 @@ jobs:
           printf 'obj-m += mtk_wonder_dev.o\n' > "$SHIM/Makefile"
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KCFLAGS="-I$WONDER_SRC/include" KBUILD_EXTRA_SYMBOLS="$WLAN_SRC/Module.symvers" modules
           cp "$SHIM/mtk_wonder_dev.ko" "$ART/"
+          if ! readelf -sW "$ART/mtk_wonder_dev.ko" | awk '$7 == "UND" && $8 == "dhd_wonder_priv" { found=1 } END { exit !found }'; then
+            echo "::error::The MTK provider shim does not import dhd_wonder_priv"
+            exit 1
+          fi
+          if ! readelf -sW "$ART/mtk_wonder_dev.ko" | awk '$7 == "UND" && $8 == "component_add" { found=1 } END { exit !found }'; then
+            echo "::error::The MTK provider shim does not register a Wonder component"
+            exit 1
+          fi
           DEPENDS="$(modinfo -F depends "$ART/mtk_wonder_dev.ko")"
           printf 'Wonder provider shim dependencies: %s\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
           if ! printf '%s\n' "$DEPENDS" | tr ',' '\n' | grep -Fxq "$KO_NAME"; then
