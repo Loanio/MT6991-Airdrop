@@ -125,7 +125,7 @@ jobs:
           set -euo pipefail
           BASE="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
           FEATURE="$GITHUB_WORKSPACE/oneplus-modules-a16/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
-          python3 "$GITHUB_WORKSPACE/airdrop/kernel/patches/port_wondertap_wlan.py" --base "$BASE" --feature "$FEATURE"
+          python3 "$GITHUB_WORKSPACE/airdrop/kernel/patches/port_wondertap_wlan.py" --base "$BASE" --feature "$FEATURE" --report "$GITHUB_WORKSPACE/module-artifacts/wondertap-port-report.txt"
           git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
 
       - name: Install ccache on runner

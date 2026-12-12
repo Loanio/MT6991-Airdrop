@@ -310,13 +310,64 @@ def port_header_length_helper(
 def port_uni_cmd_hdr_trans(
     relative: Path, base_lines: list[str], feature_lines: list[str], merged_lines: list[str]
 ) -> tuple[list[str], int]:
-    """Backport the complete Wonder STA header-translation handler and table entry."""
-    if relative.as_posix() != "nic/nic_uni_cmd_event.c":
+    """Backport the Wonder STA header-translation types, handler, and table entry."""
+    relative_path = relative.as_posix()
+    feature_source = "".join(feature_lines)
+    base_source = "".join(base_lines)
+
+    if relative_path == "include/nic_uni_cmd_event.h":
+        tag_name = "UNI_CMD_STAREC_TAG_HDR_TRANS"
+        struct_name = "UNI_CMD_STAREC_HDR_TRANS"
+        if tag_name not in feature_source or struct_name not in feature_source:
+            return merged_lines, 0
+
+        added = 0
+        if tag_name not in base_source:
+            tag_line = next((line for line in feature_lines if tag_name in line), None)
+            tag_anchor = next(
+                (i for i, line in enumerate(merged_lines)
+                 if "UNI_CMD_STAREC_TAG_INSTALL_KEY_V3" in line),
+                None,
+            )
+            if tag_line is None or tag_anchor is None:
+                raise SystemExit("Cannot locate the A15 STA header-translation tag anchor")
+            merged_lines.insert(tag_anchor + 1, tag_line)
+            added += 1
+
+        if struct_name not in base_source:
+            struct_index = next(
+                (i for i, line in enumerate(feature_lines)
+                 if re.match(rf"\s*struct\s+{re.escape(struct_name)}\s*\{{", line)),
+                None,
+            )
+            if struct_index is None or struct_index < 2:
+                raise SystemExit(f"Feature source is missing the {struct_name} definition")
+            start = struct_index - 2
+            if feature_lines[start + 1].strip() != "__KAL_ATTRIB_PACKED_FRONT__":
+                raise SystemExit(f"Unexpected packed declaration for {struct_name}")
+            end = next(
+                (i for i in range(struct_index, len(feature_lines))
+                 if "} __KAL_ATTRIB_PACKED__;" in feature_lines[i]),
+                None,
+            )
+            if end is None:
+                raise SystemExit(f"Unclosed {struct_name} definition in feature source")
+            block = feature_lines[start : end + 1]
+            struct_anchor = next(
+                (i for i, line in enumerate(merged_lines)
+                 if "/* MLR information (Tag 0x2d) */" in line),
+                None,
+            )
+            if struct_anchor is None:
+                raise SystemExit("Cannot locate the A15 MLR structure anchor")
+            merged_lines[struct_anchor:struct_anchor] = [*block, "\n"]
+            added += len(block)
+        return merged_lines, added
+
+    if relative_path != "nic/nic_uni_cmd_event.c":
         return merged_lines, 0
 
     function_name = "nicUniCmdStaRecTagHdrTrans"
-    feature_source = "".join(feature_lines)
-    base_source = "".join(base_lines)
     if function_name not in feature_source:
         return merged_lines, 0
 
@@ -432,6 +483,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--feature", type=Path, required=True)
+    parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     base_root = args.base.resolve()
     feature_root = args.feature.resolve()
@@ -439,6 +491,7 @@ def main() -> None:
     changed_files = 0
     changed_lines = 0
     touched_paths: list[Path] = []
+    ported_paths: list[str] = []
     for feature_path in feature_root.rglob("*"):
         if not feature_path.is_file():
             continue
@@ -457,6 +510,7 @@ def main() -> None:
                 changed_files += 1
                 changed_lines += 11
                 touched_paths.append(base_path)
+                ported_paths.append(relative.as_posix())
                 print("ported Kbuild.main: WonderTap target, flag, and object blocks")
             continue
         if not base_path.is_file():
@@ -467,6 +521,7 @@ def main() -> None:
                 changed_files += 1
                 changed_lines += len(feature_text.splitlines())
                 touched_paths.append(base_path)
+                ported_paths.append(relative.as_posix())
                 print(f"added {relative.as_posix()}")
             continue
 
@@ -475,12 +530,12 @@ def main() -> None:
         if base_lines == feature_lines:
             continue
         merged, selected = feature_hunks(base_lines, feature_lines)
-        if selected == 0:
-            continue
         merged, uni_cmd_lines = port_uni_cmd_hdr_trans(
             relative, base_lines, feature_lines, merged
         )
         selected += uni_cmd_lines
+        if selected == 0:
+            continue
         merged, helper_lines = port_header_length_helper(relative, feature_lines, merged)
         selected += helper_lines
         merged, restored_endifs = restore_missing_feature_endifs(
@@ -491,6 +546,7 @@ def main() -> None:
         changed_files += 1
         changed_lines += selected
         touched_paths.append(base_path)
+        ported_paths.append(relative.as_posix())
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
@@ -513,6 +569,13 @@ def main() -> None:
             f"Incomplete WonderTap port: {changed_files} files, {changed_lines} lines"
         )
     print(f"WonderTap port complete: {changed_files} files, {changed_lines} changed lines")
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        report = [
+            f"WonderTap A15 port: {changed_files} files, {changed_lines} changed lines",
+            *sorted(set(ported_paths)),
+        ]
+        args.report.write_text("\n".join(report) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
