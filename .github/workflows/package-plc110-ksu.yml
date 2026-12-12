@@ -175,7 +175,14 @@ jobs:
             exit 1
           }
           rm -rf "$PKG/preinit-src"
-          rm -f "$PKG/preinit/bind-gzip.c" "$PKG/preinit/bind-gzip.go"
+          find "$PKG/preinit" -type f \( -name '*.c' -o -name '*.go' -o -name '*.h' \) -delete
+          find "$PKG/preinit" -mindepth 1 -type d -empty -delete
+          if find "$PKG/preinit" -type f ! -path "$PKG/preinit/preinit.conf" ! -path "$PKG/preinit/bin/bind-gzip" | grep -q .; then
+            echo "::error::Unexpected file in the KSU preinit payload"
+            exit 1
+          fi
+          test -s "$PKG/preinit/preinit.conf"
+          test -s "$PKG/preinit/bin/bind-gzip"
           PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
           test "$PREINIT_BYTES" -lt 100000
           echo "Compressed WLAN payload ready for post-sync staging: $PAYLOAD_BYTES bytes"
