@@ -14,23 +14,23 @@ if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
     exit 1
 fi
 
-FIX_READY=$(cat /sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready 2>/dev/null)
-if [ "$FIX_READY" != Y ]; then
-    echo "CCCI callback fix is not active; disabling WonderTap module"
-    touch "$MODDIR/disable"
-    exit 1
-fi
-
-loaded() { grep -q "^$1 " /proc/modules 2>/dev/null; }
-for name in cfg80211 mac80211 wlan_drv_gen4m_6991_6653; do
-    if ! loaded "$name"; then
-        echo "Preinit WLAN module is missing: $name; disabling WonderTap module"
-        touch "$MODDIR/disable"
-        exit 1
+i=0
+PROVIDER_READY=0
+while [ "$i" -lt 45 ]; do
+    FIX_READY=$(cat /sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready 2>/dev/null)
+    if [ "$FIX_READY" = Y ] &&
+        loaded cfg80211 &&
+        loaded mac80211 &&
+        loaded wlan_drv_gen4m_6991_6653 &&
+        grep -qw dhd_wonder_priv /proc/kallsyms 2>/dev/null; then
+        PROVIDER_READY=1
+        break
     fi
+    sleep 2
+    i=$((i + 1))
 done
-if ! grep -qw dhd_wonder_priv /proc/kallsyms 2>/dev/null; then
-    echo "WonderTap provider symbol is absent; disabling module"
+if [ "$PROVIDER_READY" != 1 ]; then
+    echo "CCCI/WLAN provider did not become ready; disabling module for next boot"
     touch "$MODDIR/disable"
     exit 1
 fi
@@ -43,8 +43,8 @@ done
 
 i=0
 RADIO_READY=0
-while [ "$i" -lt 180 ]; do
-    if [ -f "$RADIO/bin/stack.sh" ] && [ -f "$RADIO/kernel/wonder.ko" ]; then
+while [ "$i" -lt 45 ]; do
+    if [ -f "$RADIO/service.sh" ] && [ -f "$RADIO/kernel/wonder.ko" ]; then
         RADIO_READY=1
         break
     fi
@@ -80,15 +80,10 @@ if [ "$BOUND" = 1 ]; then
     echo "AirDrop radio modules are overlaid"
 fi
 
-STATUS=$(/system/bin/cmd wifi status 2>&1)
-echo "$STATUS"
-case "$STATUS" in
-    *"Wifi is connected to "*) ;;
-    *)
-        echo "Wi-Fi is not connected; leaving the loaded WLAN stack in place"
-        exit 0
-        ;;
-esac
+if [ "$(settings get system oshare_state 2>/dev/null)" != 1 ]; then
+    echo "AirDrop is disabled; radio stack will start when enabled in the app"
+    exit 0
+fi
 
 mkdir -p "$STATE"
 watchdog_pid=$(cat "$STATE/watch.pid" 2>/dev/null)
@@ -96,7 +91,7 @@ if [ -n "$watchdog_pid" ] && [ -r "/proc/$watchdog_pid/cmdline" ] &&
     tr '\000' ' ' < "/proc/$watchdog_pid/cmdline" 2>/dev/null | grep -Fq "$RADIO/bin/owly-watch.sh"; then
     touch "$STATE/restart-request"
 fi
-if sh "$RADIO/bin/service.sh"; then
+if sh "$RADIO/service.sh"; then
     echo "AirDrop radio startup delegated to the application service"
 else
     echo "AirDrop application service returned an error"
