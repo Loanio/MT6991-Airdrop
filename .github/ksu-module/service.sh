@@ -14,6 +14,7 @@ if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
     exit 1
 fi
 
+loaded() { grep -q "^$1 " /proc/modules 2>/dev/null; }
 i=0
 PROVIDER_READY=0
 while [ "$i" -lt 45 ]; do
