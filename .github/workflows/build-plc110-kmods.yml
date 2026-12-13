@@ -73,8 +73,8 @@ jobs:
           set -euo pipefail
           WONDER_MAIN="$GITHUB_WORKSPACE/opairdrop/kernel/wonder/main.c"
           test -s "$WONDER_MAIN"
-          sed -i 's/#define WONDER_PROVIDER_DEV_NAME "qcom,cnss-vendor-wlan-wonder"/#define WONDER_PROVIDER_DEV_NAME "vendor_wonder_dev"/' "$WONDER_MAIN"
-          grep -Fqx '#define WONDER_PROVIDER_DEV_NAME "vendor_wonder_dev"' "$WONDER_MAIN"
+          sed -i 's/#define WONDER_PROVIDER_DEV_NAME "qcom,cnss-vendor-wlan-wonder"/#define WONDER_PROVIDER_DEV_NAME "mtk_airdrop_wonder_provider"/' "$WONDER_MAIN"
+          grep -Fqx '#define WONDER_PROVIDER_DEV_NAME "mtk_airdrop_wonder_provider"' "$WONDER_MAIN"
           git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
 
       - name: Guard Wonder SSR when virtual device is absent
@@ -562,7 +562,7 @@ jobs:
           ART="$GITHUB_WORKSPACE/module-artifacts"
           WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
           WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
-          PROVIDER_NAME="vendor_wonder_dev"
+          PROVIDER_NAME="mtk_airdrop_wonder_provider"
           python3 - "$WONDER_SRC/main.c" "$PROVIDER_NAME" <<'PY'
           from pathlib import Path
           import sys
