@@ -1,0 +1,252 @@
+name: Package PLC110 6.6.89 KSU module (A15 WonderTap)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/ksu-module/**"
+      - ".github/workflows/package-plc110-ksu-a15.yml"
+  workflow_run:
+    workflows: ["Build Ace 5 Ultra Android 15 modules and ABI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Actions run ID that produced airdrop-ace5ultra-kmods"
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout KSU module scripts
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: false
+
+      - name: Resolve latest successful A15 module build for push triggers
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods-a15.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          if [ -z "$source_run_id" ]; then
+            echo "::error::No successful PLC110 Android 15 module build is available"
+            exit 1
+          fi
+          echo "SOURCE_RUN_ID=$source_run_id" >> "$GITHUB_ENV"
+
+      - name: Download compiled module artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: airdrop-ace5ultra-kmods
+          path: downloaded
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id || env.SOURCE_RUN_ID }}
+
+      - name: Install ELF packaging tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu llvm kmod unzip zip
+
+      - name: Verify ABI and assemble KSU ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q downloaded/airdrop-ace5ultra-kmods.zip -d "$RUNNER_TEMP/kmods"
+          ART="$RUNNER_TEMP/kmods/module-artifacts"
+          PKG="$RUNNER_TEMP/airdrop-wondertap-ksu"
+          TMP="$RUNNER_TEMP/package-checks"
+          OBJ=aarch64-linux-gnu-objcopy
+          mkdir -p "$TMP" "$PKG"
+
+          for file in build-info.txt abi-report.txt all.symvers mac80211.symvers ace5ultra-vendor.symvers wlan-build-info.txt wondertap-port-report.txt cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko owly_coex-original.ko; do
+            test -s "$ART/$file" || { echo "::error::Missing build artifact: $file"; exit 1; }
+          done
+          test -f "$ART/wlan-abi-report.txt" || { echo "::error::Missing WLAN ABI report"; exit 1; }
+          if grep -E '^(CRC_MISMATCH|UNRESOLVED) ' "$ART/abi-report.txt"; then
+            echo "::error::The downloaded module artifact contains ABI mismatches"
+            exit 1
+          fi
+          if [ -s "$ART/wlan-abi-report.txt" ]; then
+            cat "$ART/wlan-abi-report.txt"
+            echo "::error::The downloaded WLAN module artifact contains ABI mismatches"
+            exit 1
+          fi
+
+          KREL="$(sed -n 's/^kernel_release=//p' "$ART/build-info.txt" | head -n1)"
+          test "$KREL" = "6.6.89-android15-OP-WILD" || { echo "::error::Unexpected kernel release: $KREL"; exit 1; }
+          EXPECTED="$KREL SMP preempt mod_unload modversions aarch64"
+          PROVIDER_CRC="$(sed -n 's/^Pinned provider import: dhd_wonder_priv //p' "$ART/wlan-build-info.txt" | tail -n1)"
+          [[ "$PROVIDER_CRC" =~ ^0x[0-9a-fA-F]{8}$ ]] || {
+            echo "::error::Missing pinned CRC for the WonderTap provider import"
+            exit 1
+          }
+
+          verify_crc() {
+            module="$1"
+            modprobe --show-modversions "$module" > "$TMP/imports.txt"
+            while read -r crc symbol; do
+              [ -n "$symbol" ] || continue
+              if [ "$symbol" = "dhd_wonder_priv" ]; then
+                rows="$PROVIDER_CRC"
+              else
+                rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$ART/ace5ultra-vendor.symvers" | sort -u)"
+              fi
+              [ -n "$rows" ] && grep -Fxq "$crc" <<<"$rows" || {
+                echo "::error::ABI mismatch in $(basename "$module"): $symbol"
+                return 1
+              }
+            done < "$TMP/imports.txt"
+          }
+
+          for name in cfg80211.ko mac80211.ko mtk_wonder_dev.ko wonder.ko wlan_drv_gen4m_6991_6653-wondertap.ko; do
+            test "$(modinfo -F vermagic "$ART/$name")" = "$EXPECTED" || {
+              echo "::error::Unexpected vermagic in $name"
+              exit 1
+            }
+            verify_crc "$ART/$name"
+          done
+          for name in mtk_wonder_dev.ko wonder.ko; do
+            depends="$(modinfo -F depends "$ART/$name" | tr ',' '\n')"
+            grep -Fxq wlan_drv_gen4m_6991_6653 <<<"$depends" || {
+              echo "::error::$name is not pinned to the built WLAN provider"
+              exit 1
+            }
+          done
+          wonder_import_crc="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1}')"
+          mac80211_provider_crc="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1}' "$ART/mac80211.symvers" | sort -u)"
+          [ -n "$wonder_import_crc" ] && [ "$wonder_import_crc" = "$mac80211_provider_crc" ] || {
+            echo "::error::Wonder import does not match the built mac80211 ABI"
+            exit 1
+          }
+          verify_crc "$ART/owly_coex-original.ko"
+
+          cp -R .github/ksu-module/. "$PKG/"
+          mkdir -p "$PKG/system/vendor_dlkm/lib/modules" "$PKG/kernel" "$PKG/radio/profiles/6"
+          cp "$ART/cfg80211.ko" "$ART/mac80211.ko" "$PKG/system/vendor_dlkm/lib/modules/"
+          cp "$ART/mtk_wonder_dev.ko" "$ART/wonder.ko" "$PKG/kernel/"
+          cp "$ART/wlan_drv_gen4m_6991_6653-wondertap.ko" "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"
+
+          for module in \
+            "$PKG/system/vendor_dlkm/lib/modules/cfg80211.ko" \
+            "$PKG/system/vendor_dlkm/lib/modules/mac80211.ko" \
+            "$PKG/system/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" \
+            "$PKG/kernel/mtk_wonder_dev.ko" "$PKG/kernel/wonder.ko"; do
+            llvm-strip --strip-debug "$module"
+            verify_crc "$module"
+          done
+
+          # KSU copies the full preinit directory to metadata; source files stay under preinit-src.
+          mkdir -p "$PKG/preinit/bin" "$PKG/payload"
+          aarch64-linux-gnu-gcc -Os -static -nostdlib -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-pie -no-pie -fno-asynchronous-unwind-tables \
+            -fno-unwind-tables -Wl,-e,_start -Wl,--build-id=none -Wl,--no-undefined \
+            -I .github/ksu-module/preinit-src \
+            .github/ksu-module/preinit-src/bind-gzip.c \
+            .github/ksu-module/preinit-src/puff.c \
+            -o "$PKG/preinit/bin/bind-gzip"
+          if aarch64-linux-gnu-readelf -l "$PKG/preinit/bin/bind-gzip" | grep -q "Requesting program interpreter"; then
+            echo "::error::Preinit helper must be statically linked"
+            exit 1
+          fi
+          if aarch64-linux-gnu-readelf -d "$PKG/preinit/bin/bind-gzip" 2>/dev/null | grep -q NEEDED; then
+            echo "::error::Preinit helper must not require shared libraries"
+            exit 1
+          fi
+          for name in cfg80211.ko mac80211.ko wlan_drv_gen4m_6991_6653.ko; do
+            gzip -9 -n -c "$PKG/system/vendor_dlkm/lib/modules/$name" > "$PKG/payload/$name.gz"
+          done
+          gcc -O2 -I .github/ksu-module/preinit-src \
+            .github/ksu-module/preinit-src/puff-check.c \
+            .github/ksu-module/preinit-src/puff.c -o "$TMP/puff-check"
+          for name in cfg80211.ko mac80211.ko wlan_drv_gen4m_6991_6653.ko; do
+            "$TMP/puff-check" "$PKG/payload/$name.gz" "$PKG/system/vendor_dlkm/lib/modules/$name"
+          done
+          PAYLOAD_BYTES="$(du -sb "$PKG/payload" | awk '{print $1}')"
+          test "$PAYLOAD_BYTES" -lt 12000000 || {
+            echo "::error::Compressed WLAN provider payload exceeds 12 MB ($PAYLOAD_BYTES bytes)"
+            exit 1
+          }
+          PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
+          test "$PREINIT_BYTES" -lt 100000 || {
+            echo "::error::KSU preinit files exceed the compact helper budget ($PREINIT_BYTES bytes)"
+            exit 1
+          }
+          rm -rf "$PKG/preinit-src"
+          find "$PKG/preinit" -type f \( -name '*.c' -o -name '*.go' -o -name '*.h' \) -delete
+          find "$PKG/preinit" -mindepth 1 -type d -empty -delete
+          if find "$PKG/preinit" -type f ! -path "$PKG/preinit/preinit.conf" ! -path "$PKG/preinit/bin/bind-gzip" | grep -q .; then
+            echo "::error::Unexpected file in the KSU preinit payload"
+            exit 1
+          fi
+          test -s "$PKG/preinit/preinit.conf"
+          test -s "$PKG/preinit/bin/bind-gzip"
+          PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
+          test "$PREINIT_BYTES" -lt 100000
+          echo "Compressed WLAN payload ready for post-sync staging: $PAYLOAD_BYTES bytes"
+          echo "KSU preinit helper: $PREINIT_BYTES bytes"
+          printf '%s\n' "$KREL" > "$PKG/kernel.release"
+
+          cp "$ART/owly_coex-original.ko" "$PKG/radio/owly_coex.ko"
+          modprobe --show-modversions "$ART/owly_coex-original.ko" > "$TMP/coex-original-imports.txt"
+          python3 - "$PKG/radio/owly_coex.ko" "$KREL" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          data = path.read_bytes()
+          old = b"vermagic=6.6.118-android15-8-o-4k SMP preempt mod_unload modversions aarch64\0"
+          new = f"vermagic={sys.argv[2]} SMP preempt mod_unload modversions aarch64\0".encode()
+          if data.count(old) != 1 or len(new) > len(old):
+              raise SystemExit("Expected one vermagic string that fits the original field")
+          path.write_bytes(data.replace(old, new.ljust(len(old), b"\0"), 1))
+          PY
+          test "$(modinfo -F vermagic "$PKG/radio/owly_coex.ko")" = "$EXPECTED"
+          modprobe --show-modversions "$PKG/radio/owly_coex.ko" > "$TMP/coex-patched-imports.txt"
+          diff -u "$TMP/coex-original-imports.txt" "$TMP/coex-patched-imports.txt"
+          cp "$PKG/radio/owly_coex.ko" "$PKG/radio/profiles/6/owly_coex.ko"
+
+          for script in customize.sh post-fs-data.sh service.sh; do
+            sed -i 's/\r$//' "$PKG/$script"
+          done
+          chmod 755 "$PKG/customize.sh" "$PKG/post-fs-data.sh" "$PKG/service.sh"
+          while IFS= read -r -d '' module; do
+            test "$(modinfo -F vermagic "$module")" = "$EXPECTED" || {
+              echo "::error::Packaged module vermagic mismatch: $module"
+              exit 1
+            }
+          done < <(find "$PKG" -type f -name '*.ko' -print0)
+
+          (cd "$PKG" && zip -qr9 "$GITHUB_WORKSPACE/airdrop-wondertap-ksu.zip" .)
+          sha256sum "$GITHUB_WORKSPACE/airdrop-wondertap-ksu.zip" | tee "$TMP/SHA256SUMS"
+          {
+            echo "Kernel release: $KREL"
+            echo "ABI: imported symbol CRCs match the build symvers"
+            echo "WonderTap provider CRC: $PROVIDER_CRC"
+            echo "Wonder provider modules depend on the built WLAN driver"
+            echo "Modules: all packaged vermagic entries match the target kernel"
+            echo "KSU ZIP SHA256: $(cut -d' ' -f1 "$TMP/SHA256SUMS")"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload flashable KSU module
+        uses: actions/upload-artifact@v4
+        with:
+          name: airdrop-wondertap-ksu
+          path: airdrop-wondertap-ksu.zip
+          if-no-files-found: error
+          retention-days: 30
