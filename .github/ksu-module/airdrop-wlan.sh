@@ -1,4 +1,4 @@
-`n#!/system/bin/sh
+#!/system/bin/sh
 
 LOG=/data/local/tmp/airdrop-wondertap-initrc.log
 exec >>"$LOG" 2>&1
