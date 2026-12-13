@@ -2,6 +2,11 @@
 
 STAGE=/metadata/airdrop/ksu-wondertap
 set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || abort "Could not make the preinit helper executable"
+for script in post-fs-data.sh service.sh; do
+    [ -f "$MODPATH/$script" ] || continue
+    set_perm "$MODPATH/$script" 0 0 0755 || abort "Could not make $script executable"
+done
+
 PAYLOADS="cfg80211.ko.gz mac80211.ko.gz wlan_drv_gen4m_6991_6653.ko.gz"
 for payload in $PAYLOADS; do
     [ -s "$MODPATH/payload/$payload" ] || abort "Missing compressed WLAN provider: $payload"
