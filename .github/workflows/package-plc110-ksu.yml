@@ -211,6 +211,9 @@ jobs:
           diff -u "$TMP/coex-original-imports.txt" "$TMP/coex-patched-imports.txt"
           cp "$PKG/radio/owly_coex.ko" "$PKG/radio/profiles/6/owly_coex.ko"
 
+          for script in customize.sh post-fs-data.sh service.sh; do
+            sed -i 's/\r$//' "$PKG/$script"
+          done
           chmod 755 "$PKG/customize.sh" "$PKG/post-fs-data.sh" "$PKG/service.sh"
           while IFS= read -r -d '' module; do
             test "$(modinfo -F vermagic "$module")" = "$EXPECTED" || {
