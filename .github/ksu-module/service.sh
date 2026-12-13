@@ -90,13 +90,15 @@ case "$STATUS" in
         ;;
 esac
 
-bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 mkdir -p "$STATE"
-echo "$bid" > "$STATE/stack-boot"
-if sh "$RADIO/bin/stack.sh" up; then
-    echo "WonderTap stack started"
-else
-    echo "WonderTap radio startup failed; disabling module for next boot"
-    touch "$MODDIR/disable"
-    exit 1
+watchdog_pid=$(cat "$STATE/watch.pid" 2>/dev/null)
+if [ -n "$watchdog_pid" ] && [ -r "/proc/$watchdog_pid/cmdline" ] &&
+    tr '\000' ' ' < "/proc/$watchdog_pid/cmdline" 2>/dev/null | grep -Fq "$RADIO/bin/owly-watch.sh"; then
+    touch "$STATE/restart-request"
 fi
+if sh "$RADIO/bin/service.sh"; then
+    echo "AirDrop radio startup delegated to the application service"
+else
+    echo "AirDrop application service returned an error"
+fi
+
