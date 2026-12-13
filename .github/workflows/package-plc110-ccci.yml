@@ -1,10 +1,15 @@
 name: Package PLC110 CCCI early-load fix
 
 on:
+  push:
+    branches: [main, plc110-a15-wondertap-port]
+    paths:
+      - ".github/workflows/package-plc110-ccci.yml"
+      - ".github/ksu-ccci-module/**"
   workflow_run:
     workflows: ["Build Ace 5 Ultra modules and ABI"]
     types: [completed]
-    branches: [main]
+    branches: [main, plc110-a15-wondertap-port]
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -23,6 +28,20 @@ jobs:
       - name: Checkout CCCI module files
         uses: actions/checkout@v4
 
+      - name: Resolve latest successful module build for push triggers
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          if [ -z "$source_run_id" ]; then
+            echo "::error::No successful PLC110 module build is available on $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "SOURCE_RUN_ID=$source_run_id" >> "$GITHUB_ENV"
+
       - name: Download compiled CCCI artifact
         uses: actions/download-artifact@v4
         with:
@@ -30,7 +49,7 @@ jobs:
           path: downloaded
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id }}
+          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id || env.SOURCE_RUN_ID }}
 
       - name: Install ELF inspection tools
         shell: bash
