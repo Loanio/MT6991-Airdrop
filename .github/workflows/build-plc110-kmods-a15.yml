@@ -1,0 +1,649 @@
+name: Build Ace 5 Ultra Android 15 modules and ABI
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-plc110-kmods.yml"
+      - ".github/workflows/build-plc110-kmods-a15.yml"
+      - ".github/actions/build-kernel/action.yml"
+      - ".github/abi/ace5ultra-vendor.symvers"
+      - "kernel/patches/**"
+      - "kernel/mtk_wonder_dev/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  seed-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify pinned WildKernels source archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="toolchain-cache"
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q ".assets[].name")
+          required=(
+            "build-tools-434f141b6d22a773a163fa9c707b19b4d254d989.tar.gz"
+            "clang-b099698c583b8361ca771f3cc8d6af6f729f39b3.tar.gz"
+            "AnyKernel3-0b46673ae91aee8d60bd6ee257b4d56d3f6a0114.tar.gz"
+          )
+          for asset in "${required[@]}"; do
+            if ! grep -Fxq "$asset" <<< "$assets"; then
+              echo "::error::Required pinned source archive is missing: $asset"
+              exit 1
+            fi
+          done
+
+  build-kmods:
+    needs: seed-cache
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout AirDrop fork
+        uses: actions/checkout@v4
+        with:
+          path: airdrop
+
+      - name: Checkout pinned Wonder source
+        uses: actions/checkout@v4
+        with:
+          repository: Weverses/OPAirDrop
+          ref: 28a3a1dbc9f515fa5705417a3973616e5ae6180d
+          path: opairdrop
+
+      - name: Adapt Wonder provider lookup for MediaTek
+        shell: bash
+        run: |
+          set -euo pipefail
+          WONDER_MAIN="$GITHUB_WORKSPACE/opairdrop/kernel/wonder/main.c"
+          test -s "$WONDER_MAIN"
+          sed -i 's/#define WONDER_PROVIDER_DEV_NAME "qcom,cnss-vendor-wlan-wonder"/#define WONDER_PROVIDER_DEV_NAME "mtk_airdrop_wonder_provider"/' "$WONDER_MAIN"
+          grep -Fqx '#define WONDER_PROVIDER_DEV_NAME "mtk_airdrop_wonder_provider"' "$WONDER_MAIN"
+          git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
+
+      - name: Guard Wonder SSR when virtual device is absent
+        shell: bash
+        run: |
+          set -euo pipefail
+          SSR_FILE="$GITHUB_WORKSPACE/opairdrop/kernel/wonder/ssr.c"
+          test -s "$SSR_FILE"
+          python3 - "$SSR_FILE" <<'PY'
+          import pathlib
+          import re
+          import sys
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text()
+          pattern = re.compile(
+              r'case NETDEV_DOWN:\s+wonder_info\(.*?netif_stop_queue\(wonder->vdev\);\s+schedule_work\(&wonder->pdev_down_work\);\s+break;',
+              re.S,
+          )
+          replacement = """case NETDEV_DOWN:
+                  if (!wonder->vdev) {
+                      wonder_info("Physical device %s is down before the virtual interface is ready; skipping recovery.\\n",
+                          dev->name);
+                      break;
+                  }
+                  wonder_info("Physical device %s is down. Triggering recovery.\\n", dev->name);
+                  netif_stop_queue(wonder->vdev);
+                  schedule_work(&wonder->pdev_down_work);
+                  break;"""
+          source, count = pattern.subn(lambda _: replacement, source, count=1)
+          if count != 1:
+              raise SystemExit(f"Expected one NETDEV_DOWN recovery block, found {count}")
+          path.write_text(source)
+          PY
+          grep -Fq 'if (!wonder->vdev)' "$SSR_FILE"
+          git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
+
+      - name: Checkout Ace 5 Ultra Android 16 WLAN source
+        uses: actions/checkout@v4
+        with:
+          repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
+          ref: 9fdb8dba0f6f09003278ae14061879dcf3ec9173
+          path: oneplus-modules-a16
+          fetch-depth: 1
+
+      - name: Checkout Ace 5 Ultra Android 15 CCCI source
+        uses: actions/checkout@v4
+        with:
+          repository: OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6991
+          ref: 76d6e1e5b8deb0bcd00355d7a9e68638a501d8bc
+          path: oneplus-modules-a15
+          fetch-depth: 1
+
+      - name: Port WonderTap WLAN changes onto Android 15 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          FEATURE="$GITHUB_WORKSPACE/oneplus-modules-a16/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          python3 "$GITHUB_WORKSPACE/airdrop/kernel/patches/port_wondertap_wlan.py" --base "$BASE" --feature "$FEATURE" --report "$GITHUB_WORKSPACE/module-artifacts/wondertap-port-report.txt"
+          git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
+
+      - name: Install ccache on runner
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache dos2unix libelf-dev
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
+
+      - name: Restore kernel ccache from GitHub Actions cache
+        id: ccache-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: plc110-wild-6.6.89-ccache-v1-${{ github.run_id }}
+          restore-keys: |
+            plc110-wild-6.6.89-ccache-v1-
+
+      - name: Build matching WildKernels kernel and ABI
+        id: kernel
+        continue-on-error: true
+        uses: ./airdrop/.github/actions/build-kernel
+        with:
+          op_config_json: >-
+            {"model":"OP-ACE-5-ULTRA","soc":"dimensity9400","branch":"wild/mt6991","manifest":"https://raw.githubusercontent.com/WildKernels/OnePlus_KernelSU_SUSFS/34eae44087999a2d5d1371b3fb1551fad711d32b/manifests/a15/oneplus_ace5_ultra_v.xml","android_version":"android15","kernel_version":"6.6","os_version":"A15","lto":"thin","zyc_compiler":"","c_compiler":"","rust_compiler":"","bindgen":"","rust_build":false,"disk_cleanup":false,"hmbird":true,"susfs":false,"opt":true,"ds":true,"bbg":true,"bbr":true,"bbr3":true,"ttl":true,"ip_set":true,"unicode":true,"ntsync":true,"sdp900ma":true,"blacklist_modules":"kernelsu,oplus_security_guard,oplus_qr_scan,oplus_score,oplus_vip_task,oplus_dns_cache,oplus_network_linkpower_module,oplus_data_module,oplus_secure_harden,oplus_security_keventupload,oplus_secure_guard_new,oplus_secure_guard,coresight_tpda,coresight_tgu,coresight_trace_noc,coresight_qmi,coresight_dummy,coresight_remote_etm,coresight_tpdm,coresight_uetm,coresight_stm,coresight_tmc_sec,f_fs_ipc_log,qcom_iommu_debug,qti_battery_debug,rdbg,stm_heartbeat,stm_p_ost,stm_core,stm_ftrace,stm_console,spmi_pmic_arb_debug","uname":"OP-WILD"}
+          ksu_type: KSUN
+          ksu_branch_or_hash: "dev"
+          susfs_commit_hash_or_branch: ""
+          optimize_level: O2
+          mlgo: false
+          clean: false
+          debug: true
+          github_token: ${{ github.token }}
+
+      - name: Save kernel ccache to GitHub Actions cache
+        if: always() && steps.kernel.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: plc110-wild-6.6.89-ccache-v1-${{ github.run_id }}
+
+      - name: Capture kernel failure log
+        if: always() && steps.kernel.outcome == 'failure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ART="$GITHUB_WORKSPACE/module-artifacts"
+          SRC="$GITHUB_WORKSPACE/airdrop"
+          mkdir -p "$ART"
+          for log in "$COMMON_KERNEL_FOLDER/build.log" "$COMMON_KERNEL_FOLDER/install.log"; do
+            if [ -s "$log" ]; then cp "$log" "$ART/$(basename "$log")"; fi
+          done
+          if [ -s "$ART/build.log" ]; then tail -n 120 "$ART/build.log"; fi
+
+      - name: Build modules and verify imported symbol CRCs
+        id: modules
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL_DIR="$GITHUB_WORKSPACE/OP-ACE-5-ULTRA"
+          PLATFORM="$MODEL_DIR/kernel_platform"
+          COMMON="$PLATFORM/common"
+          OUT="$COMMON/out"
+          SRC="$GITHUB_WORKSPACE/airdrop"
+          ART="$GITHUB_WORKSPACE/module-artifacts"
+          WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
+          python3 - "$WONDER_SRC/wondertap.c" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          import re
+          pattern = re.compile(r"int wondertap_get_capabilities\s*\([^)]*\)\s*\{.*?\n\}", re.S)
+          matches = list(pattern.finditer(source))
+          if len(matches) != 1:
+              raise SystemExit(f"Expected one WonderTap capabilities implementation, found {len(matches)}")
+          new = """int wondertap_get_capabilities(struct wondertap_data *wondertap, struct wondertap_capability *features)
+          {
+              if (!features)
+                  return -EINVAL;
+
+              if (wondertap_ops && wondertap_ops->get_capabilities)
+                  return wondertap_ops->get_capabilities(wondertap->vendor_handle, features);
+
+              /* Capability reporting is optional for vendor providers. */
+              memset(features, 0, sizeof(*features));
+              features->version = 0;
+              return 0;
+          }"""
+          match = matches[0]
+          source = source[:match.start()] + new + source[match.end():]
+          if "#include <linux/string.h>" not in source:
+              marker = "#include <linux/delay.h>"
+              if marker not in source:
+                  raise SystemExit("Could not find WonderTap include insertion point")
+              source = source.replace(marker, marker + "\n#include <linux/string.h>", 1)
+          path.write_text(source)
+          PY
+          git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
+          A15_MODULES="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6"
+          CCCI_DIR="$A15_MODULES/drivers/misc/mediatek/eccci"
+          require_file() {
+            if [ ! -s "$1" ]; then
+              echo "::error::Missing required kernel build file: $1"
+              return 1
+            fi
+          }
+          require_file "$OUT/.config"
+          require_file "$OUT/Module.symvers"
+          require_file "$OUT/arch/arm64/boot/Image"
+          require_file "$CCCI_DIR/fsm/ccci_fsm.c"
+          require_file "$CCCI_DIR/Makefile"
+          if [ ! -f "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" ]; then
+            echo "::error::Shim source file not found: $SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c"
+            exit 1
+          fi
+          mkdir -p "$ART"
+          KREL="$(make -s -C "$COMMON" O="$OUT" kernelrelease)"
+          printf 'kernel_release=%s\n' "$KREL" | tee "$ART/build-info.txt"
+          case "$KREL" in 6.6.89-android15-OP-WILD*) ;; *) echo "::error::Unexpected kernel release: $KREL"; exit 1 ;; esac
+          # Build the generic wireless stack as modules from the same kernel tree.
+          "$COMMON/scripts/config" --file "$OUT/.config" -m CFG80211 -m MAC80211
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -qx 'CONFIG_CFG80211=m' "$OUT/.config"
+          grep -qx 'CONFIG_MAC80211=m' "$OUT/.config"
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- KCFLAGS=-Wno-error=unused-variable -j"$(nproc)" lib/crypto/libarc4.ko net/rfkill/rfkill.ko net/wireless/cfg80211.ko net/mac80211/mac80211.ko
+
+          require_file "$OUT/net/wireless/cfg80211.ko"
+          require_file "$OUT/net/mac80211/mac80211.ko"
+          cp "$OUT/net/wireless/cfg80211.ko" "$ART/"
+          cp "$OUT/net/mac80211/mac80211.ko" "$ART/"
+
+          cat "$OUT/Module.symvers" > "$ART/all.symvers"
+          mapfile -t SYMVERS_FILES < <(
+            {
+              find -H "$OUT" -type f -name Module.symvers -size +0c ! -path "$OUT/Module.symvers" -print
+              find "$PLATFORM" -name Module.symvers -type f -size +0c -print
+              find "$GITHUB_WORKSPACE/oneplus-modules-a15" -name Module.symvers -type f -size +0c -print
+            } | sort -u
+          )
+          for symvers in "${SYMVERS_FILES[@]}"; do cat "$symvers" >> "$ART/all.symvers"; done
+          EXTRA_SYMVERS="$(printf '%s ' "${SYMVERS_FILES[@]}")"
+          SYMVERS_ARGS="$EXTRA_SYMVERS"
+          test -s "$ART/all.symvers"
+          VENDOR_SYMVERS_INPUT="$SRC/.github/abi/ace5ultra-vendor.symvers"
+          VENDOR_SYMVERS="$ART/ace5ultra-vendor.symvers"
+          awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
+          CCCI_STOCK_IMPORTS="$SRC/.github/abi/ace5ultra-ccci-stock-imports.symvers"
+          CCCI_EXTRA_SYMVERS="$ART/ccci-stock-extra.symvers"
+          python3 - "$ART/all.symvers" "$VENDOR_SYMVERS" "$CCCI_STOCK_IMPORTS" "$CCCI_EXTRA_SYMVERS" <<'PY'
+          from pathlib import Path
+          import sys
+
+          known = {}
+          for path in map(Path, sys.argv[1:3]):
+              for line in path.read_text().splitlines():
+                  crc, symbol, *_ = line.split("\t")
+                  known.setdefault(symbol, set()).add(crc)
+          extras = []
+          for line in Path(sys.argv[3]).read_text().splitlines():
+              crc, symbol, *_ = line.split("\t")
+              if symbol in known:
+                  if crc not in known[symbol]:
+                      raise SystemExit(f"Stock CCCI ABI mismatch for {symbol}: {crc} vs {sorted(known[symbol])}")
+              else:
+                  extras.append(line)
+                  known[symbol] = {crc}
+          Path(sys.argv[4]).write_text("\n".join(extras) + "\n")
+          print(f"Added {len(extras)} stock CCCI ABI records")
+          PY
+          python3 "$SRC/kernel/patches/patch_ccci_unregister.py" "$CCCI_DIR/fsm/ccci_fsm.c"
+          git -C "$GITHUB_WORKSPACE/oneplus-modules-a15" diff --check
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$CCCI_DIR" CONFIG_MTK_ECCCI_DRIVER=m DEVICE_MODULES_PATH="$A15_MODULES" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KCFLAGS="-I$A15_MODULES/include -include $A15_MODULES/include/linux/soc/mediatek/mtk_sip_svc.h" KBUILD_EXTRA_SYMBOLS="$SYMVERS_ARGS $VENDOR_SYMVERS $CCCI_EXTRA_SYMVERS" ccci_md_all.ko
+          require_file "$CCCI_DIR/ccci_md_all.ko"
+          cp "$CCCI_DIR/ccci_md_all.ko" "$ART/ccci_md_all-fixed.ko"
+          awk -F '\t' '$3 == "net/mac80211/mac80211" || $3 == "net/wireless/cfg80211" {print}' "$ART/all.symvers" > "$ART/mac80211.symvers"
+          test -s "$ART/mac80211.symvers"
+          awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {found=1} END {exit !found}' "$ART/mac80211.symvers"
+          WONDER_DLKM_SYMVERS="$OUT/target/product/canoe/dlkm/lib/modules/Module.symvers"
+          mkdir -p "$(dirname "$WONDER_DLKM_SYMVERS")"
+          if [ ! -s "$WONDER_DLKM_SYMVERS" ]; then : > "$WONDER_DLKM_SYMVERS"; fi
+          WONDER_BUILD_RC=0
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" modules > "$ART/wonder-build.log" 2>&1 || WONDER_BUILD_RC=$?
+          if [ -s "$ART/wonder-build.log" ]; then tail -n 120 "$ART/wonder-build.log"; fi
+          if [ "$WONDER_BUILD_RC" -ne 0 ]; then
+            echo "::error::Wonder module build failed with exit code $WONDER_BUILD_RC; see wonder-build.log"
+            exit "$WONDER_BUILD_RC"
+          fi
+          WONDER_KO="$(find "$WONDER_SRC" "$OUT" -type f -name wonder.ko -print -quit)"
+          if [ -z "$WONDER_KO" ] || [ ! -s "$WONDER_KO" ]; then
+            echo "::error::Wonder Kbuild returned success without producing wonder.ko"
+            exit 1
+          fi
+          cp "$WONDER_KO" "$ART/wonder.ko"
+          WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$ART/mac80211.symvers")"
+          WONDER_ACTUAL_CRC="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}')"
+          if [ -z "$WONDER_EXPECTED_CRC" ] || [ "$WONDER_ACTUAL_CRC" != "$WONDER_EXPECTED_CRC" ]; then
+            echo "::error::wonder.ko ieee80211_alloc_hw_nm CRC does not match the packaged mac80211 module: wonder=$WONDER_ACTUAL_CRC kernel=$WONDER_EXPECTED_CRC"
+            exit 1
+          fi
+          printf 'WonderTap mac80211 CRC: ieee80211_alloc_hw_nm %s\n' "$WONDER_EXPECTED_CRC" | tee -a "$ART/wlan-build-info.txt"
+          unzip -Z1 "$SRC/app/src/main/assets/radio-mt6991.zip" > "$ART/zip-list.txt"
+          COEX_PATH="$(grep -E '(^|/)owly_coex\.ko$' "$ART/zip-list.txt" | head -n1 || true)"
+          if [ -n "$COEX_PATH" ]; then unzip -p "$SRC/app/src/main/assets/radio-mt6991.zip" "$COEX_PATH" > "$ART/owly_coex-original.ko"; fi
+          : > "$ART/abi-report.txt"
+          printf 'Target kernel: %s\n' "$KREL" >> "$ART/abi-report.txt"
+          FAIL=0
+          for ko in "$ART"/*.ko; do
+            [ -s "$ko" ] || continue
+            name="$(basename "$ko")"
+            printf '\n[%s]\n' "$name" | tee -a "$ART/abi-report.txt"
+            modinfo -F vermagic "$ko" | tee -a "$ART/abi-report.txt"
+            modprobe --show-modversions "$ko" > "$ART/imports.txt"
+            while read -r crc symbol; do
+              [ -n "$symbol" ] || continue
+              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$VENDOR_SYMVERS" "$CCCI_EXTRA_SYMVERS" 2>/dev/null | sort -u)"
+              if [ -z "$rows" ]; then
+                printf 'UNRESOLVED %s %s\n' "$crc" "$symbol" | tee -a "$ART/abi-report.txt"
+                [ "$name" = "owly_coex-original.ko" ] && FAIL=1 || exit 1
+              elif ! grep -Fxq "$crc" <<<"$rows"; then
+                printf 'CRC_MISMATCH %s %s expected=%s\n' "$crc" "$symbol" "$rows" | tee -a "$ART/abi-report.txt"
+                [ "$name" = "owly_coex-original.ko" ] && FAIL=1 || exit 1
+              fi
+            done < "$ART/imports.txt"
+            if [ "$name" != "owly_coex-original.ko" ]; then echo "All imported symbol CRCs match generated kernel Module.symvers files." | tee -a "$ART/abi-report.txt"; fi
+          done
+          rm -f "$ART/imports.txt" "$ART/zip-list.txt"
+          cp "$OUT/Module.symvers" "$ART/Module.symvers"
+          cp "$OUT/.config" "$ART/kernel.config"
+          sha256sum "$ART"/*.ko | tee "$ART/SHA256SUMS"
+          echo "coex_abi_failed=$FAIL" >> "$GITHUB_OUTPUT"
+
+      - name: Build Ace 5 Ultra WLAN with WonderTap
+        id: vendor-wlan
+        if: always() && steps.kernel.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL_DIR="$GITHUB_WORKSPACE/OP-ACE-5-ULTRA"
+          PLATFORM="$MODEL_DIR/kernel_platform"
+          COMMON="$PLATFORM/common"
+          OUT="$COMMON/out"
+          ART="$GITHUB_WORKSPACE/module-artifacts"
+          SRC="$GITHUB_WORKSPACE/airdrop"
+          WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          VENDOR_SYMVERS_INPUT="$SRC/.github/abi/ace5ultra-vendor.symvers"
+          VENDOR_SYMVERS="$ART/ace5ultra-vendor.symvers"
+          POWER_THROTTLING_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/power_throttling"
+          PCI_CONTROLLER_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/pci/controller"
+          DISPLAY_NOTIFY_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/gpu/drm/mediatek/mediatek_v2"
+          DVFSRC_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/include/mt-plat"
+          CONN_COMMON_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/drivers/misc/mediatek/connectivity/common"
+          OPLUS_INCLUDE_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/kernel/kernel_device_modules-6.6/include"
+          KO_NAME="wlan_drv_gen4m_6991_6653"
+          mkdir -p "$ART"
+          test -s "$OUT/.config"
+          test -s "$OUT/Module.symvers"
+          WONDERTAP_SRC="$WLAN_SRC"
+          test -s "$WLAN_SRC/os/linux/gl_wondertap.c"
+          test -s "$WLAN_SRC/os/linux/include/gl_wondertap.h"
+          python3 - "$WLAN_SRC/os/linux/gl_wondertap.c" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          pattern = r"static const struct wondertap_priv dhd_wonder_priv\s*=\s*\{\s*\.ver\s*=\s*WONDER_VERSION_1_4,\s*\.wonder_ops\s*=\s*&ops,\s*\};"
+          replacement = (
+              "const struct wondertap_priv dhd_wonder_priv = {\n"
+              "\t.ver = WONDER_VERSION_1_4,\n"
+              "\t.wonder_ops = &ops,\n"
+              "};\n"
+              "EXPORT_SYMBOL_GPL(dhd_wonder_priv);"
+          )
+          source, count = re.subn(pattern, replacement, source, count=1)
+          if count != 1:
+              raise SystemExit("Expected exactly one WonderTap provider descriptor")
+          include = "#include <linux/export.h>"
+          if include not in source:
+              marker = "#include <linux/poll.h>"
+              if marker not in source:
+                  raise SystemExit("Could not find gl_wondertap include insertion point")
+              source = source.replace(marker, include + "\n" + marker, 1)
+          path.write_text(source)
+          PY
+          test -s "$POWER_THROTTLING_SRC/conn_power_throttling.h"
+          test -s "$PCI_CONTROLLER_SRC/pcie-mediatek-gen3.h"
+          test -s "$DISPLAY_NOTIFY_SRC/mtk_disp_notify.h"
+          test -s "$DVFSRC_SRC/dvfsrc-exp.h"
+          test -s "$CONN_COMMON_SRC/conn_dbg.h"
+          test -s "$OPLUS_INCLUDE_SRC/soc/oplus/system/oplus_project.h"
+          test -s "$ART/all.symvers"
+          test -s "$VENDOR_SYMVERS_INPUT"
+          test -s "$WONDER_SRC/include/wonder/wonder_ven_cmd.h"
+          test -s "$WONDER_SRC/include/wonder/wondertap.h"
+          awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
+          grep -q 'CFG_SUPPORT_WONDERTAP=1' "$WLAN_SRC/Kbuild.main"
+          grep -q 'gl_wondertap.o' "$WLAN_SRC/Kbuild.main"
+          mapfile -t WLAN_SYMVERS_FILES < <(
+            {
+              find -H "$OUT" -type f -name Module.symvers -size +0c ! -path "$OUT/Module.symvers" -print
+              find "$PLATFORM" -name Module.symvers -type f -size +0c -print
+            } | sort -u
+          )
+          WLAN_SYMVERS_ARGS="$VENDOR_SYMVERS"
+          for symvers in "${WLAN_SYMVERS_FILES[@]}"; do
+            WLAN_SYMVERS_ARGS="$WLAN_SYMVERS_ARGS $symvers"
+          done
+          printf 'WLAN baseline: Ace 5 Ultra Android 15\nWonderTap source: backported from pinned Android 16 source\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
+          printf 'Early-load set: cfg80211, mac80211, wlan_drv_gen4m_6991_6653\n' >> "$ART/wlan-build-info.txt"
+          BUILD_RC=0
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-Wno-error=unused-variable -DKAL_WON_NUM=1 -I$WONDER_SRC/include -I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "WLAN build exit code: $BUILD_RC" | tee -a "$ART/wlan-build-info.txt"
+            tail -n 160 "$ART/wlan-build.log"
+          fi
+          KO_PATH="$(find "$WLAN_SRC" "$OUT" -type f -name "$KO_NAME.ko" -print -quit)"
+          if [ -n "$KO_PATH" ] && [ -s "$KO_PATH" ]; then
+            cp "$KO_PATH" "$ART/$KO_NAME-wondertap.ko"
+            if ! readelf -sW "$ART/$KO_NAME-wondertap.ko" | awk '$4 == "OBJECT" && $5 == "GLOBAL" && $8 == "dhd_wonder_priv" { found=1 } END { exit !found }'; then
+              echo "::error::The WLAN module does not export dhd_wonder_priv"
+              exit 1
+            fi
+            modinfo -F vermagic "$ART/$KO_NAME-wondertap.ko" | tee -a "$ART/wlan-build-info.txt"
+            DEPENDS="$(modinfo -F depends "$ART/$KO_NAME-wondertap.ko")"
+            printf "depends=%s\n" "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
+            for required in connadp conninfra wmt_chrdev_wifi_connac3; do
+              if ! printf "%s\n" "$DEPENDS" | tr "," "\n" | grep -Fxq "$required"; then
+                echo "::error::WLAN module dependency metadata is missing $required"
+                exit 1
+              fi
+            done
+            modprobe --show-modversions "$ART/$KO_NAME-wondertap.ko" > "$ART/wlan-imports.txt"
+            : > "$ART/wlan-abi-report.txt"
+            while read -r crc symbol; do
+              [ -n "$symbol" ] || continue
+              rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$VENDOR_SYMVERS" 2>/dev/null | sort -u)"
+              if [ -z "$rows" ]; then
+                printf 'UNRESOLVED %s %s\n' "$crc" "$symbol" >> "$ART/wlan-abi-report.txt"
+              elif ! grep -Fxq "$crc" <<<"$rows"; then
+                printf 'CRC_MISMATCH %s %s expected=%s\n' "$crc" "$symbol" "$rows" >> "$ART/wlan-abi-report.txt"
+              fi
+            done < "$ART/wlan-imports.txt"
+            if [ -s "$ART/wlan-abi-report.txt" ]; then
+              cat "$ART/wlan-abi-report.txt"
+              exit 1
+            fi
+            strings "$ART/$KO_NAME-wondertap.ko" | grep -iE 'wondertap|vendor_wonder_dev' | head -n 40 > "$ART/wlan-wondertap-strings.txt" || true
+            sha256sum "$ART/$KO_NAME-wondertap.ko" > "$ART/wlan-SHA256SUMS"
+            echo "Built module: $KO_PATH" | tee -a "$ART/wlan-build-info.txt"
+            echo "Build exit code: $BUILD_RC" | tee -a "$ART/wlan-build-info.txt"
+          else
+            echo "WLAN output module was not produced" | tee -a "$ART/wlan-build-info.txt"
+            exit 1
+          fi
+          rm -f "$ART/wlan-imports.txt"
+          exit "$BUILD_RC"
+
+      - name: Build WLAN-pinning Wonder provider shim
+        if: always() && steps.vendor-wlan.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL_DIR="$GITHUB_WORKSPACE/OP-ACE-5-ULTRA"
+          PLATFORM="$MODEL_DIR/kernel_platform"
+          COMMON="$PLATFORM/common"
+          OUT="$COMMON/out"
+          ART="$GITHUB_WORKSPACE/module-artifacts"
+          SRC="$GITHUB_WORKSPACE/airdrop"
+          WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          KO_NAME="wlan_drv_gen4m_6991_6653"
+          SHIM="$GITHUB_WORKSPACE/mtk_wonder_dev"
+          test -s "$OUT/.config"
+          test -s "$OUT/Module.symvers"
+          if [ ! -s "$WLAN_SRC/Module.symvers" ]; then
+            echo "::error::WonderTap WLAN build did not produce Module.symvers"
+            exit 1
+          fi
+          if ! awk -F '\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"; then
+            echo "::error::WonderTap WLAN Module.symvers does not export dhd_wonder_priv"
+            exit 1
+          fi
+          mkdir -p "$SHIM"
+          cp "$SRC/kernel/mtk_wonder_dev/mtk_wonder_dev.c" "$SHIM/"
+          printf 'obj-m += mtk_wonder_dev.o\n' > "$SHIM/Makefile"
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$SHIM" KCFLAGS="-I$WONDER_SRC/include" KBUILD_EXTRA_SYMBOLS="$WLAN_SRC/Module.symvers" modules
+          cp "$SHIM/mtk_wonder_dev.ko" "$ART/"
+          if ! readelf -sW "$ART/mtk_wonder_dev.ko" | awk '$7 == "UND" && $8 == "dhd_wonder_priv" { found=1 } END { exit !found }'; then
+            echo "::error::The MTK provider shim does not import dhd_wonder_priv"
+            exit 1
+          fi
+          if ! readelf -sW "$ART/mtk_wonder_dev.ko" | awk '$7 == "UND" && $8 == "component_add" { found=1 } END { exit !found }'; then
+            echo "::error::The MTK provider shim does not register a Wonder component"
+            exit 1
+          fi
+          DEPENDS="$(modinfo -F depends "$ART/mtk_wonder_dev.ko")"
+          printf 'Wonder provider shim dependencies: %s\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
+          if ! printf '%s\n' "$DEPENDS" | tr ',' '\n' | grep -Fxq "$KO_NAME"; then
+            echo "::error::Wonder provider shim does not pin $KO_NAME through its exported descriptor import"
+            exit 1
+          fi
+          modprobe --show-modversions "$ART/mtk_wonder_dev.ko" > "$ART/shim-imports.txt"
+          SHIM_CRC="$(awk '$2 == "dhd_wonder_priv" {print $1; exit}' "$ART/shim-imports.txt")"
+          WLAN_CRC="$(awk -F '\t' '$2 == "dhd_wonder_priv" {print $1; exit}' "$WLAN_SRC/Module.symvers")"
+          if [ -z "$SHIM_CRC" ] || [ "$SHIM_CRC" != "$WLAN_CRC" ]; then
+            echo "::error::Wonder provider symbol CRC mismatch: shim=$SHIM_CRC wlan=$WLAN_CRC"
+            exit 1
+          fi
+          printf 'Pinned provider import: dhd_wonder_priv %s\n' "$SHIM_CRC" | tee -a "$ART/wlan-build-info.txt"
+          rm -f "$ART/shim-imports.txt"
+          sha256sum "$ART/mtk_wonder_dev.ko" >> "$ART/SHA256SUMS"
+
+      - name: Bind WonderTap to the exported MediaTek provider
+        if: always() && steps.vendor-wlan.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL_DIR="$GITHUB_WORKSPACE/OP-ACE-5-ULTRA"
+          PLATFORM="$MODEL_DIR/kernel_platform"
+          COMMON="$PLATFORM/common"
+          OUT="$COMMON/out"
+          ART="$GITHUB_WORKSPACE/module-artifacts"
+          WONDER_SRC="$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
+          WLAN_SRC="$GITHUB_WORKSPACE/oneplus-modules-a15/vendor/mediatek/kernel_modules/connectivity/wlan/core/gen4m"
+          PROVIDER_NAME="mtk_airdrop_wonder_provider"
+          python3 - "$WONDER_SRC/main.c" "$PROVIDER_NAME" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          provider = sys.argv[2]
+          extern = "extern const struct wondertap_priv dhd_wonder_priv;\n\n"
+          marker = "struct wonder_provider_match {"
+          if source.count(marker) != 1:
+              raise SystemExit("Expected one Wonder provider match structure")
+          if "extern const struct wondertap_priv dhd_wonder_priv;" not in source:
+              source = source.replace(marker, extern + marker, 1)
+          old = "wlan_priv = platform_get_drvdata(wlan_pdev);"
+          new = "wlan_priv = (struct wondertap_priv *)&dhd_wonder_priv;"
+          if source.count(old) != 1:
+              raise SystemExit("Expected one provider drvdata lookup")
+          source = source.replace(old, new, 1)
+          if '#define WONDER_PROVIDER_DEV_NAME "' + provider + '"' not in source:
+              raise SystemExit("Wonder provider device name was not isolated")
+          path.write_text(source)
+          PY
+          git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
+          test -s "$WLAN_SRC/Module.symvers"
+          awk -F '\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"
+          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" KBUILD_EXTRA_SYMBOLS="$WLAN_SRC/Module.symvers" modules
+          WONDER_KO="$(find "$WONDER_SRC" "$OUT" -type f -name wonder.ko -print -quit)"
+          test -s "$WONDER_KO"
+          cp "$WONDER_KO" "$ART/wonder.ko"
+          if ! readelf -sW "$ART/wonder.ko" | awk '$7 == "UND" && $8 == "dhd_wonder_priv" { found=1 } END { exit !found }'; then
+            echo "::error::wonder.ko must import the exported dhd_wonder_priv provider"
+            exit 1
+          fi
+          DEPENDS="$(modinfo -F depends "$ART/wonder.ko")"
+          printf 'Wonder direct provider dependencies: %s\n' "$DEPENDS" | tee -a "$ART/wlan-build-info.txt"
+          if ! printf '%s\n' "$DEPENDS" | tr ',' '\n' | grep -Fxq "wlan_drv_gen4m_6991_6653"; then
+            echo "::error::wonder.ko does not pin the WLAN provider through dhd_wonder_priv"
+            exit 1
+          fi
+          modprobe --show-modversions "$ART/wonder.ko" > "$ART/wonder-imports.txt"
+          WONDER_CRC="$(awk '$2 == "dhd_wonder_priv" {print $1; exit}' "$ART/wonder-imports.txt")"
+          WLAN_CRC="$(awk -F '\t' '$2 == "dhd_wonder_priv" {print $1; exit}' "$WLAN_SRC/Module.symvers")"
+          if [ -z "$WONDER_CRC" ] || [ "$WONDER_CRC" != "$WLAN_CRC" ]; then
+            echo "::error::Wonder provider CRC mismatch: wonder=$WONDER_CRC wlan=$WLAN_CRC"
+            exit 1
+          fi
+          printf 'Wonder direct provider import: dhd_wonder_priv %s\n' "$WONDER_CRC" | tee -a "$ART/wlan-build-info.txt"
+          rm -f "$ART/wonder-imports.txt"
+          sha256sum "$ART/wonder.ko" > "$ART/wonder-SHA256SUMS"
+
+      - name: Package module build results
+        if: always() && (steps.modules.outcome != 'skipped' || steps.kernel.outcome == 'failure')
+        shell: bash
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          zip -9 -r airdrop-ace5ultra-kmods.zip module-artifacts
+
+      - name: Upload kernel module artifacts
+        if: always() && (steps.modules.outcome != 'skipped' || steps.kernel.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: airdrop-ace5ultra-kmods
+          path: |
+            airdrop-ace5ultra-kmods.zip
+            module-artifacts/abi-report.txt
+            module-artifacts/build-info.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Fail when kernel build fails
+        if: always() && steps.kernel.outcome == 'failure' && steps.modules.outcome != 'success'
+        shell: bash
+        run: |
+          echo "::error::Kernel build failed; see the uploaded build.log artifact."
+          exit 1
+
+      - name: Fail when the WonderTap WLAN module build fails
+        if: always() && steps.vendor-wlan.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error::Ace 5 Ultra WonderTap WLAN module build failed; inspect wlan-build.log in the uploaded artifact."
+          exit 1
+
+      - name: Fail when the original coex module ABI differs
+        if: always() && steps.modules.outputs.coex_abi_failed == '1'
+        shell: bash
+        run: |
+          echo "::error::owly_coex.ko CRCs do not match the Ace 5 Ultra kernel Module.symvers; its source or a matching build is required."
+          exit 1
+
