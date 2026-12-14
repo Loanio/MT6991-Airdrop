@@ -2,7 +2,7 @@ name: Package PLC110 6.6.89 KSU module (A15 WonderTap)
 
 on:
   push:
-    branches: [main]
+    branches: [main, "codex/plc110-wondertap-rx-bypass-20261214"]
     paths:
       - ".github/ksu-module/**"
       - ".github/workflows/package-plc110-ksu-a15.yml"
@@ -41,7 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          source_run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods-a15.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          source_run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods-a15.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
           if [ -z "$source_run_id" ]; then
             echo "::error::No successful PLC110 Android 15 module build is available"
             exit 1
@@ -250,3 +250,4 @@ jobs:
           path: airdrop-wondertap-ksu.zip
           if-no-files-found: error
           retention-days: 30
+
