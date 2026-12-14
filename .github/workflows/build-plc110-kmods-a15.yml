@@ -429,6 +429,7 @@ jobs:
           test -s "$WONDER_SRC/include/wonder/wondertap.h"
           awk -F '\t' 'NF != 4 || seen[$2]++ { invalid=1; next } { printf "%s\t\n", $0; count++ } END { if (invalid || count < 80) exit 1 }' "$VENDOR_SYMVERS_INPUT" > "$VENDOR_SYMVERS"
           grep -q 'CFG_SUPPORT_WONDERTAP=1' "$WLAN_SRC/Kbuild.main"
+          grep -q 'CFG_SUPPORT_WONDERTAP_RX_BYPASS=1' "$WLAN_SRC/Kbuild.main"
           grep -q 'gl_wondertap.o' "$WLAN_SRC/Kbuild.main"
           mapfile -t WLAN_SYMVERS_FILES < <(
             {
@@ -440,7 +441,7 @@ jobs:
           for symvers in "${WLAN_SYMVERS_FILES[@]}"; do
             WLAN_SYMVERS_ARGS="$WLAN_SYMVERS_ARGS $symvers"
           done
-          printf 'WLAN baseline: Ace 5 Ultra Android 15\nWonderTap source: backported from pinned Android 16 source\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
+          printf 'WLAN baseline: Ace 5 Ultra Android 15\nWonderTap source: backported from pinned Android 16 source\nWonderTap RX bypass: enabled\nWonderTap provider symbol: exported\nPower throttling header: present\nPCIe controller header: present\nDisplay notification header: present\nDVFSRC header: present\nConnectivity debug header: present\nOPLUS project header: present\n' > "$ART/wlan-build-info.txt"
           printf 'Early-load set: cfg80211, mac80211, wlan_drv_gen4m_6991_6653\n' >> "$ART/wlan-build-info.txt"
           BUILD_RC=0
           make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WLAN_SRC" KERNEL_OUT="$OUT" MODULE_NAME="$KO_NAME" SEGMENT=SP KCFLAGS="-Wno-error=unused-variable -DKAL_WON_NUM=1 -I$WONDER_SRC/include -I$POWER_THROTTLING_SRC -I$PCI_CONTROLLER_SRC -I$DISPLAY_NOTIFY_SRC -I$DVFSRC_SRC -I$CONN_COMMON_SRC -I$OPLUS_INCLUDE_SRC" KBUILD_EXTRA_SYMBOLS="$WLAN_SYMVERS_ARGS" modules > "$ART/wlan-build.log" 2>&1 || BUILD_RC=$?
@@ -646,4 +647,5 @@ jobs:
         run: |
           echo "::error::owly_coex.ko CRCs do not match the Ace 5 Ultra kernel Module.symvers; its source or a matching build is required."
           exit 1
+
 
