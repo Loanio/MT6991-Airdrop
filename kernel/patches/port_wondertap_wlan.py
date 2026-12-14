@@ -1124,7 +1124,7 @@ def port_scan_wondertap_beacon_handler(
 
 
 def port_kbuild(base_text: str, feature_text: str) -> str:
-    """Place the three WonderTap Kbuild blocks at their A15 top-level anchors."""
+    """Place WonderTap Kbuild blocks at their A15 top-level anchors."""
     patterns = (
         re.compile(
             r"ifneq \(\$\(filter \$\(MODULE_NAME\),[^\n]*\),\)\n"
@@ -1170,6 +1170,37 @@ def port_kbuild(base_text: str, feature_text: str) -> str:
         if position < 0:
             raise SystemExit(f"Could not locate A15 Kbuild insertion point: {anchor}")
         base_text = base_text[:position] + block + base_text[position:]
+
+    rx_bypass_block = (
+        "ifeq ($(CONFIG_SUPPORT_WONDERTAP), y)\n"
+        "    ccflags-y += -DCFG_SUPPORT_WONDERTAP_RX_BYPASS=1\n"
+        "endif"
+    )
+    rx_bypass_pattern = re.compile(
+        r"(?m)^ifeq \(\$\(CONFIG_SUPPORT_WONDERTAP\), y\)\n"
+        r"\s*ccflags-y \+= -DCFG_SUPPORT_WONDERTAP_RX_BYPASS=([01])\n"
+        r"endif$"
+    )
+    rx_bypass_matches = list(rx_bypass_pattern.finditer(base_text))
+    if len(rx_bypass_matches) > 1:
+        raise SystemExit("Found multiple WonderTap RX bypass Kbuild blocks")
+    if rx_bypass_matches:
+        match = rx_bypass_matches[0]
+        if match.group(1) != "1":
+            base_text = base_text[:match.start()] + rx_bypass_block + base_text[match.end():]
+    else:
+        if "CFG_SUPPORT_WONDERTAP_RX_BYPASS" in base_text:
+            raise SystemExit("Found a WonderTap RX bypass flag outside the expected Kbuild block")
+        support_flag_pattern = re.compile(
+            r"(?m)^ifeq \(\$\(CONFIG_SUPPORT_WONDERTAP\), y\)\n"
+            r"\s*ccflags-y \+= -DCFG_SUPPORT_WONDERTAP=1\n"
+            r"else\n\s*ccflags-y \+= -DCFG_SUPPORT_WONDERTAP=0\nendif$"
+        )
+        support_flag_match = support_flag_pattern.search(base_text)
+        if not support_flag_match:
+            raise SystemExit("Could not locate the WonderTap support flag Kbuild block")
+        insertion = support_flag_match.end()
+        base_text = base_text[:insertion] + "\n\n" + rx_bypass_block + base_text[insertion:]
     return base_text
 
 
@@ -1202,10 +1233,10 @@ def main() -> None:
             if merged_text != base_text:
                 base_path.write_bytes(merged_text.encode("utf-8", errors="surrogateescape"))
                 changed_files += 1
-                changed_lines += 19
+                changed_lines += 23
                 touched_paths.append(base_path)
                 ported_paths.append(relative.as_posix())
-                print("ported Kbuild.main: WonderTap target, flag, and object blocks")
+                print("ported Kbuild.main: WonderTap target, RX bypass, flag, and object blocks")
             continue
         if not base_path.is_file():
             feature_text = feature_path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1329,6 +1360,37 @@ def main() -> None:
         raise SystemExit("WonderTap management Action RX hook was not ported into nicRxProcessActionFrame")
     if "OS_OBJS += $(OS_DIR)gl_wondertap.o" not in kbuild:
         raise SystemExit("A15 WonderTap Kbuild object was not ported")
+    if "ccflags-y += -DCFG_SUPPORT_WONDERTAP_RX_BYPASS=1" not in kbuild:
+        raise SystemExit("WonderTap RX bypass is not enabled in the A15 Kbuild")
+    data_match = re.search(
+        r"\bnicRxProcessDataPacket\s*\([^;{}]*\)\s*\{",
+        rx_source,
+        re.S,
+    )
+    if not data_match:
+        raise SystemExit("Cannot locate nicRxProcessDataPacket definition in nic_rx.c")
+    data_open = rx_source.find("{", data_match.start())
+    data_depth = 0
+    data_end = None
+    for index in range(data_open, len(rx_source)):
+        if rx_source[index] == "{":
+            data_depth += 1
+        elif rx_source[index] == "}":
+            data_depth -= 1
+            if data_depth == 0:
+                data_end = index + 1
+                break
+    if data_end is None:
+        raise SystemExit("Unclosed nicRxProcessDataPacket definition in nic_rx.c")
+    data_body = rx_source[data_open:data_end]
+    if not re.search(
+        r"#if\s+CFG_SUPPORT_WONDERTAP_RX_BYPASS\s+"
+        r"if\s*\(\s*nicRxHandleWonPkt\s*\(\s*prAdapter\s*,\s*prSwRfb\s*\)\s*\)\s*"
+        r"return\s*;\s*#endif\b",
+        data_body,
+        re.S,
+    ):
+        raise SystemExit("WonderTap data RX bypass hook was not ported into nicRxProcessDataPacket")
     check_preprocessor_balance(touched_paths)
     if changed_files < 29 or changed_lines < 200:
         raise SystemExit(
@@ -1346,3 +1408,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
