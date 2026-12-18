@@ -1,7 +1,7 @@
 name: Build Ace 5 Ultra Android 15 modules and ABI
 on:
   push:
-    branches: [main, "codex/plc110-wondertap-rx-bypass-20261214"]
+    branches: [main, "codex/plc110-wondertap-rx-bypass-20261214", "codex/plc110-tx-peer-20261219"]
     paths:
       - ".github/workflows/build-plc110-kmods.yml"
       - ".github/workflows/build-plc110-kmods-a15.yml"
@@ -647,5 +647,4 @@ jobs:
         run: |
           echo "::error::owly_coex.ko CRCs do not match the Ace 5 Ultra kernel Module.symvers; its source or a matching build is required."
           exit 1
-
 
