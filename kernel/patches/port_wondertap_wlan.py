@@ -22,6 +22,33 @@ REQUIRED_FILES = (
 )
 
 
+def guard_wonder_tx_peer(path: Path) -> None:
+    """Queue peer creation before submitting its first unicast data frame."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("static netdev_tx_t __wonHardStartXmit(")
+    end = source.index("\nnetdev_tx_t wonHardStartXmit(", start)
+    body = source[start:end]
+    old = "if (!IS_BMCAST_MAC_ADDR(hdr->addr1)) {"
+    new = ("if (!IS_BMCAST_MAC_ADDR(hdr->addr1) &&\n"
+           "\t\t\t!cnmGetStaRecByAddress(prAdapter, ucBssIndex, hdr->addr1)) {")
+    if body.count(old) != 1:
+        raise SystemExit("Cannot locate WonderTap data peer initialization")
+    body = body.replace(old, new)
+    old = "prMsgWonTx->eIsDataMgmtFrame = WON_MSG_TX_DATA;"
+    new = old + "\n\t\t\tprMsgWonTx->prMsduInfo = NULL;"
+    if body.count(old) != 1:
+        raise SystemExit("Cannot locate WonderTap data message")
+    body = body.replace(old, new)
+    old = "MSG_SEND_METHOD_BUF);"
+    new = (old + "\n\t\t\t/* The mailbox installs the peer asynchronously. */"
+           "\n\t\t\tdev_kfree_skb(prSkb);\n\t\t\treturn NETDEV_TX_OK;")
+    if body.count(old) != 2:
+        raise SystemExit("Unexpected WonderTap transmit message layout")
+    body = body.replace(old, new, 1)
+    source = source[:start] + body + source[end:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
 def feature_hunks(base: list[str], feature: list[str]) -> tuple[list[str], int]:
     """Apply changed source blocks that name WonderTap."""
     matcher = difflib.SequenceMatcher(a=base, b=feature, autojunk=False)
@@ -1314,6 +1341,7 @@ def main() -> None:
         ported_paths.append(relative.as_posix())
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
+    guard_wonder_tx_peer(base_root / "os/linux/gl_wondertap.c")
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
     if missing:
         raise SystemExit("Required WonderTap source files are missing: " + ", ".join(missing))
@@ -1408,4 +1436,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
