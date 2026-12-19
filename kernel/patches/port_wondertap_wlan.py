@@ -22,6 +22,23 @@ REQUIRED_FILES = (
 )
 
 
+def map_wonder_sta_connection(path: Path) -> None:
+    """Translate Wonder STA records to the firmware's Wonder connection type."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("uint32_t nicUniCmdStaRecConnType(")
+    end = source.index("\nuint32_t nicUniCmdStaRecTagBasic(", start)
+    body = source[start:end]
+    if "STA_TYPE_WON" in body:
+        return
+    anchor = "\tDBGLOG(NIC, ERROR, \"wrong sta_type=%d\\n\", legacy_sta_type);"
+    if body.count(anchor) != 1:
+        raise SystemExit("Cannot locate firmware STA connection mapping")
+    branch = "#if CFG_SUPPORT_WONDERTAP\n\telse if (legacy_sta_type == STA_TYPE_WON)\n\t\treturn CONNECTION_WON;\n#endif\n"
+    body = body.replace(anchor, branch + anchor)
+    path.write_bytes((source[:start] + body + source[end:]).encode(
+        "utf-8", errors="surrogateescape"))
+
+
 def disable_wonder_fixed_rate(path: Path) -> None:
     """Use firmware rate selection for WonderTap peers during PLC110 bring-up."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1376,6 +1393,7 @@ def main() -> None:
     guard_wonder_tx_peer(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
+    map_wonder_sta_connection(base_root / "nic/nic_uni_cmd_event.c")
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
     if missing:
         raise SystemExit("Required WonderTap source files are missing: " + ", ".join(missing))
