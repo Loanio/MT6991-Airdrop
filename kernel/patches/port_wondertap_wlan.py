@@ -22,6 +22,17 @@ REQUIRED_FILES = (
 )
 
 
+def disable_wonder_fixed_rate(path: Path) -> None:
+    """Use firmware rate selection for WonderTap peers during PLC110 bring-up."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("uint32_t wondertapSetFixRate(")
+    end = source.index("\nuint32_t wondertapSetFixRateByBss(", start)
+    signature = source[start:source.index("{", start)]
+    replacement = signature + "{\n\treturn WONDERTAP_STATUS_OK;\n}\n"
+    path.write_bytes((source[:start] + replacement + source[end:]).encode(
+        "utf-8", errors="surrogateescape"))
+
+
 def guard_wonder_tx_peer(path: Path) -> None:
     """Queue peer creation before submitting its first unicast data frame."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1342,6 +1353,7 @@ def main() -> None:
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
     guard_wonder_tx_peer(base_root / "os/linux/gl_wondertap.c")
+    disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
     if missing:
         raise SystemExit("Required WonderTap source files are missing: " + ", ".join(missing))
