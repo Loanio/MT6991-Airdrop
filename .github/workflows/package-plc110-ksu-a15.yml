@@ -254,3 +254,5 @@ jobs:
 
 # Package the latest PLC110 peer BSS experiment.
 # Package the Wonder STA mapping build.
+
+# Package the BMC descriptor experiment.
