@@ -33,6 +33,27 @@ def disable_wonder_fixed_rate(path: Path) -> None:
         "utf-8", errors="surrogateescape"))
 
 
+def keep_wonder_bss_on_peer_add(path: Path) -> None:
+    """Keep the initialized Wonder BSS when adding an individual peer."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("uint32_t wonPeerAddImpl(")
+    end = source.index("\nuint32_t wonPeerAddOid(", start)
+    body = source[start:end]
+    old = """\t\t/* TODO */
+\t\tprBssInfo->prStaRecOfAP = prStaRec;
+\t\t/* COPY_MAC_ADDR(prBssInfo->aucBSSID, mac); */
+
+\t\tprBssInfo->eConnectionState = MEDIA_STATE_CONNECTED;
+
+\t\tnicUpdateBss(prAdapter, prBssInfo->ucBssIndex);
+"""
+    if body.count(old) != 1:
+        raise SystemExit("Cannot locate Wonder peer BSS update")
+    body = body.replace(old, "")
+    path.write_bytes((source[:start] + body + source[end:]).encode(
+        "utf-8", errors="surrogateescape"))
+
+
 def guard_wonder_tx_peer(path: Path) -> None:
     """Queue peer creation before submitting its first unicast data frame."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1354,6 +1375,7 @@ def main() -> None:
 
     guard_wonder_tx_peer(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
+    keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
     if missing:
         raise SystemExit("Required WonderTap source files are missing: " + ", ".join(missing))
