@@ -22,6 +22,24 @@ REQUIRED_FILES = (
 )
 
 
+def use_wonder_bmc_tx(path: Path) -> None:
+    """Use the Wonder BMC descriptor while preserving the 802.11 destination."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("void qmDetermineStaRecIndex(")
+    anchor = "\tswitch (prBssInfo->eCurrentOPMode) {"
+    pos = source.index(anchor, start)
+    insert = """#if CFG_SUPPORT_WONDERTAP
+\tif (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
+\t    prMsduInfo->fgIs802_11) {
+\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
+\t\treturn;
+\t}
+#endif
+"""
+    source = source[:pos] + insert + source[pos:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
 def map_wonder_sta_connection(path: Path) -> None:
     """Translate Wonder STA records to the firmware's Wonder connection type."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -69,6 +87,19 @@ def keep_wonder_bss_on_peer_add(path: Path) -> None:
     body = body.replace(old, "")
     path.write_bytes((source[:start] + body + source[end:]).encode(
         "utf-8", errors="surrogateescape"))
+
+
+def disable_wonder_peer_add(path: Path) -> None:
+    """Keep raw Wonder data on the BMC TX descriptor path."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("static netdev_tx_t __wonHardStartXmit(")
+    end = source.index("\nnetdev_tx_t wonHardStartXmit(", start)
+    body = source[start:end]
+    begin = body.index("#if CFG_WONDERTAP_AUTO_ADD_STA")
+    finish = body.index("#endif", begin) + len("#endif")
+    body = body[:begin] + body[finish:]
+    source = source[:start] + body + source[end:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 
 def guard_wonder_tx_peer(path: Path) -> None:
@@ -1390,7 +1421,8 @@ def main() -> None:
         ported_paths.append(relative.as_posix())
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
-    guard_wonder_tx_peer(base_root / "os/linux/gl_wondertap.c")
+    use_wonder_bmc_tx(base_root / "nic/que_mgt.c")
+    disable_wonder_peer_add(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
     map_wonder_sta_connection(base_root / "nic/nic_uni_cmd_event.c")
