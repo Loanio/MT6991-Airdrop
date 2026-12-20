@@ -47,7 +47,7 @@ setsid sh "$MODDIR/bin/speed-watch.sh" "$MODDIR" </dev/null >/dev/null 2>&1 &
 watchdog_pid=$(cat "$STACK/watch.pid" 2>/dev/null)
 watchdog_live=0
 if [ -n "$watchdog_pid" ] && [ -r "/proc/$watchdog_pid/cmdline" ] &&
-    tr '\000' ' ' < "/proc/$watchdog_pid/cmdline" 2>/dev/null | grep -Fq "$MODDIR/bin/owly-watch.sh"; then
+    cat "/proc/$watchdog_pid/cmdline" 2>/dev/null | tr '\000' ' ' | grep -Fq "$MODDIR/bin/owly-watch.sh"; then
     watchdog_live=1
 fi
 if [ "$watchdog_live" = 1 ]; then

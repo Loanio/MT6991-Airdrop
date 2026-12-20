@@ -36,7 +36,7 @@ case "$ORIGINAL" in ''|*[!0-9]*) exit 1 ;; esac
 stop_radio() {
     pids=""
     for proc in /proc/[0-9]*/cmdline; do
-        args=$(tr '\000' ' ' < "$proc" 2>/dev/null)
+        args=$(cat "$proc" 2>/dev/null | tr '\000' ' ')
         case "$args" in
             *"$D/"*) pid=${proc#/proc/}; pid=${pid%/cmdline}; [ "$pid" = "$$" ] || { pids="$pids $pid"; kill "$pid" 2>/dev/null; } ;;
         esac

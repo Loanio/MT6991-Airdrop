@@ -15,7 +15,7 @@ case "$orig" in ''|*[!0-9]*) orig=0 ;; esac
 # Stop only processes whose command line names this installation.
 pids=""
 for proc in /proc/[0-9]*/cmdline; do
-    args=$(tr '\000' ' ' < "$proc" 2>/dev/null)
+    args=$(cat "$proc" 2>/dev/null | tr '\000' ' ')
     case "$args" in
         *"$D/"*) pid=${proc#/proc/}; pid=${pid%/cmdline}; [ "$pid" = "$$" ] || { pids="$pids $pid"; kill "$pid" 2>/dev/null; } ;;
     esac

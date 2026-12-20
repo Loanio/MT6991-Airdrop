@@ -8,7 +8,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then
     owner=$(cat "$LOCK/pid" 2>/dev/null)
     case "$owner" in ''|*[!0-9]*) exit 1 ;; esac
     if [ -r "/proc/$owner/cmdline" ] &&
-       tr '\000' ' ' < "/proc/$owner/cmdline" | grep -Fq "$D/bin/plc110-service.sh"; then exit 0; fi
+       cat "/proc/$owner/cmdline" 2>/dev/null | tr '\000' ' ' | grep -Fq "$D/bin/plc110-service.sh"; then exit 0; fi
     rm -f "$LOCK/pid"
     rmdir "$LOCK" 2>/dev/null || exit 1
     mkdir "$LOCK" || exit 1

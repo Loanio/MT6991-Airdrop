@@ -129,7 +129,7 @@ if [ -f "$LOCK" ]; then
     other=$(cat "$LOCK" 2>/dev/null)
     if [ -n "$other" ] && [ "$other" != "$$" ] &&
         [ -r "/proc/$other/cmdline" ] &&
-        tr '\000' ' ' < "/proc/$other/cmdline" 2>/dev/null | grep -Fq "$MODDIR/bin/owly-watch.sh"; then
+        cat "/proc/$other/cmdline" 2>/dev/null | tr '\000' ' ' | grep -Fq "$MODDIR/bin/owly-watch.sh"; then
         echo "$(date '+%H:%M:%S') another watchdog (pid $other) is already running; exiting" >> "$LOG"
         exit 0
     fi

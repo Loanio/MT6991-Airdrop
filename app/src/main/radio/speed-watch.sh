@@ -26,7 +26,7 @@ PIN=$S/rate-fixed
 mkdir -p "$STATE"
 
 old=$(cat "$PIDFILE" 2>/dev/null)
-if [ -n "$old" ] && tr '\0' ' ' < "/proc/$old/cmdline" 2>/dev/null | grep -q 'speed-watch.sh'; then
+if [ -n "$old" ] && cat "/proc/$old/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'speed-watch.sh'; then
     started=$(stat -c %Y "/proc/$old" 2>/dev/null)
     mine=$(stat -c %Y "$0" 2>/dev/null)
     if [ -n "$started" ] && [ -n "$mine" ] && [ "$started" -lt "$mine" ]; then
