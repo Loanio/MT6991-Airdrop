@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,18 +46,24 @@ import com.airdrop.android.ui.DeviceAvatar
 import com.airdrop.android.ui.AirDropTheme
 import kotlinx.coroutines.launch
 
+private data class SharedPayload(val uris: List<Uri>, val text: String) {
+    val isEmpty: Boolean get() = uris.isEmpty() && text.isBlank()
+}
+
 class ShareTargetActivity : ComponentActivity() {
-    private val discoveryOwner = "share-sheet:${java.util.UUID.randomUUID()}"
+    private val discoveryOwner = "share-sheet"
+    private val pending = mutableStateOf(SharedPayload(emptyList(), ""))
+
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val uris = sharedUris(intent)
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-        if (uris.isEmpty() && text.isBlank()) { finish(); return }
+        refreshShare(intent)
+        if (pending.value.isEmpty) { finish(); return }
         Hub.init(this)
         Hub.discover(true, wake = discoveryOwner)
         setContent {
             AirDropTheme {
+                val share = pending.value
                 val peers by Hub.peers.collectAsStateWithLifecycle()
                 val connected by Hub.connected.collectAsStateWithLifecycle()
                 val scope = rememberCoroutineScope()
@@ -107,7 +114,7 @@ class ShareTargetActivity : ComponentActivity() {
                                     )
                                 }
                                 ListItem(
-                                    modifier = Modifier.clickable { scope.launch { Hub.send(p.mac, uris, text); finish() } },
+                                    modifier = Modifier.clickable { scope.launch { Hub.send(p.mac, share.uris, share.text); finish() } },
                                     leadingContent = { DeviceAvatar(p.model, p.mac) },
                                     headlineContent = {
                                         Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -136,15 +143,39 @@ class ShareTargetActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        refreshShare(intent)
+        if (pending.value.isEmpty) { finish(); return }
+        Hub.discover(true, wake = discoveryOwner)
+    }
+
     override fun onDestroy() {
         Hub.discover(false, wake = discoveryOwner)
         super.onDestroy()
     }
 
+    private fun refreshShare(intent: Intent) {
+        pending.value = SharedPayload(
+            uris = sharedUris(intent),
+            text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty(),
+        )
+    }
+
     @Suppress("DEPRECATION")
-    private fun sharedUris(i: Intent): List<Uri> = when (i.action) {
-        Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
-        Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-        else -> emptyList()
+    private fun sharedUris(intent: Intent): List<Uri> {
+        val uris = LinkedHashSet<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND_MULTIPLE ->
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+            Intent.ACTION_SEND ->
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+        }
+        intent.data?.let { uris.add(it) }
+        intent.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let { uris.add(it) }
+        }
+        return uris.toList()
     }
 }

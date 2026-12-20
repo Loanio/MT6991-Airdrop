@@ -19,7 +19,6 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import java.util.concurrent.TimeUnit
-import kotlin.random.Random
 
 object BleWakeAdvertiser {
     private const val TAG = "AirDrop"
@@ -30,9 +29,7 @@ object BleWakeAdvertiser {
 
     private const val AIRDROP_TLV = 0x05
     private const val AIRDROP_TLV_LEN = 0x12
-
-    private const val VERSION_3 = 0x40
-    private const val VERSION_3_MARKER = 0x03
+    private const val AIRDROP_VERSION_1 = 0x01
 
     private const val MAX_HOLD_MS = 10 * 60_000L
 
@@ -116,9 +113,7 @@ object BleWakeAdvertiser {
         val p = ByteArray(20)
         p[0] = AIRDROP_TLV.toByte()
         p[1] = AIRDROP_TLV_LEN.toByte()
-        p[2] = VERSION_3.toByte()
-        Random.nextBytes(p, 3, 6)
-        p[10] = VERSION_3_MARKER.toByte()
+        p[10] = AIRDROP_VERSION_1.toByte()
         return p
     }
 
@@ -221,7 +216,7 @@ object BleWakeAdvertiser {
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-            .setConnectable(true)
+            .setConnectable(false)
             .setTimeout(0)
             .build()
 

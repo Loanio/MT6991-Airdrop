@@ -30,6 +30,7 @@ const STATE: &str = "/data/adb/owly/plc110-state";
 const ENABLED: &str = "/data/adb/owly/plc110-enabled";
 const APP_UID: &str = "/data/adb/owly/plc110-app-uid";
 const INBOX: &str = "/storage/emulated/0/Download/Owly";
+const OUTGOING: &str = "/data/user/0/com.owly.android/cache/outgoing";
 const SESSION_SCRIPT: &str = "/data/adb/o13/bin/plc110-session.sh";
 const SOCKET: &[u8] = b"owly-android";
 
@@ -239,30 +240,45 @@ fn send_peers(events: &broadcast::Sender<Value>, peers: &HashMap<String, (Value,
     emit(events, json!({"ev":"peers","peers":list}));
 }
 
-fn valid_payload(command: &Value) -> Option<Payload> {
+fn valid_payload(command: &Value) -> Result<Payload, String> {
     let paths = command["paths"].as_array().cloned().unwrap_or_default();
     let urls = command["urls"].as_array().cloned().unwrap_or_default();
     if !paths.is_empty() && urls.is_empty() {
         let mut files = Vec::new();
-        for path in paths {
-            let path = PathBuf::from(path.as_str()?);
-            let path = path.canonicalize().ok()?;
-            if !path.starts_with("/data/user/0/com.owly.android/cache/outgoing") || !path.is_file() { return None; }
-            files.push(path);
+        for (index, value) in paths.iter().enumerate() {
+            let raw = value.as_str().ok_or_else(|| format!("path[{index}] is not a string"))?;
+            let path = PathBuf::from(raw);
+            let canonical = path.canonicalize()
+                .map_err(|error| format!("path[{index}] {raw}: canonicalize failed: {error}"))?;
+            eprintln!("PLC110 send path[{index}] raw={raw} canonical={}", canonical.display());
+            if !canonical.starts_with(OUTGOING) {
+                return Err(format!("path[{index}] {raw} resolves outside {OUTGOING}: {}", canonical.display()));
+            }
+            if !canonical.is_file() {
+                return Err(format!("path[{index}] {raw} is not a regular file: {}", canonical.display()));
+            }
+            files.push(canonical);
         }
-        Some(Payload::Files(files))
+        Ok(Payload::Files(files))
     } else if paths.is_empty() && !urls.is_empty() {
-        let urls: Option<Vec<String>> = urls.iter().map(|u| {
-            let s = u.as_str()?;
-            (s.starts_with("https://") || s.starts_with("http://")).then(|| s.to_string())
-        }).collect();
-        urls.map(Payload::Urls)
-    } else { None }
+        let mut result = Vec::new();
+        for (index, value) in urls.iter().enumerate() {
+            let url = value.as_str().ok_or_else(|| format!("url[{index}] is not a string"))?;
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err(format!("url[{index}] is not http(s): {url}"));
+            }
+            result.push(url.to_string());
+        }
+        Ok(Payload::Urls(result))
+    } else {
+        Err(format!("expected files or URLs, got {} path(s) and {} URL(s)", paths.len(), urls.len()))
+    }
 }
 
 async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: broadcast::Sender<Value>,
                    internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
+    eprintln!("PLC110 send target {mac} -> {addr}");
     let mut config = SendConfig::new("PLC110", "504c43313130");
     config.model_name = "OnePlus Ace 5 Ultra".into();
     config.ask_timeout = Duration::from_secs(90);
@@ -360,21 +376,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"cancelled"}));
                     },
                     "send" => if let Some(mac) = command["mac"].as_str() {
-                        let address = mac.parse::<MacAddr>().ok();
-                        let index = session.as_ref().map(|s| s.native.index);
-                        if sends.contains_key(mac) { continue; }
-                        if let (Some(address), Some(index), Some(payload)) = (address, index, valid_payload(&command)) {
-                            let Some(port) = peer_ports.get(mac).copied().filter(|_| peers.contains_key(mac)) else {
-                                emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
+                        let address = match mac.parse::<MacAddr>() {
+                            Ok(address) => address,
+                            Err(error) => {
+                                eprintln!("PLC110 send rejected mac={mac}: invalid MAC address: {error}");
+                                emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Invalid target MAC address"}));
                                 continue;
-                            };
-                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
-                            let task = tokio::spawn(send_file(mac.to_string(), SocketAddrV6::new(address.link_local(), port, 0, index),
-                                payload, events.clone(), internal_tx.clone()));
-                            sends.insert(mac.to_string(), task);
-                        } else {
-                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Invalid transfer"}));
+                            }
+                        };
+                        let Some(index) = session.as_ref().map(|s| s.native.index) else {
+                            eprintln!("PLC110 send rejected mac={mac}: session is not active");
+                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Transfer session is not active"}));
+                            continue;
+                        };
+                        if sends.contains_key(mac) {
+                            eprintln!("PLC110 send busy mac={mac}: transfer already in progress");
+                            continue;
                         }
+                        let payload = match valid_payload(&command) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                eprintln!("PLC110 send rejected mac={mac}: invalid payload: {reason}");
+                                emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":format!("Invalid transfer payload: {reason}")}));
+                                continue;
+                            }
+                        };
+                        let Some(port) = peer_ports.get(mac).copied().filter(|_| peers.contains_key(mac)) else {
+                            eprintln!("PLC110 send rejected mac={mac}: receiver unavailable (known_peer={} port={:?})",
+                                peers.contains_key(mac), peer_ports.get(mac));
+                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
+                            continue;
+                        };
+                        emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
+                        let task = tokio::spawn(send_file(mac.to_string(), SocketAddrV6::new(address.link_local(), port, 0, index),
+                            payload, events.clone(), internal_tx.clone()));
+                        sends.insert(mac.to_string(), task);
                     },
                     _ => {}
                 }
