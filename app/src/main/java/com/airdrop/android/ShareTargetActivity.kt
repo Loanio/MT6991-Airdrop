@@ -148,4 +148,3 @@ class ShareTargetActivity : ComponentActivity() {
         else -> emptyList()
     }
 }
-
