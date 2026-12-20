@@ -28,15 +28,31 @@ object LsposedSetup {
     private fun query(module: String, scope: String) {
         val db = SQLiteDatabase.openDatabase(DB, null, SQLiteDatabase.OPEN_READONLY)
         try {
-            val known = db.rawQuery("SELECT COUNT(*) FROM modules WHERE module_pkg_name = ?", arrayOf(module)).use { it.moveToFirst() && it.getInt(0) > 0 }
-            val enabled = db.rawQuery(
+            val moduleColumns = columns(db, "modules")
+            val scopeColumns = columns(db, "scope")
+            val stateTableExists = tableExists(db, "modules_state")
+            val row = db.rawQuery(
+                "SELECT ${if ("mid" in moduleColumns) "mid" else "rowid"}, " +
+                    "${if ("enabled" in moduleColumns) "enabled" else "0"} " +
+                    "FROM modules WHERE module_pkg_name = ?",
+                arrayOf(module),
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) to (cursor.getInt(1) == 1) else null }
+            val known = row != null
+            val enabled = row?.second == true || (known && stateTableExists && db.rawQuery(
                 "SELECT enabled FROM modules_state WHERE module_pkg_name = ? AND user_id = 0",
                 arrayOf(module),
-            ).use { it.moveToFirst() && it.getInt(0) == 1 }
-            val scoped = db.rawQuery(
-                "SELECT COUNT(*) FROM scope WHERE module_pkg_name = ? AND app_pkg_name = ? AND user_id = 0",
-                arrayOf(module, scope),
-            ).use { it.moveToFirst() && it.getInt(0) > 0 }
+            ).use { it.moveToFirst() && it.getInt(0) == 1 })
+            val scoped = row != null && if ("mid" in scopeColumns) {
+                db.rawQuery(
+                    "SELECT COUNT(*) FROM scope WHERE mid = ? AND app_pkg_name = ? AND user_id = 0",
+                    arrayOf(row.first.toString(), scope),
+                ).use { it.moveToFirst() && it.getInt(0) > 0 }
+            } else {
+                db.rawQuery(
+                    "SELECT COUNT(*) FROM scope WHERE module_pkg_name = ? AND app_pkg_name = ? AND user_id = 0",
+                    arrayOf(module, scope),
+                ).use { it.moveToFirst() && it.getInt(0) > 0 }
+            }
             println("known=$known enabled=$enabled scoped=$scoped")
         } finally {
             db.close()
@@ -48,11 +64,35 @@ object LsposedSetup {
         try {
             db.beginTransaction()
             try {
-                db.execSQL("INSERT OR IGNORE INTO modules (module_pkg_name, apk_path) VALUES (?, ?)", arrayOf(module, apk))
-                db.execSQL("UPDATE modules SET apk_path = ? WHERE module_pkg_name = ?", arrayOf(apk, module))
-                db.execSQL("INSERT OR IGNORE INTO modules_state (module_pkg_name, user_id, enabled) VALUES (?, 0, 1)", arrayOf(module))
-                db.execSQL("UPDATE modules_state SET enabled = 1 WHERE module_pkg_name = ? AND user_id = 0", arrayOf(module))
-                db.execSQL("INSERT OR IGNORE INTO scope (module_pkg_name, app_pkg_name, user_id) VALUES (?, ?, 0)", arrayOf(module, scope))
+                val moduleColumns = columns(db, "modules")
+                val scopeColumns = columns(db, "scope")
+                val stateTableExists = tableExists(db, "modules_state")
+                if ("enabled" in moduleColumns) {
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO modules (module_pkg_name, apk_path, enabled) VALUES (?, ?, 1)",
+                        arrayOf(module, apk),
+                    )
+                    db.execSQL("UPDATE modules SET apk_path = ?, enabled = 1 WHERE module_pkg_name = ?", arrayOf(apk, module))
+                } else {
+                    db.execSQL("INSERT OR IGNORE INTO modules (module_pkg_name, apk_path) VALUES (?, ?)", arrayOf(module, apk))
+                    db.execSQL("UPDATE modules SET apk_path = ? WHERE module_pkg_name = ?", arrayOf(apk, module))
+                    if (stateTableExists) {
+                        db.execSQL("INSERT OR IGNORE INTO modules_state (module_pkg_name, user_id, enabled) VALUES (?, 0, 1)", arrayOf(module))
+                        db.execSQL("UPDATE modules_state SET enabled = 1 WHERE module_pkg_name = ? AND user_id = 0", arrayOf(module))
+                    }
+                }
+                if ("mid" in scopeColumns) {
+                    db.rawQuery("SELECT mid FROM modules WHERE module_pkg_name = ?", arrayOf(module)).use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            db.execSQL(
+                                "INSERT OR IGNORE INTO scope (mid, app_pkg_name, user_id) VALUES (?, ?, 0)",
+                                arrayOf<Any?>(cursor.getLong(0), scope),
+                            )
+                        }
+                    }
+                } else {
+                    db.execSQL("INSERT OR IGNORE INTO scope (module_pkg_name, app_pkg_name, user_id) VALUES (?, ?, 0)", arrayOf(module, scope))
+                }
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
@@ -62,4 +102,16 @@ object LsposedSetup {
             db.close()
         }
     }
+
+    private fun columns(db: SQLiteDatabase, table: String): Set<String> =
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(1))
+            }
+        }
+
+    private fun tableExists(db: SQLiteDatabase, table: String): Boolean = db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        arrayOf(table),
+    ).use { it.moveToFirst() }
 }
