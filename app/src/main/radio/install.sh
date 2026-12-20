@@ -50,7 +50,7 @@ stop_radio() {
             sleep 1; tries=$((tries + 1))
         done
     done
-    [ ! -f "$D/bin/stack.sh" ] || sh "$D/bin/stack.sh" down
+    [ ! -f "$D/bin/stack.sh" ] || sh "$D/bin/stack.sh" down || true
 }
 start_radio() {
     # service.sh otherwise skips stack bring-up after a same-boot reinstall.
