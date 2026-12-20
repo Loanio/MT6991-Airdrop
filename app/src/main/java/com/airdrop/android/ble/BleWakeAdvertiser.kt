@@ -38,6 +38,10 @@ object BleWakeAdvertiser {
 
     private const val SWEEP_MS = 5_000L
 
+    private const val REFRESH_MS = 15_000L
+
+    private const val REFRESH_GAP_MS = 400L
+
     private const val MAX_RETRIES = 3
     private const val RETRY_MS = 2_000L
 
@@ -103,6 +107,7 @@ object BleWakeAdvertiser {
                 callback = null
                 advertiser = null
                 handler?.removeCallbacks(sweep)
+                handler?.removeCallbacks(refreshRestart)
             }
             BluetoothAdapter.STATE_ON -> {
                 if (holds.isNotEmpty() && !running) {
@@ -306,7 +311,34 @@ object BleWakeAdvertiser {
         }
         running = false; startedAt = 0L; retries = 0
         stopAdvertisement(adv, cb)
+        handler?.removeCallbacks(refreshRestart)
         scheduleIdle()
+    }
+
+    private fun refresh(ctx: Context) {
+        if (holds.isEmpty()) { end("no holds left"); return }
+        val adv = advertiser
+        val cb = callback
+        val secs = if (startedAt > 0) (SystemClock.elapsedRealtime() - startedAt) / 1000 else 0
+        Log.i(TAG, "$MARK refreshing wake advertisement after ${secs}s (holds=${holds.size})")
+        running = false
+        startedAt = 0L
+        callback = null
+        advertiser = null
+        stopAdvertisement(adv, cb)
+        val h = handler
+        if (h == null) {
+            begin(ctx, holds.first(), "refresh")
+            return
+        }
+        h.removeCallbacks(refreshRestart)
+        h.postDelayed(refreshRestart, REFRESH_GAP_MS)
+        armSweep()
+    }
+
+    private val refreshRestart = Runnable {
+        val ctx = app ?: return@Runnable
+        if (holds.isNotEmpty() && !running && callback == null) begin(ctx, holds.first(), "refresh")
     }
 
     private fun stopAdvertisement(adv: BluetoothLeAdvertiser?, cb: AdvertiseCallback?) {
@@ -388,10 +420,18 @@ object BleWakeAdvertiser {
         val ctx = app
         if (holds.isEmpty()) {
             end("no holds left")
-        } else if (!running && ctx != null) {
-            begin(ctx, holds.first(), "sweep")
+        } else if (ctx == null) {
+            scheduleIdle()
+        } else if (running) {
+            if (now - startedAt >= REFRESH_MS) refresh(ctx) else armSweep()
         } else {
-            armSweep()
+            if (callback != null && now - startIssuedAt > START_ANSWER_MS) {
+                Log.w(TAG, "$MARK previous start was never answered; abandoning it")
+                val adv = advertiser; val cb = callback
+                callback = null; advertiser = null
+                stopAdvertisement(adv, cb)
+            }
+            if (callback == null) begin(ctx, holds.first(), "sweep") else armSweep()
         }
     }
 
@@ -399,6 +439,7 @@ object BleWakeAdvertiser {
         if (holds.isNotEmpty() || running) { armSweep(); return }
         val h = handler ?: return
         h.removeCallbacks(sweep)
+        h.removeCallbacks(refreshRestart)
         val t = thread
         handler = null; thread = null
         h.postAtFrontOfQueue { runCatching { t?.quitSafely() } }

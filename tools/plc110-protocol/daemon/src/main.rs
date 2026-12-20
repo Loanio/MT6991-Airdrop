@@ -56,8 +56,9 @@ fn listener() -> io::Result<UnixListener> {
 
 fn authorized(stream: &UnixStream) -> bool {
     let Ok(cred) = stream.peer_cred() else { return false; };
-    let allowed = std::fs::read_to_string(APP_UID).ok().and_then(|s| s.trim().parse::<u32>().ok());
-    cred.uid() == 0 || Some(cred.uid()) == allowed
+    if cred.uid() == 0 { return true; }
+    let Ok(raw) = std::fs::read_to_string(APP_UID) else { return false; };
+    raw.split_whitespace().filter_map(|value| value.parse::<u32>().ok()).any(|uid| uid == cred.uid())
 }
 
 async fn serve_client(stream: UnixStream, commands: mpsc::Sender<Value>, events: broadcast::Sender<Value>) {
@@ -89,6 +90,21 @@ async fn serve_client(stream: UnixStream, commands: mpsc::Sender<Value>, events:
 fn script(action: &str) -> io::Result<()> {
     let result = Command::new("sh").arg(SESSION_SCRIPT).arg(action).status()?;
     if result.success() { Ok(()) } else { Err(io::Error::other(format!("session {action}: {result}"))) }
+}
+
+fn ensure_neighbor(mac: MacAddr, recent: &mut HashMap<MacAddr, Instant>) {
+    if recent.get(&mac).is_some_and(|at| at.elapsed() < Duration::from_secs(15)) { return; }
+    recent.insert(mac, Instant::now());
+    let address = mac.link_local().to_string();
+    let host = mac.to_string();
+    let status = Command::new("ip").args([
+        "-6", "neigh", "replace", address.as_str(), "lladdr", host.as_str(), "nud", "permanent", "dev", "awdl0",
+    ]).status();
+    match status {
+        Ok(status) if status.success() => eprintln!("PLC110 neighbor {address} -> {host}"),
+        Ok(status) => eprintln!("PLC110 neighbor {host}: ip exited {status}"),
+        Err(error) => eprintln!("PLC110 neighbor {host}: {error}"),
+    }
 }
 
 struct Session {
@@ -132,7 +148,7 @@ impl Session {
             let registration = Mdns::new(index).with_burst(Some(Burst {
                 count: 4, interval: Duration::from_millis(100), pause: Duration::from_secs(1),
             })).register(Service {
-                instance: "504C43313130".into(), host: "plc110".into(),
+                instance: "504c43313130".into(), host: "plc110".into(),
                 port: 8771, addr: addr.link_local(), flags: 0x089,
             }).await?;
             let receiver_task = tokio::spawn(receiver.run());
@@ -247,7 +263,7 @@ fn valid_payload(command: &Value) -> Option<Payload> {
 async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: broadcast::Sender<Value>,
                    internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
-    let mut config = SendConfig::new("PLC110", "504C43313130");
+    let mut config = SendConfig::new("PLC110", "504c43313130");
     config.model_name = "OnePlus Ace 5 Ultra".into();
     config.ask_timeout = Duration::from_secs(90);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -305,6 +321,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut inbound: HashMap<MacAddr, Instant> = HashMap::new();
     let mut peer_ports: HashMap<String, u16> = HashMap::new();
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
+    let mut neighbors: HashMap<MacAddr, Instant> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut discovering = false;
     let mut error = String::new();
@@ -366,6 +383,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(Internal::Receive(ReceiverEvent::Discovered { peer, .. })) => {
                     if let Some(mac) = MacAddr::from_link_local(*peer.ip()) {
                         if !mac.is_multicast() {
+                            ensure_neighbor(mac, &mut neighbors);
                             if inbound.insert(mac, Instant::now()).is_none() {
                                 eprintln!("PLC110 inbound discovery from {mac}");
                                 attempted.remove(&(mac, 8770));
@@ -405,11 +423,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     emit(&events, json!({"ev":"failed","id":id,"reason":reason}));
                 }
                 Some(Internal::Found(mac, port, name, model)) => {
+                    if let Ok(address) = mac.parse::<MacAddr>() { ensure_neighbor(address, &mut neighbors); }
                     peer_ports.insert(mac.clone(), port);
                     peers.insert(mac.clone(), (json!({"mac":mac,"name":name,"model":model}), Instant::now()));
                     send_peers(&events, &peers, discovering);
                 }
                 Some(Internal::ServiceFound(instance, mac, port)) if discovering => {
+                    ensure_neighbor(mac, &mut neighbors);
                     if services.insert(instance, (mac, port)) != Some((mac, port)) {
                         eprintln!("PLC110 mDNS {mac}:{port}");
                         attempted.remove(&(mac, port));
@@ -442,6 +462,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         peer_ports.clear();
                         services.clear();
                         attempted.clear();
+                        neighbors.clear();
                         s.stop();
                         error.clear();
                         emit(&events, status(false, ""));
@@ -451,11 +472,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(s) = session.as_ref() {
                     if s.native.failed().borrow().is_some() {
                         if let Some(s) = session.take() { s.stop(); }
+                        neighbors.clear();
                         retry_after = Instant::now() + Duration::from_secs(3);
                         error = "Radio stopped".into();
                         emit(&events, status(false, &error));
                         continue;
                     }
+                    for peer in s.peers.borrow().iter() { ensure_neighbor(peer.mac, &mut neighbors); }
+                    for &(mac, _) in services.values() { ensure_neighbor(mac, &mut neighbors); }
                     if discovering {
                         let mut candidates: HashMap<MacAddr, u16> = s.peers.borrow().iter().map(|p| (p.mac, 8770)).collect();
                         inbound.retain(|_, at| at.elapsed() < Duration::from_secs(45));
@@ -469,7 +493,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let addr = SocketAddrV6::new(address.link_local(), port, 0, s.native.index);
                             let tx = internal_tx.clone();
                             tokio::spawn(async move {
-                                let Ok(sender) = Sender::new(SendConfig::new("PLC110", "504C43313130")) else { return; };
+                                let Ok(sender) = Sender::new(SendConfig::new("PLC110", "504c43313130")) else { return; };
                                 match tokio::time::timeout(Duration::from_secs(8), sender.discover(addr)).await {
                                     Ok(Ok(Some(found))) => {
                                         eprintln!("PLC110 discovered {mac}:{port}");
