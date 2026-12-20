@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val plc110KeystorePath: String? = System.getenv("PLC110_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.airdrop.android"
     compileSdk = 36
@@ -17,7 +19,25 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    signingConfigs {
+        val keystorePath = plc110KeystorePath
+        if (keystorePath != null) {
+            create("plc110") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("PLC110_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("PLC110_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("PLC110_KEY_PASSWORD") ?: "android"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            val keystorePath = plc110KeystorePath
+            if (keystorePath != null) {
+                signingConfig = signingConfigs.getByName("plc110")
+            }
+        }
         release {
             isMinifyEnabled = false
         }
