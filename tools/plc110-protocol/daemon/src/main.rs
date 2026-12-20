@@ -302,6 +302,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pending: HashMap<u64, Request> = HashMap::new();
     let mut peers: HashMap<String, (Value, Instant)> = HashMap::new();
     let mut services: HashMap<String, (MacAddr, u16)> = HashMap::new();
+    let mut inbound: HashMap<MacAddr, Instant> = HashMap::new();
     let mut peer_ports: HashMap<String, u16> = HashMap::new();
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
@@ -324,7 +325,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         discovering = command["on"].as_bool().unwrap_or(false);
                         eprintln!("PLC110 discovery {discovering}");
                         if discovering { attempted.clear(); }
-                        else { services.clear(); }
+                        else { services.clear(); inbound.clear(); }
                         if let Some(s) = session.as_mut() { s.set_browse(discovering).await; }
                         send_peers(&events, &peers, discovering);
                     }
@@ -362,6 +363,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
             event = internal.recv() => match event {
+                Some(Internal::Receive(ReceiverEvent::Discovered { peer, .. })) => {
+                    if let Some(mac) = MacAddr::from_link_local(*peer.ip()) {
+                        if !mac.is_multicast() {
+                            if inbound.insert(mac, Instant::now()).is_none() {
+                                eprintln!("PLC110 inbound discovery from {mac}");
+                                attempted.remove(&(mac, 8770));
+                            }
+                        }
+                    }
+                }
                 Some(Internal::Receive(ReceiverEvent::Request(request))) => {
                     let id = request.id;
                     eprintln!("PLC110 incoming {id}");
@@ -447,6 +458,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     if discovering {
                         let mut candidates: HashMap<MacAddr, u16> = s.peers.borrow().iter().map(|p| (p.mac, 8770)).collect();
+                        inbound.retain(|_, at| at.elapsed() < Duration::from_secs(45));
+                        for &mac in inbound.keys() { candidates.insert(mac, 8770); }
                         for &(mac, port) in services.values() { candidates.insert(mac, port); }
                         attempted.retain(|(mac, port), _| candidates.get(mac) == Some(port));
                         for (address, port) in candidates {
