@@ -13,7 +13,7 @@ use owly_airdrop::driver::{
     tls::Identity,
 };
 use owly_airdrop::proto::{
-    mdns::{Burst, Service},
+    mdns::{BrowseEvent, Burst, Service},
     messages::Offer,
     receiver::Config as ReceiveConfig,
     sender::{Config as SendConfig, Outcome},
@@ -98,6 +98,7 @@ struct Session {
     receiver: JoinHandle<()>,
     forwarding: JoinHandle<()>,
     browse: Option<JoinHandle<()>>,
+    internal: mpsc::Sender<Internal>,
 }
 
 impl Session {
@@ -135,16 +136,17 @@ impl Session {
                 port: 8771, addr: addr.link_local(), flags: 0x089,
             }).await?;
             let receiver_task = tokio::spawn(receiver.run());
+            let receive_internal = internal.clone();
             let forwarding = tokio::spawn(async move {
                 while let Some(event) = events.recv().await {
-                    if internal.send(Internal::Receive(event)).await.is_err() { break; }
+                    if receive_internal.send(Internal::Receive(event)).await.is_err() { break; }
                 }
             });
             Ok::<_, Box<dyn std::error::Error>>((registration, receiver_task, forwarding))
         }.await;
         match opened {
             Ok((registration, receiver, forwarding)) => Ok(Session {
-                native, _registration: registration, peers: peer_rx, receiver, forwarding, browse: None,
+                native, _registration: registration, peers: peer_rx, receiver, forwarding, browse: None, internal,
             }),
             Err(error) => { native.stop(); Err(error) }
         }
@@ -154,8 +156,19 @@ impl Session {
         if active && self.browse.is_none() {
             match Mdns::new(self.native.index).browse().await {
                 Ok(mut browse) => {
+                    let internal = self.internal.clone();
                     self.browse = Some(tokio::spawn(async move {
-                        while browse.events.recv().await.is_some() {}
+                        while let Some(event) = browse.events.recv().await {
+                            let update = match event {
+                                BrowseEvent::Found(found) => {
+                                    let Some(mac) = MacAddr::from_link_local(found.addr) else { continue; };
+                                    if mac.is_multicast() || found.port == 0 { continue; }
+                                    Internal::ServiceFound(found.instance, mac, found.port)
+                                }
+                                BrowseEvent::Lost(instance) => Internal::ServiceLost(instance),
+                            };
+                            if internal.send(update).await.is_err() { break; }
+                        }
                     }));
                 }
                 Err(error) => eprintln!("PLC110 mDNS browse: {error}"),
@@ -178,7 +191,9 @@ impl Session {
 
 enum Internal {
     Receive(ReceiverEvent),
-    Found(String, String, String),
+    Found(String, u16, String, String),
+    ServiceFound(String, MacAddr, u16),
+    ServiceLost(String),
     Finished(String),
 }
 
@@ -286,7 +301,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut session: Option<Session> = None;
     let mut pending: HashMap<u64, Request> = HashMap::new();
     let mut peers: HashMap<String, (Value, Instant)> = HashMap::new();
-    let mut attempted: HashMap<String, Instant> = HashMap::new();
+    let mut services: HashMap<String, (MacAddr, u16)> = HashMap::new();
+    let mut peer_ports: HashMap<String, u16> = HashMap::new();
+    let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut discovering = false;
     let mut error = String::new();
@@ -307,6 +324,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         discovering = command["on"].as_bool().unwrap_or(false);
                         eprintln!("PLC110 discovery {discovering}");
                         if discovering { attempted.clear(); }
+                        else { services.clear(); }
                         if let Some(s) = session.as_mut() { s.set_browse(discovering).await; }
                         send_peers(&events, &peers, discovering);
                     }
@@ -328,12 +346,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let index = session.as_ref().map(|s| s.native.index);
                         if sends.contains_key(mac) { continue; }
                         if let (Some(address), Some(index), Some(payload)) = (address, index, valid_payload(&command)) {
-                            if !peers.contains_key(mac) {
+                            let Some(port) = peer_ports.get(mac).copied().filter(|_| peers.contains_key(mac)) else {
                                 emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
                                 continue;
-                            }
+                            };
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
-                            let task = tokio::spawn(send_file(mac.to_string(), SocketAddrV6::new(address.link_local(), 8770, 0, index),
+                            let task = tokio::spawn(send_file(mac.to_string(), SocketAddrV6::new(address.link_local(), port, 0, index),
                                 payload, events.clone(), internal_tx.clone()));
                             sends.insert(mac.to_string(), task);
                         } else {
@@ -375,10 +393,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     pending.remove(&id);
                     emit(&events, json!({"ev":"failed","id":id,"reason":reason}));
                 }
-                Some(Internal::Found(mac, name, model)) => {
+                Some(Internal::Found(mac, port, name, model)) => {
+                    peer_ports.insert(mac.clone(), port);
                     peers.insert(mac.clone(), (json!({"mac":mac,"name":name,"model":model}), Instant::now()));
                     send_peers(&events, &peers, discovering);
                 }
+                Some(Internal::ServiceFound(instance, mac, port)) if discovering => {
+                    if services.insert(instance, (mac, port)) != Some((mac, port)) {
+                        eprintln!("PLC110 mDNS {mac}:{port}");
+                        attempted.remove(&(mac, port));
+                    }
+                }
+                Some(Internal::ServiceLost(instance)) => { services.remove(&instance); }
                 Some(Internal::Finished(mac)) => { sends.remove(&mac); }
                 _ => {}
             },
@@ -402,6 +428,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         for (_, task) in sends.drain() { task.abort(); }
                         pending.clear();
                         peers.clear();
+                        peer_ports.clear();
+                        services.clear();
                         attempted.clear();
                         s.stop();
                         error.clear();
@@ -418,18 +446,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     if discovering {
-                        for peer in s.peers.borrow().iter() {
-                            let mac = peer.mac.to_string();
-                            if attempted.get(&mac).is_some_and(|t| t.elapsed() < Duration::from_secs(10)) { continue; }
-                            attempted.insert(mac.clone(), Instant::now());
-                            let addr = SocketAddrV6::new(peer.mac.link_local(), 8770, 0, s.native.index);
+                        let mut candidates: HashMap<MacAddr, u16> = s.peers.borrow().iter().map(|p| (p.mac, 8770)).collect();
+                        for &(mac, port) in services.values() { candidates.insert(mac, port); }
+                        attempted.retain(|(mac, port), _| candidates.get(mac) == Some(port));
+                        for (address, port) in candidates {
+                            if attempted.get(&(address, port)).is_some_and(|t| t.elapsed() < Duration::from_secs(10)) { continue; }
+                            attempted.insert((address, port), Instant::now());
+                            let mac = address.to_string();
+                            let addr = SocketAddrV6::new(address.link_local(), port, 0, s.native.index);
                             let tx = internal_tx.clone();
                             tokio::spawn(async move {
                                 let Ok(sender) = Sender::new(SendConfig::new("PLC110", "504C43313130")) else { return; };
                                 match tokio::time::timeout(Duration::from_secs(8), sender.discover(addr)).await {
                                     Ok(Ok(Some(found))) => {
-                                        eprintln!("PLC110 discovered {mac}");
-                                        let _ = tx.send(Internal::Found(mac, found.computer_name, found.model_name.unwrap_or_default())).await;
+                                        eprintln!("PLC110 discovered {mac}:{port}");
+                                        let _ = tx.send(Internal::Found(mac, port, found.computer_name, found.model_name.unwrap_or_default())).await;
                                     }
                                     other => eprintln!("PLC110 discovery {mac}: {other:?}"),
                                 }
@@ -437,6 +468,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         let before = peers.len();
                         peers.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(45));
+                        peer_ports.retain(|mac, _| peers.contains_key(mac));
                         if peers.len() != before { send_peers(&events, &peers, discovering); }
                     }
                 }
