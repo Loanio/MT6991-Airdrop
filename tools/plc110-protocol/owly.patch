@@ -1,0 +1,160 @@
+diff --git a/crates/owly-airdrop/Cargo.toml b/crates/owly-airdrop/Cargo.toml
+index 17fee96..e46e0ff 100644
+--- a/crates/owly-airdrop/Cargo.toml
++++ b/crates/owly-airdrop/Cargo.toml
+@@ -43,7 +43,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
+ tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"], optional = true }
+ tracing = { version = "0.1", optional = true }
+ 
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+ nix = { version = "0.31", default-features = false, features = ["fs"], optional = true }
+ 
+ [dev-dependencies]
+diff --git a/crates/owly-airdrop/src/driver/mdns.rs b/crates/owly-airdrop/src/driver/mdns.rs
+index 4d44c73..fba95fd 100644
+--- a/crates/owly-airdrop/src/driver/mdns.rs
++++ b/crates/owly-airdrop/src/driver/mdns.rs
+@@ -74,6 +74,8 @@ impl Mdns {
+ 
+     fn socket(&self) -> io::Result<UdpSocket> {
+         let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
++        #[cfg(target_os = "android")]
++        socket.bind_device(Some(b"awdl0"))?;
+         socket.set_only_v6(true)?;
+         socket.set_reuse_address(true)?;
+         #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
+diff --git a/crates/owly-awdl/Cargo.toml b/crates/owly-awdl/Cargo.toml
+index cdcb413..9c53823 100644
+--- a/crates/owly-awdl/Cargo.toml
++++ b/crates/owly-awdl/Cargo.toml
+@@ -12,6 +12,7 @@ categories = ["network-programming", "no-std", "embedded"]
+ [features]
+ # The driver: a Node on a thread of its own, between a radio and the host's
+ # network interface. Needs std and tokio.
++plc110-data-probe = []
+ driver = ["dep:tokio", "dep:tracing"]
+ 
+ [dependencies]
+diff --git a/crates/owly-awdl/src/frame.rs b/crates/owly-awdl/src/frame.rs
+index 95e80d7..9f94733 100644
+--- a/crates/owly-awdl/src/frame.rs
++++ b/crates/owly-awdl/src/frame.rs
+@@ -310,7 +310,12 @@ fn put_msdu(out: &mut Vec<u8>, awdl_seq: u16, payload: &[u8]) {
+ /// AWDL-13: a data frame carrying one IPv6 packet.
+ pub fn data_frame(src: MacAddr, dst: MacAddr, seq: u16, awdl_seq: u16, packet: &[u8]) -> Vec<u8> {
+     let mut out = Vec::with_capacity(HEADER_LEN + DATA_HEADER_LEN + packet.len());
+-    put_header(&mut out, fc::DATA, dst, src, seq);
++    if cfg!(feature = "plc110-data-probe") {
++        put_header(&mut out, fc::QOS_DATA, dst, src, seq);
++        out.le16(0);
++    } else {
++        put_header(&mut out, fc::DATA, dst, src, seq);
++    }
+     put_msdu(&mut out, awdl_seq, packet);
+     out
+ }
+diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs
+index 7af678e..26faa7e 100644
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -488,7 +488,33 @@ impl Node {
+                 src: m.src,
+                 data: m.payload.to_vec(),
+             };
+-            if valid {
++            let mut accepted = valid;
++            #[cfg(feature = "plc110-data-probe")]
++            let plc110_syn = packet.data.len() >= 60 && packet.is_bare_syn_to(self.cfg.addr)
++                && packet.data[24..40] == self.cfg.addr.link_local().octets()
++                && packet.data[6] == 6 && packet.data[42..44] == 8771u16.to_be_bytes();
++            #[cfg(feature = "plc110-data-probe")]
++            let plc110_mdns = packet.data.len() >= 60 && packet.data[6] == 17 && packet.data[7] == 255
++                && packet.data[40..42] == 5353u16.to_be_bytes()
++                && packet.data[42..44] == 5353u16.to_be_bytes()
++                && (packet.data[24..40] == self.cfg.addr.link_local().octets()
++                    || packet.data[24..40] == core::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb).octets())
++                && packet.data[48..].windows(8).any(|w| w.eq_ignore_ascii_case(b"_airdrop"));
++            #[cfg(feature = "plc110-data-probe")]
++            if !accepted && packet.src == src && !src.is_multicast()
++                && packet.data.len() >= 60 && packet.data[8..24] == src.link_local().octets()
++                && (plc110_syn || plc110_mdns)
++                && (self.peers.contains_key(&src) || self.peers.len() < self.cfg.max_peers)
++            {
++                let peer = self.peers.entry(src).or_insert_with(|| Peer::new(src, now));
++                peer.last_seen = now;
++                peer.valid = true;
++                peer.sequence = Some(Sequence::fixed(self.cfg.radio.channel));
++                out.push(Action::PeerUp(peer.info()));
++                self.release_syns(src, out);
++                accepted = true;
++            }
++            if accepted {
+                 if packet.dst == self.cfg.addr && packet.is_echo_reply(ECHO_ID) {
+                     continue;
+                 }
+@@ -624,7 +650,13 @@ impl Node {
+         let gone: Vec<(MacAddr, bool)> = self
+             .peers
+             .values()
+-            .filter(|p| now.since(p.last_seen) > PEER_TIMEOUT_US)
++            .filter(|p| {
++                #[cfg(feature = "plc110-data-probe")]
++                if p.valid && !p.mif && p.sequence.is_some() {
++                    return now.since(p.last_seen) > 60_000_000;
++                }
++                now.since(p.last_seen) > PEER_TIMEOUT_US
++            })
+             .map(|p| (p.mac, p.valid))
+             .collect();
+         for (mac, valid) in gone {
+@@ -647,7 +679,7 @@ impl Node {
+         self.held.retain(|q| !expired(q, SYN_HOLD_US));
+         let ranking = self.cfg.radio.presence.ranking();
+         self.election.run(
+-            self.peers.values().filter(|p| p.valid).map(|p| &p.election),
++            self.peers.values().filter(|p| p.valid && p.mif).map(|p| &p.election),
+             ranking,
+         );
+         self.adopt_sequence();
+diff --git a/crates/owly-radio/src/native.rs b/crates/owly-radio/src/native.rs
+index 02dac1c..f101ea7 100644
+--- a/crates/owly-radio/src/native.rs
++++ b/crates/owly-radio/src/native.rs
+@@ -135,11 +135,25 @@ impl Air for Monitor {
+         }
+     }
+ 
+-    fn send(&mut self, frame: Frame) -> Result<(), Frame> {
++    fn send(&mut self, mut frame: Frame) -> Result<(), Frame> {
+         let mut buf = radiotap::tx_header(frame.rate, frame.no_ack);
+         buf.extend_from_slice(&frame.bytes);
+         match nix::unistd::write(self.fd.get_ref(), &buf) {
+-            Ok(_) => Ok(()),
++            Ok(_) => {
++                let copies = std::env::var("PLC110_TX_COPIES").ok()
++                    .and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4);
++                if copies > 1 && frame.bytes.len() >= 24 && frame.bytes[4] & 1 == 0
++                    && frame.bytes[0] & 0x0c == 0x08 {
++                    frame.bytes[1] |= 0x08;
++                    let mut retry = radiotap::tx_header(frame.rate, frame.no_ack);
++                    retry.extend_from_slice(&frame.bytes);
++                    for _ in 1..copies {
++                        std::thread::sleep(std::time::Duration::from_millis(2));
++                        let _ = nix::unistd::write(self.fd.get_ref(), &retry);
++                    }
++                }
++                Ok(())
++            }
+             Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::ENOBUFS) => Err(frame),
+             Err(e) => {
+                 tracing::debug!("couldn't inject a frame: {e}");
+@@ -254,7 +268,7 @@ pub fn packet_socket(index: u32, outgoing: bool) -> io::Result<OwnedFd> {
+     let ignore: i32 = (!outgoing).into();
+     let size: i32 = 4 << 20;
+     for (level, name, value) in [
+-        (libc::SOL_PACKET, libc::PACKET_IGNORE_OUTGOING, &ignore),
++        (libc::SOL_PACKET, 23, &ignore),
+         (libc::SOL_SOCKET, libc::SO_RCVBUF, &size),
+         (libc::SOL_SOCKET, libc::SO_SNDBUF, &size),
+     ] {

@@ -25,6 +25,8 @@ object RadioInstaller {
     fun isMt6991(model: String = android.os.Build.MODEL): Boolean =
         model.uppercase(java.util.Locale.ROOT) in MT6991_MODELS
 
+    fun isPlc110(): Boolean = android.os.Build.MODEL.equals("PLC110", ignoreCase = true)
+
     internal fun assetForModel(model: String): String? = if (isMt6991(model)) "radio-mt6991.zip" else null
 
     fun hasRoot(): Boolean = su("id", 20).contains("uid=0")
@@ -128,6 +130,9 @@ object RadioInstaller {
         if (!hasRoot()) return Failure.NoRoot
         if (su("[ -d $LEGACY_MODULE ] && echo PRESENT", 20).contains("PRESENT")) return Failure.ExistingModule
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val airDropWasOn = runCatching {
+            android.provider.Settings.System.getInt(ctx.contentResolver, "oshare_state", 0) == 1
+        }.getOrDefault(false)
         if (!prefs.contains(KEY_SHARE_ORIG)) {
             val now = runCatching { android.provider.Settings.System.getInt(ctx.contentResolver, "oshare_state", 0) }.getOrDefault(0)
             prefs.edit().putInt(KEY_SHARE_ORIG, now.coerceAtLeast(0)).apply()
@@ -147,7 +152,7 @@ object RadioInstaller {
                 Failure.Unpack(out.trim().takeLast(500))
             } else {
                 prefs.edit().putBoolean(KEY_OURS, true).apply()
-                start(enableAirDrop = true)
+                start(enableAirDrop = if (isPlc110()) prefs.getBoolean("airdrop_on", airDropWasOn) else airDropWasOn)
                 null
             }
         } catch (e: Exception) {
@@ -172,6 +177,11 @@ object RadioInstaller {
     }
 
     fun setAirDropMode(on: Boolean) {
+        if (isPlc110()) {
+            suDetached(if (on) "mkdir -p /data/adb/owly; : > /data/adb/owly/plc110-enabled"
+                else "rm -f /data/adb/owly/plc110-enabled")
+            return
+        }
         suDetached("settings put system oshare_state ${if (on) 1 else 0}")
     }
 
@@ -200,6 +210,7 @@ object RadioInstaller {
     }
 
     fun setWifi(on: Boolean) {
+        Log.i(TAG, "RadioInstaller.setWifi on=$on")
         suDetached("svc wifi ${if (on) "enable" else "disable"}")
     }
 
@@ -208,18 +219,29 @@ object RadioInstaller {
     /** Runs the service script unless both the daemon and its watchdog are alive; the script itself is idempotent. */
     private const val START_STACK =
         "[ -f $DIR/service.sh ] || exit 0; " +
-            "ps -A | grep -q ' owly\$' && kill -0 \"\$(cat $WATCH_PID 2>/dev/null)\" 2>/dev/null || " +
+            "W=\$(cat $WATCH_PID 2>/dev/null); " +
+            "if ps -A | grep -q ' owly\$' && [ -n \"\$W\" ] && [ -r /proc/\$W/cmdline ] && " +
+            "tr '\\000' ' ' < /proc/\$W/cmdline 2>/dev/null | grep -Fq '$DIR/bin/owly-watch.sh'; then exit 0; fi; " +
             "(cd $DIR && setsid sh $DIR/service.sh </dev/null >$START_LOG 2>&1 &)"
 
     @Synchronized
     fun start(enableAirDrop: Boolean = false) {
+        if (isPlc110()) {
+            setAirDropMode(enableAirDrop)
+            suDetached("if [ -f $DIR/service.sh ]; then (cd $DIR && setsid sh $DIR/service.sh </dev/null >$START_LOG 2>&1 &); fi")
+            return
+        }
         val on = if (enableAirDrop) "[ \"\$(settings get system oshare_state)\" = 1 ] || settings put system oshare_state 1; " else ""
         suDetached(on + START_STACK)
     }
 
     /** Restarts the watchdog if it died while the daemon kept running; nothing else looks after the radio then. */
     @Synchronized
-    fun ensureSupervised() = suDetached(START_STACK)
+    fun ensureSupervised() {
+        if (isPlc110()) {
+            suDetached("if [ -f $DIR/service.sh ]; then (cd $DIR && setsid sh $DIR/service.sh </dev/null >$START_LOG 2>&1 &); fi")
+        } else suDetached(START_STACK)
+    }
 
     /**
      * Asks the system not to restrict this app in the background: without it the foreground service cannot be
@@ -273,14 +295,17 @@ object RadioInstaller {
             "if [ -n \"\$w\" ] && kill -0 \"\$w\" 2>/dev/null; then echo \"running \$w\"; cat /proc/\$w/cgroup; " +
             "else echo \"NOT RUNNING (pid file: \${w:-none})\"; fi; " +
             "echo \"wifi \$(iw dev wlan0 link 2>/dev/null | grep -E 'freq|signal' | tr '\n' ' ')\"; " +
+            "echo '== interface channels'; for i in wlan0 wonder0 awdl0; do iw dev \"\$i\" info 2>/dev/null; done; echo; " +
             "echo \"policy-5ghz \$([ -f /data/adb/owly/policy-5ghz ] && echo yes || echo no) coex-on \$([ -f /data/adb/owly/coex-on ] && echo yes || echo no)\"; echo; " +
-            "echo '== daemon (last stats and events)'; t=\$(tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null); " +
-            "printf '%s\\n' \"\$t\" | grep -a STATS | tail -n 3; printf '%s\\n' \"\$t\" | grep -a -v STATS | tail -n 40; echo; " +
+            "echo '== daemon (last stats and events)'; " +
+            "tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null | grep -a STATS | tail -n 3; " +
+            "tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null | grep -a -v STATS | tail -n 40; echo; " +
             "echo '== watchdog'; tail -n 25 /data/adb/owly/stack/watch.log; echo; " +
             "echo '== rate'; tail -n 8 /data/adb/owly/stack/speed-watch.log; echo; " +
             "echo '== files'; ls -la $DIR 2>&1 | head -12; echo; " +
-            "for f in $START_LOG /data/adb/owly/stderr.log /data/adb/owly/stack/stack.log; do " +
-            "echo \"== \$f\"; tail -n 30 \$f 2>/dev/null; echo; done",
+            "echo '== module files'; sha256sum /data/adb/modules/mt6991_z_airdrop_wondertap/kernel/wonder.ko /data/adb/o13/kernel/wonder.ko /vendor_dlkm/lib/modules/mac80211.ko /vendor_dlkm/lib/modules/cfg80211.ko 2>&1; echo; " +
+            "for f in $START_LOG /data/adb/owly/stderr.log /data/adb/owly/stack/stack.log /data/adb/owly/stack/radio.log /data/adb/owly/stack/watch.log; do " +
+            "echo \"== \$f\"; tail -n 100 \$f 2>/dev/null; echo; done",
         30,
     ).ifBlank { "(no output — su did not answer; is root granted to AirDrop in KernelSU?)" }
 

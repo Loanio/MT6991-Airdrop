@@ -78,7 +78,9 @@ object Hub {
         Thread({ try { work() } finally { busy.set(false) } }, name).start()
     }
 
-    fun refreshLsposed() = once(lsposedBusy, "airdrop-lsposed") { refreshLsposedNow() }
+    fun refreshLsposed() {
+        if (!RadioInstaller.isPlc110()) once(lsposedBusy, "airdrop-lsposed") { refreshLsposedNow() }
+    }
 
     @Volatile private var lsposedGrantTried = false
 
@@ -142,6 +144,7 @@ object Hub {
     }
 
     private fun pushPolicy() {
+        if (RadioInstaller.isPlc110()) return
         askModule(Intent().putExtra("cmd", "policy").putExtra("yield", _policy.value == WifiPolicy.Yield))
         // Idle on 5 GHz channel 149 unless the user chose to keep Wi-Fi undisturbed. On 2.4 GHz channel 6 an
         // iPhone gives AirDrop one or two of its sixteen slots, and its request took 5-6 s to arrive instead of 1-2.
@@ -161,9 +164,11 @@ object Hub {
                 p == WifiPolicy.StopWifi &&
                     (inc.any { it.state == ReceiveState.Receiving } || out.values.any { it.state == SendState.Sending })
             }.distinctUntilChanged().collectLatest { active ->
+                Log.i(TAG, "StopWifi policy collector active=$active policy=${_policy.value}")
                 if (active) {
                     val wifiOn = runCatching { Settings.Global.getInt(ctx.contentResolver, "wifi_on", 0) }.getOrDefault(0) == 1
                     if (wifiOn) {
+                        Log.w(TAG, "StopWifi policy requests Wi-Fi off for an active transfer")
                         prefs.edit().putBoolean(WIFI_OFF_BY_US, true).apply()
                         RadioInstaller.setWifi(false)
                     }
@@ -224,14 +229,15 @@ object Hub {
             // In this order: the foreground-service type depends on the Bluetooth permission, and a start
             // refused in the background is allowed once the app is exempt.
             runCatching { BleWakeAdvertiser.ensurePermissions(ctx) }
+            if (_airdrop.value) wakeReceiver(RECEIVER_WAKE)
             runCatching { RadioInstaller.protectApp(ctx.packageName) }
             // The share app hosts the module that raises the receive card; keep the system from restricting it.
-            runCatching { RadioInstaller.protectApp(Ipc.SHARE_PKG) }
+            if (!RadioInstaller.isPlc110()) runCatching { RadioInstaller.protectApp(Ipc.SHARE_PKG) }
             syncKeepAlive()
-            runCatching { RadioInstaller.provisionToken(ctx, Ipc.appToken(ctx)) }
+            if (!RadioInstaller.isPlc110()) runCatching { RadioInstaller.provisionToken(ctx, Ipc.appToken(ctx)) }
         }, "airdrop-setup").start()
         refreshRoot()
-        refreshLsposed()
+        if (!RadioInstaller.isPlc110()) refreshLsposed()
         client.start()
         cleanStaleStaging()
         Thread {
@@ -317,6 +323,7 @@ object Hub {
         }
 
         val ok = if (radioOutdated()) Health.Outdated else Health.Ready
+        if (RadioInstaller.isPlc110()) { _health.value = ok; return }
         if (moduleAnswers()) { _health.value = ok; return }
         // Killed, or frozen so deep the broadcast did not reach it: launch it as root and ask again.
         Log.w(TAG, "the share app did not answer; waking it")
@@ -351,6 +358,7 @@ object Hub {
 
     /** Restarts the AirDrop session when it has gone stale, or as idle insurance; see [SessionGuard]. */
     private fun guardSession() {
+        if (RadioInstaller.isPlc110()) return
         if (!_airdrop.value || !_connected.value || !_status.value.on) return
         val now = System.currentTimeMillis()
         // Our own search for iPhones (the share panel) and our own sends also bring iPhone data in, with no
@@ -488,6 +496,7 @@ object Hub {
     private const val SUPERVISE_GAP_MS = 3 * 60_000L
     private const val TAG = "AirDrop"
     private const val AIRDROP_KEY = "airdrop_on"
+    private const val RECEIVER_WAKE = "receiver-active"
 
     fun markRadioInstalled() {
         if (prefs.getBoolean("radio_installed", false)) return
@@ -501,6 +510,7 @@ object Hub {
         lastToggleAt = System.currentTimeMillis()
         _airdrop.value = on
         prefs.edit().putBoolean(AIRDROP_KEY, on).apply()
+        if (on) wakeReceiver(RECEIVER_WAKE) else sleepReceiver(RECEIVER_WAKE)
         if (!on) discover(false)
         Thread({
             if (on) {
@@ -518,7 +528,7 @@ object Hub {
         runCatching { Settings.Global.getString(ctx.contentResolver, ISLAND_STAMP_KEY) }
             .getOrNull()?.toLongOrNull() != null
 
-    private fun islandSeen() = _status.value.moduleActive || islandModuleSeen()
+    private fun islandSeen() = !RadioInstaller.isPlc110() && (_status.value.moduleActive || islandModuleSeen())
 
     /**
      * Commands to the module are foreground broadcasts. The share app sits in the background almost all the
@@ -526,6 +536,14 @@ object Hub {
      * foreground one is delivered at once and thaws the process to do it.
      */
     private fun askModule(i: Intent) {
+        if (RadioInstaller.isPlc110()) {
+            when (i.getStringExtra("cmd")) {
+                "discover" -> client.send(Cmd.discover(i.getBooleanExtra("on", false)))
+                "cancel" -> client.send(Cmd.cancel(i.getStringExtra("mac").orEmpty()))
+                "ping" -> client.send(Cmd.status())
+            }
+            return
+        }
         ctx.sendBroadcast(
             i.setAction(Ipc.ACTION_REQUEST).setPackage(Ipc.SHARE_PKG)
                 .putExtra("token", Ipc.appToken(ctx))
@@ -680,6 +698,7 @@ object Hub {
         Thread({
             val box = File(ctx.cacheDir, "outgoing/${UUID.randomUUID()}")
             try {
+                val stagedFiles = ArrayList<String>()
                 val staged = uris.mapIndexed { index, uri ->
                     watch.preparation.checkActive()
                     val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -698,10 +717,17 @@ object Hub {
                             output.write(buffer, 0, count)
                         }
                     } }
+                    stagedFiles.add(file.absolutePath)
                     FileProvider.getUriForFile(ctx, "${ctx.packageName}.sharefiles", file)
                 }
+                val directUrl = t.takeIf { RadioInstaller.isPlc110() && uris.isEmpty() && isWebUrl(it) }
+                if (RadioInstaller.isPlc110() && t.isNotEmpty() && directUrl == null) {
+                    box.mkdirs()
+                    val textFile = File(box, "shared-text.txt").apply { writeText(t) }
+                    stagedFiles.add(textFile.absolutePath)
+                }
                 val i = Intent().putExtra("cmd", "send").putExtra("mac", mac).putExtra("text", t)
-                if (staged.isNotEmpty()) {
+                if (staged.isNotEmpty() && !RadioInstaller.isPlc110()) {
                     staged.forEach { ctx.grantUriPermission(Ipc.SHARE_PKG, it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                     val clip = ClipData.newRawUri("files", staged.first())
                     staged.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
@@ -716,7 +742,8 @@ object Hub {
                     val published = watch.preparation.dispatch(System.currentTimeMillis()) {
                         watch.lastEventAt = watch.preparation.dispatchedAt!!
                         stagedOutgoing.put(mac, box)?.deleteRecursively()
-                        askModule(i)
+                        if (RadioInstaller.isPlc110()) client.send(Cmd.send(mac, stagedFiles, listOfNotNull(directUrl)))
+                        else askModule(i)
                     }
                     if (!published) box.deleteRecursively()
                 }
@@ -819,12 +846,14 @@ object Hub {
                 Log.i(TAG, "the system share mode is 'everyone'; the switch follows it")
                 _airdrop.value = true
                 prefs.edit().putBoolean(AIRDROP_KEY, true).apply()
+                wakeReceiver(RECEIVER_WAKE)
             }
             ShareMode.Action.FollowOff -> {
                 modeOddSince = 0L
                 Log.i(TAG, "sharing was turned off in the system; the switch follows it")
                 _airdrop.value = false
                 prefs.edit().putBoolean(AIRDROP_KEY, false).apply()
+                sleepReceiver(RECEIVER_WAKE)
                 discover(false)
             }
             ShareMode.Action.Restore -> {
@@ -962,7 +991,7 @@ object Hub {
             }
             is Event.Status -> {
                 _status.value = e
-                keepMode(e)
+                if (!RadioInstaller.isPlc110()) keepMode(e)
             }
             is Event.Inbox -> _inbox.value = e.files.sortedByDescending { it.modified }
             is Event.Wake -> {

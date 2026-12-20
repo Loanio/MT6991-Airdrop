@@ -7,13 +7,17 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -42,6 +46,7 @@ object BleWakeAdvertiser {
     private const val SLOW_RETRY_MS = 8_000L
 
     private var app: Context? = null
+    private var adapterReceiver: BroadcastReceiver? = null
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -55,8 +60,56 @@ object BleWakeAdvertiser {
 
     private val holds = LinkedHashSet<String>()
 
-    fun attach(ctx: Context) {
-        app = ctx.applicationContext
+    @Synchronized fun attach(ctx: Context) {
+        val context = ctx.applicationContext
+        app = context
+        if (adapterReceiver != null) return
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+                val state = intent.getIntExtra(
+                    BluetoothAdapter.EXTRA_STATE,
+                    BluetoothAdapter.ERROR,
+                )
+                onThread { handleAdapterState(context.applicationContext, state) }
+            }
+        }
+        adapterReceiver = receiver
+        try {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        } catch (t: Throwable) {
+            adapterReceiver = null
+            Log.w(TAG, "$MARK could not register Bluetooth state receiver: $t")
+        }
+    }
+
+    private fun handleAdapterState(ctx: Context, state: Int) {
+        when (state) {
+            BluetoothAdapter.STATE_TURNING_OFF,
+            BluetoothAdapter.STATE_OFF -> {
+                if (running || callback != null || advertiser != null) {
+                    Log.i(TAG, "$MARK Bluetooth adapter stopped; preserving ${holds.size} hold(s) for resume")
+                }
+                running = false
+                starting = false
+                startedAt = 0L
+                retries = 0
+                callback = null
+                advertiser = null
+                handler?.removeCallbacks(sweep)
+            }
+            BluetoothAdapter.STATE_ON -> {
+                if (holds.isNotEmpty() && !running) {
+                    begin(ctx, holds.first(), "Bluetooth adapter restored")
+                }
+            }
+        }
     }
 
     fun payload(): ByteArray {
@@ -65,9 +118,7 @@ object BleWakeAdvertiser {
         p[1] = AIRDROP_TLV_LEN.toByte()
         p[2] = VERSION_3.toByte()
         Random.nextBytes(p, 3, 6)
-        p[6] = 0; p[7] = 0; p[8] = 0
-        p[9] = VERSION_3_MARKER.toByte()
-        for (i in 10..19) p[i] = 0
+        p[10] = VERSION_3_MARKER.toByte()
         return p
     }
 
@@ -177,6 +228,11 @@ object BleWakeAdvertiser {
         val cb = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
                 onThread {
+                    if (callback !== this) {
+                        Log.i(TAG, "$MARK ignoring stale start success for $reason")
+                        stopAdvertisement(adv, this)
+                        return@onThread
+                    }
                     running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
                     Log.i(
                         TAG,
@@ -190,6 +246,10 @@ object BleWakeAdvertiser {
 
             override fun onStartFailure(errorCode: Int) {
                 onThread {
+                    if (callback !== this) {
+                        Log.i(TAG, "$MARK ignoring stale start failure for $reason")
+                        return@onThread
+                    }
                     when (errorCode) {
                         AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> {
                             running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0

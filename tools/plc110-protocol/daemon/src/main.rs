@@ -1,0 +1,450 @@
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddrV6;
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use owly_airdrop::driver::{
+    mdns::{Mdns, Registration},
+    receiver::{Options, Receiver, ReceiverEvent, Request},
+    sender::{Event as SendEvent, Payload, Sender},
+    tls::Identity,
+};
+use owly_airdrop::proto::{
+    mdns::{Burst, Service},
+    messages::Offer,
+    receiver::Config as ReceiveConfig,
+    sender::{Config as SendConfig, Outcome},
+};
+use owly_awdl::{Channel, Config, MacAddr, PeerInfo, Presence, RadioConstraints};
+use owly_radio::native::Native;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinHandle;
+
+const STATE: &str = "/data/adb/owly/plc110-state";
+const ENABLED: &str = "/data/adb/owly/plc110-enabled";
+const APP_UID: &str = "/data/adb/owly/plc110-app-uid";
+const INBOX: &str = "/storage/emulated/0/Download/Owly";
+const SESSION_SCRIPT: &str = "/data/adb/o13/bin/plc110-session.sh";
+const SOCKET: &[u8] = b"owly-android";
+
+fn emit(events: &broadcast::Sender<Value>, event: Value) {
+    let _ = events.send(event);
+}
+
+fn listener() -> io::Result<UnixListener> {
+    // Android's LocalSocket uses the Linux abstract Unix socket namespace.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) };
+    if fd < 0 { return Err(io::Error::last_os_error()); }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, src) in address.sun_path[1..].iter_mut().zip(SOCKET) { *dst = *src as libc::c_char; }
+    let len = (std::mem::size_of::<libc::sa_family_t>() + 1 + SOCKET.len()) as libc::socklen_t;
+    let result = unsafe { libc::bind(std::os::fd::AsRawFd::as_raw_fd(&fd), &address as *const _ as *const libc::sockaddr, len) };
+    if result != 0 { return Err(io::Error::last_os_error()); }
+    if unsafe { libc::listen(std::os::fd::AsRawFd::as_raw_fd(&fd), 8) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    UnixListener::from_std(std::os::unix::net::UnixListener::from(fd))
+}
+
+fn authorized(stream: &UnixStream) -> bool {
+    let Ok(cred) = stream.peer_cred() else { return false; };
+    let allowed = std::fs::read_to_string(APP_UID).ok().and_then(|s| s.trim().parse::<u32>().ok());
+    cred.uid() == 0 || Some(cred.uid()) == allowed
+}
+
+async fn serve_client(stream: UnixStream, commands: mpsc::Sender<Value>, events: broadcast::Sender<Value>) {
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let mut updates = events.subscribe();
+    loop {
+        tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(line)) if line.len() <= 65536 => {
+                    if let Ok(command) = serde_json::from_str(&line) {
+                        if commands.send(command).await.is_err() { break; }
+                    }
+                }
+                _ => break,
+            },
+            update = updates.recv() => match update {
+                Ok(event) => {
+                    let mut line = event.to_string();
+                    line.push('\n');
+                    if write.write_all(line.as_bytes()).await.is_err() { break; }
+                }
+                Err(_) => break,
+            },
+        }
+    }
+}
+
+fn script(action: &str) -> io::Result<()> {
+    let result = Command::new("sh").arg(SESSION_SCRIPT).arg(action).status()?;
+    if result.success() { Ok(()) } else { Err(io::Error::other(format!("session {action}: {result}"))) }
+}
+
+struct Session {
+    native: Native,
+    _registration: Registration,
+    peers: watch::Receiver<Vec<PeerInfo>>,
+    receiver: JoinHandle<()>,
+    forwarding: JoinHandle<()>,
+    browse: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    async fn start(internal: mpsc::Sender<Internal>) -> Result<Self, Box<dyn std::error::Error>> {
+        eprintln!("PLC110 session starting");
+        script("prepare")?;
+        let result = Self::open(internal).await;
+        if result.is_err() { let _ = script("down"); }
+        if result.is_ok() { eprintln!("PLC110 session ready"); }
+        result
+    }
+
+    async fn open(internal: mpsc::Sender<Internal>) -> Result<Self, Box<dyn std::error::Error>> {
+        let addr: MacAddr = std::fs::read_to_string("/sys/class/net/wondertap0/address")?.trim().parse()?;
+        let radio = RadioConstraints { channel: Channel(6), presence: Presence::Fixed };
+        let mut config = Config::new(addr, "PLC110", radio);
+        config.rssi_threshold = None;
+        config.neighbour_echo = false;
+        let (peers, peer_rx) = watch::channel(Vec::new());
+        let native = Native::start("wondertap0", "awdl0", config, peers)?;
+        let index = native.index;
+        let opened = async {
+            script("network")?;
+            std::fs::create_dir_all(STATE)?;
+            std::fs::create_dir_all(INBOX)?;
+            let identity = Identity::load_or_generate(Path::new(STATE))?;
+            let mut config = ReceiveConfig::new("PLC110");
+            config.model_name = "OnePlus Ace 5 Ultra".into();
+            let socket = SocketAddrV6::new(addr.link_local(), 8771, 0, index);
+            let (receiver, mut events) = Receiver::bind(socket, &identity, Options::new(config, INBOX.into())).await?;
+            let registration = Mdns::new(index).with_burst(Some(Burst {
+                count: 4, interval: Duration::from_millis(100), pause: Duration::from_secs(1),
+            })).register(Service {
+                instance: "504C43313130".into(), host: "plc110".into(),
+                port: 8771, addr: addr.link_local(), flags: 0x089,
+            }).await?;
+            let receiver_task = tokio::spawn(receiver.run());
+            let forwarding = tokio::spawn(async move {
+                while let Some(event) = events.recv().await {
+                    if internal.send(Internal::Receive(event)).await.is_err() { break; }
+                }
+            });
+            Ok::<_, Box<dyn std::error::Error>>((registration, receiver_task, forwarding))
+        }.await;
+        match opened {
+            Ok((registration, receiver, forwarding)) => Ok(Session {
+                native, _registration: registration, peers: peer_rx, receiver, forwarding, browse: None,
+            }),
+            Err(error) => { native.stop(); Err(error) }
+        }
+    }
+
+    async fn set_browse(&mut self, active: bool) {
+        if active && self.browse.is_none() {
+            match Mdns::new(self.native.index).browse().await {
+                Ok(mut browse) => {
+                    self.browse = Some(tokio::spawn(async move {
+                        while browse.events.recv().await.is_some() {}
+                    }));
+                }
+                Err(error) => eprintln!("PLC110 mDNS browse: {error}"),
+            }
+        } else if !active {
+            if let Some(task) = self.browse.take() { task.abort(); }
+        }
+    }
+
+    fn stop(mut self) {
+        eprintln!("PLC110 session stopping");
+        if let Some(task) = self.browse.take() { task.abort(); }
+        self.receiver.abort();
+        self.forwarding.abort();
+        drop(self._registration);
+        self.native.stop();
+        let _ = script("down");
+    }
+}
+
+enum Internal {
+    Receive(ReceiverEvent),
+    Found(String, String, String),
+    Finished(String),
+}
+
+fn status(active: bool, error: &str) -> Value {
+    json!({"ev":"status","state":if active {"on"} else if error.is_empty() {"off"} else {"failed"},
+        "name":"PLC110","version":"plc110-protocol-1","error":error,"oshare":0,
+        "module":true,"module_state":"on","coex":{"available":false,"wanted":false,"active":false}})
+}
+
+fn inbox() -> Value {
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(INBOX) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if !meta.is_file() { continue; }
+                let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis() as u64);
+                files.push(json!({"name":entry.file_name().to_string_lossy(),"size":meta.len(),"modified":modified}));
+            }
+        }
+    }
+    json!({"ev":"inbox","files":files})
+}
+
+fn send_peers(events: &broadcast::Sender<Value>, peers: &HashMap<String, (Value, Instant)>, discovering: bool) {
+    let list: Vec<_> = if discovering { peers.values().map(|(p, _)| p.clone()).collect() } else { Vec::new() };
+    emit(events, json!({"ev":"peers","peers":list}));
+}
+
+fn valid_payload(command: &Value) -> Option<Payload> {
+    let paths = command["paths"].as_array().cloned().unwrap_or_default();
+    let urls = command["urls"].as_array().cloned().unwrap_or_default();
+    if !paths.is_empty() && urls.is_empty() {
+        let mut files = Vec::new();
+        for path in paths {
+            let path = PathBuf::from(path.as_str()?);
+            let path = path.canonicalize().ok()?;
+            if !path.starts_with("/data/user/0/com.owly.android/cache/outgoing") || !path.is_file() { return None; }
+            files.push(path);
+        }
+        Some(Payload::Files(files))
+    } else if paths.is_empty() && !urls.is_empty() {
+        let urls: Option<Vec<String>> = urls.iter().map(|u| {
+            let s = u.as_str()?;
+            (s.starts_with("https://") || s.starts_with("http://")).then(|| s.to_string())
+        }).collect();
+        urls.map(Payload::Urls)
+    } else { None }
+}
+
+async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: broadcast::Sender<Value>,
+                   internal: mpsc::Sender<Internal>) {
+    eprintln!("PLC110 send started");
+    let mut config = SendConfig::new("PLC110", "504C43313130");
+    config.model_name = "OnePlus Ace 5 Ultra".into();
+    config.ask_timeout = Duration::from_secs(90);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let progress_events = events.clone();
+    let progress_mac = mac.clone();
+    let progress = tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            let (state, sent, total) = match event {
+                SendEvent::Accepted => ("sending", 0, 0),
+                SendEvent::Progress(p) => ("sending", p.sent, p.total),
+            };
+            emit(&progress_events, json!({"ev":"transfer","mac":progress_mac,"state":state,"sent":sent,"total":total}));
+        }
+    });
+    let result = match Sender::new(config) {
+        Ok(sender) => {
+            let mut result = None;
+            for _ in 0..4 {
+                match sender.send(addr, &payload, 0, Some(tx.clone())).await {
+                    Ok(outcome) => { result = Some(Ok(outcome)); break; }
+                    Err(error) => {
+                        result = Some(Err(error));
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+            result.unwrap_or_else(|| Err(io::Error::other("connection failed")))
+        }
+        Err(error) => Err(error),
+    };
+    drop(tx);
+    let _ = progress.await;
+    let (state, error) = match result {
+        Ok(Outcome::Delivered) => ("delivered", String::new()),
+        Ok(Outcome::Declined) => ("declined", String::new()),
+        Ok(other) => ("failed", format!("{other:?}")),
+        Err(error) => ("failed", error.to_string()),
+    };
+    eprintln!("PLC110 send {state}: {error}");
+    emit(&events, json!({"ev":"transfer","mac":mac,"state":state,"error":error}));
+    let _ = internal.send(Internal::Finished(mac)).await;
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    rustls::crypto::ring::default_provider().install_default().expect("crypto provider");
+    let listener = listener()?;
+    let (commands_tx, mut commands) = mpsc::channel(32);
+    let (internal_tx, mut internal) = mpsc::channel(128);
+    let (events, _) = broadcast::channel(256);
+    let mut session: Option<Session> = None;
+    let mut pending: HashMap<u64, Request> = HashMap::new();
+    let mut peers: HashMap<String, (Value, Instant)> = HashMap::new();
+    let mut attempted: HashMap<String, Instant> = HashMap::new();
+    let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let mut discovering = false;
+    let mut error = String::new();
+    let mut retry_after = Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => if let Ok((stream, _)) = accepted {
+                if authorized(&stream) { tokio::spawn(serve_client(stream, commands_tx.clone(), events.clone())); }
+            },
+            command = commands.recv() => if let Some(command) = command {
+                match command["cmd"].as_str().unwrap_or("") {
+                    "reconcile" => emit(&events, status(session.is_some(), &error)),
+                    "inbox" => emit(&events, inbox()),
+                    "discover" => {
+                        discovering = command["on"].as_bool().unwrap_or(false);
+                        eprintln!("PLC110 discovery {discovering}");
+                        if discovering { attempted.clear(); }
+                        if let Some(s) = session.as_mut() { s.set_browse(discovering).await; }
+                        send_peers(&events, &peers, discovering);
+                    }
+                    "answer" => if let Some(id) = command["id"].as_u64() {
+                        if let Some(request) = pending.remove(&id) {
+                            eprintln!("PLC110 answer {id} accept={}", command["accept"]);
+                            if command["accept"].as_bool().unwrap_or(false) {
+                                request.accept();
+                                emit(&events, json!({"ev":"receiving","id":id,"received":0,"total":0}));
+                            } else { request.decline(); }
+                        }
+                    },
+                    "cancel" => if let Some(mac) = command["mac"].as_str() {
+                        if let Some(task) = sends.remove(mac) { task.abort(); }
+                        emit(&events, json!({"ev":"transfer","mac":mac,"state":"cancelled"}));
+                    },
+                    "send" => if let Some(mac) = command["mac"].as_str() {
+                        let address = mac.parse::<MacAddr>().ok();
+                        let index = session.as_ref().map(|s| s.native.index);
+                        if sends.contains_key(mac) { continue; }
+                        if let (Some(address), Some(index), Some(payload)) = (address, index, valid_payload(&command)) {
+                            if !peers.contains_key(mac) {
+                                emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
+                                continue;
+                            }
+                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
+                            let task = tokio::spawn(send_file(mac.to_string(), SocketAddrV6::new(address.link_local(), 8770, 0, index),
+                                payload, events.clone(), internal_tx.clone()));
+                            sends.insert(mac.to_string(), task);
+                        } else {
+                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Invalid transfer"}));
+                        }
+                    },
+                    _ => {}
+                }
+            },
+            event = internal.recv() => match event {
+                Some(Internal::Receive(ReceiverEvent::Request(request))) => {
+                    let id = request.id;
+                    eprintln!("PLC110 incoming {id}");
+                    let (files, urls, total) = match &request.ask.offer {
+                        Offer::Files(files) => (files.iter().map(|f| f.name.clone()).collect::<Vec<_>>(), Vec::new(),
+                            files.iter().map(|f| f.size.unwrap_or(0)).sum::<u64>()),
+                        Offer::Urls(urls) => (Vec::new(), urls.clone(), 0),
+                    };
+                    emit(&events, json!({"ev":"incoming","id":id,"from":request.ask.sender_computer_name,
+                        "model":request.ask.sender_model_name,"files":files,"urls":urls,"total":total}));
+                    pending.insert(id, request);
+                }
+                Some(Internal::Receive(ReceiverEvent::Withdrawn { id })) => {
+                    pending.remove(&id);
+                    emit(&events, json!({"ev":"withdrawn","id":id}));
+                }
+                Some(Internal::Receive(ReceiverEvent::Received { id, paths })) => {
+                    eprintln!("PLC110 received {id} items={}", paths.len());
+                    pending.remove(&id);
+                    emit(&events, json!({"ev":"received","id":id,"paths":paths}));
+                    emit(&events, inbox());
+                }
+                Some(Internal::Receive(ReceiverEvent::Urls { id, urls })) => {
+                    pending.remove(&id);
+                    emit(&events, json!({"ev":"urls","id":id,"urls":urls}));
+                }
+                Some(Internal::Receive(ReceiverEvent::Failed { id, reason })) => {
+                    eprintln!("PLC110 receive failed {id}: {reason}");
+                    pending.remove(&id);
+                    emit(&events, json!({"ev":"failed","id":id,"reason":reason}));
+                }
+                Some(Internal::Found(mac, name, model)) => {
+                    peers.insert(mac.clone(), (json!({"mac":mac,"name":name,"model":model}), Instant::now()));
+                    send_peers(&events, &peers, discovering);
+                }
+                Some(Internal::Finished(mac)) => { sends.remove(&mac); }
+                _ => {}
+            },
+            _ = tick.tick() => {
+                let wanted = Path::new(ENABLED).exists();
+                if wanted && session.is_none() && Instant::now() >= retry_after {
+                    match Session::start(internal_tx.clone()).await {
+                        Ok(mut s) => {
+                            s.set_browse(discovering).await;
+                            session = Some(s); error.clear(); emit(&events, status(true, ""));
+                        }
+                        Err(e) => {
+                            error = e.to_string();
+                            eprintln!("PLC110 session: {error}");
+                            retry_after = Instant::now() + Duration::from_secs(15);
+                            emit(&events, status(false, &error));
+                        }
+                    }
+                } else if !wanted {
+                    if let Some(s) = session.take() {
+                        for (_, task) in sends.drain() { task.abort(); }
+                        pending.clear();
+                        peers.clear();
+                        attempted.clear();
+                        s.stop();
+                        error.clear();
+                        emit(&events, status(false, ""));
+                        send_peers(&events, &peers, false);
+                    }
+                }
+                if let Some(s) = session.as_ref() {
+                    if s.native.failed().borrow().is_some() {
+                        if let Some(s) = session.take() { s.stop(); }
+                        retry_after = Instant::now() + Duration::from_secs(3);
+                        error = "Radio stopped".into();
+                        emit(&events, status(false, &error));
+                        continue;
+                    }
+                    if discovering {
+                        for peer in s.peers.borrow().iter() {
+                            let mac = peer.mac.to_string();
+                            if attempted.get(&mac).is_some_and(|t| t.elapsed() < Duration::from_secs(10)) { continue; }
+                            attempted.insert(mac.clone(), Instant::now());
+                            let addr = SocketAddrV6::new(peer.mac.link_local(), 8770, 0, s.native.index);
+                            let tx = internal_tx.clone();
+                            tokio::spawn(async move {
+                                let Ok(sender) = Sender::new(SendConfig::new("PLC110", "504C43313130")) else { return; };
+                                match tokio::time::timeout(Duration::from_secs(8), sender.discover(addr)).await {
+                                    Ok(Ok(Some(found))) => {
+                                        eprintln!("PLC110 discovered {mac}");
+                                        let _ = tx.send(Internal::Found(mac, found.computer_name, found.model_name.unwrap_or_default())).await;
+                                    }
+                                    other => eprintln!("PLC110 discovery {mac}: {other:?}"),
+                                }
+                            });
+                        }
+                        let before = peers.len();
+                        peers.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(45));
+                        if peers.len() != before { send_peers(&events, &peers, discovering); }
+                    }
+                }
+            },
+            _ = tokio::signal::ctrl_c() => break,
+            _ = terminate.recv() => break,
+        }
+    }
+    if let Some(s) = session { s.stop(); }
+    Ok(())
+}

@@ -174,4 +174,7 @@
     <string name="log_refresh">刷新</string>
     <string name="restart_share">重启 OnePlus Share</string>
     <string name="health_outdated">AirDrop 服务版本过旧</string>
+    <string name="status_protocol">PLC110 协议服务</string>
+    <string name="status_protocol_ready">已连接</string>
+    <string name="status_protocol_starting">启动中</string>
 </resources>

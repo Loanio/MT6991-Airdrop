@@ -306,7 +306,11 @@ fun StatusCard(connected: Boolean, status: Event.Status) {
     LaunchedEffect(Unit) { bundledRadio = withContext(Dispatchers.IO) { RadioInstaller.bundledVersion(ctx) } }
     val installedRadio = moduleVersion ?: status.version
     val radioOutdated = connected && bundledRadio != null && installedRadio.isNotBlank() && installedRadio != bundledRadio
-    val kernelOk = kernel.startsWith("6.6.118")
+    val kernelOk = if (model == "PLC110") {
+        kernel.startsWith("6.6.89-android15-OP-WILD")
+    } else {
+        kernel.startsWith("6.6.118")
+    }
     val live = tick
     val granted = android.content.pm.PackageManager.PERMISSION_GRANTED
     val btGranted = live >= 0 && (
@@ -382,9 +386,11 @@ fun StatusCard(connected: Boolean, status: Event.Status) {
                 )
                 StatusRow(
                     Icons.Rounded.Extension,
-                    stringResource(R.string.status_module),
-                    stringResource(moduleText),
-                    if (moduleOk) Level.Ok else Level.Warn,
+                    stringResource(if (RadioInstaller.isPlc110()) R.string.status_protocol else R.string.status_module),
+                    stringResource(if (RadioInstaller.isPlc110()) {
+                        if (connected) R.string.status_protocol_ready else R.string.status_protocol_starting
+                    } else moduleText),
+                    if (if (RadioInstaller.isPlc110()) connected else moduleOk) Level.Ok else Level.Warn,
                 )
                 StatusRow(
                     Icons.Rounded.Bluetooth,
@@ -399,7 +405,7 @@ fun StatusCard(connected: Boolean, status: Event.Status) {
                     if (btGranted && btOn) Level.Ok else Level.Warn,
                 )
                 val restarting by Hub.restartingShare.collectAsStateWithLifecycle()
-                StatusRow(
+                if (!RadioInstaller.isPlc110()) StatusRow(
                     Icons.Rounded.Apps,
                     stringResource(R.string.status_share),
                     shareVersion ?: none,
@@ -737,6 +743,7 @@ fun SettingsScreen(padding: PaddingValues) {
         ) {
             RadioCard(advanced = true)
 
+            if (!RadioInstaller.isPlc110()) {
             val policy by Hub.policy.collectAsStateWithLifecycle()
             SettingsCard(
                 icon = Icons.Rounded.Wifi,
@@ -789,6 +796,7 @@ fun SettingsScreen(padding: PaddingValues) {
                 )
             }
 
+            }
             UpdateCard()
             LanguageCard()
             UninstallCard()

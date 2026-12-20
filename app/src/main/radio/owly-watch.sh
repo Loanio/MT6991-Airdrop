@@ -127,7 +127,9 @@ wanted() {
 
 if [ -f "$LOCK" ]; then
     other=$(cat "$LOCK" 2>/dev/null)
-    if [ -n "$other" ] && [ "$other" != "$$" ] && kill -0 "$other" 2>/dev/null; then
+    if [ -n "$other" ] && [ "$other" != "$$" ] &&
+        [ -r "/proc/$other/cmdline" ] &&
+        tr '\000' ' ' < "/proc/$other/cmdline" 2>/dev/null | grep -Fq "$MODDIR/bin/owly-watch.sh"; then
         echo "$(date '+%H:%M:%S') another watchdog (pid $other) is already running; exiting" >> "$LOG"
         exit 0
     fi
@@ -170,9 +172,39 @@ wait_session() {
     return 1
 }
 
+radio_ready_channel=""
+
+prepare_radio() {
+    if [ "$radio_ready_channel" = "$CH" ] &&
+        [ -e /sys/class/net/wondertap0 ] &&
+        [ -e /sys/class/net/wonder0 ] &&
+        [ "$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)" = up ] &&
+        [ "$(rx_nodrv)" = 0 ]; then
+        return 0
+    fi
+
+    radio_ready_channel=""
+    WONDER_CHANNEL="$CH" sh "$MODDIR/bin/stack.sh" up >>"$LOG" 2>&1 || {
+        log "WonderTap channel initialization failed on channel $CH"
+        return 1
+    }
+    [ -e /sys/class/net/wondertap0 ] || return 1
+    [ -e /sys/class/net/wonder0 ] || return 1
+    [ "$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)" = up ] || return 1
+    [ "$(rx_nodrv)" = 0 ] || return 1
+
+    actual=$(iw dev wonder0 info 2>/dev/null | awk '/^[[:space:]]*channel / { print $2; exit }')
+    if [ "$actual" != "$CH" ]; then
+        log "WonderTap reports channel ${actual:-unknown} after initialization for channel $CH"
+        return 1
+    fi
+    radio_ready_channel=$CH
+}
+
 start_owly() {
     cd "$MODDIR" 2>/dev/null || return 1
     rmmod owly_coex 2>/dev/null
+    prepare_radio || return 1
     daemon=$MODDIR/owly
     [ "$CH" = 6 ] && daemon=$PROFILE_6
     if command -v nice >/dev/null 2>&1; then
@@ -198,19 +230,13 @@ airdrop_connection_open() {
 }
 
 light_rebuild() {
-    [ -e /sys/class/net/wondertap0 ] || return 1
-    if [ ! -e /sys/class/net/wonder0 ]; then
-        iw phy wonder interface add wonder0 type monitor 2>>"$LOG" || return 1
-    fi
-    ip link set wonder0 up 2>>"$LOG" || return 1
-    iw dev wonder0 set channel "$CH" 2>>"$LOG" || return 1
-    [ "$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)" = up ] &&
-        [ "$(rx_nodrv)" = 0 ]
+    radio_ready_channel=""
+    prepare_radio
 }
 
 heavy_rebuild() {
-    WONDER_CHANNEL=$CH sh "$MODDIR/bin/stack.sh" up >> "$LOG" 2>&1 || return 1
-    return 0
+    log "skipping module unload/reload; cfg80211 workqueue must drain through a full reboot"
+    return 1
 }
 
 rx_nodrv() { cat /sys/module/wonder/parameters/opairshare_rx_nodrv 2>/dev/null || echo 0; }
@@ -222,7 +248,12 @@ rx_summary() {
 clear_awdl() {
     if [ -e /sys/class/net/awdl0 ]; then
         ip link set awdl0 down 2>/dev/null
-        iw dev awdl0 del 2>/dev/null
+        if iw dev awdl0 info >/dev/null 2>&1; then
+            iw dev awdl0 del 2>/dev/null
+        else
+            ip tuntap del dev awdl0 mode tap 2>/dev/null ||
+                log "could not remove stale awdl0 TAP"
+        fi
     fi
 }
 

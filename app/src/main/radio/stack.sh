@@ -7,6 +7,7 @@ STATE=/data/adb/owly/stack
 LOG=$STATE/radio.log
 CHAN=${WONDER_CHANNEL:-149}
 VENDOR=wlan_drv_gen4m_6991_6653
+PRIV_OFFSET=0x9b40
 
 mkdir -p "$STATE"
 log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG"; }
@@ -19,6 +20,9 @@ etc_is_intact() {
 
 preflight() {
     [ "$(id -u)" = 0 ] || { echo 'need root'; return 2; }
+    if [ "${PLC110_SESSION:-0}" != 1 ]; then
+        pidof owly >/dev/null 2>&1 && { echo 'owly is running; radio setup left untouched'; return 4; }
+    fi
     etc_is_intact || { echo '/system/etc is not intact; refusing to load'; return 1; }
     case "$(getprop ro.product.model)" in
         OPD2508|PKT110|PLB110|PLC110) ;;
@@ -27,14 +31,65 @@ preflight() {
     loaded "$VENDOR" || { echo "$VENDOR is not loaded; start Wi-Fi once first"; return 3; }
 }
 
+remove_awdl() {
+    [ -e /sys/class/net/awdl0 ] || return 0
+    ip link set awdl0 down 2>/dev/null
+    if iw dev awdl0 info >/dev/null 2>&1; then
+        iw dev awdl0 del 2>>"$LOG" || return 1
+    else
+        ip tuntap del dev awdl0 mode tap 2>>"$LOG" || {
+            log "awdl0 exists but could not be detached as a TAP"
+            return 1
+        }
+    fi
+}
+
 load_shim() {
-    if loaded mtk_wonder_dev; then return 0; fi
-    insmod "$KO/mtk_wonder_dev.ko" 2>>"$LOG" || {
-        log "provider-pinning shim load failed"
+    [ "$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)" != 0 ] &&
+        echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null
+    sym=$(awk -v m="[$VENDOR]" '$3=="dhd_wonder_priv" && $4==m {print $1; exit}' /proc/kallsyms 2>/dev/null)
+    case "$sym" in
+        ''|0000000000000000) sym="" ;;
+        *) priv="0x$sym"
+           insmod "$KO/mtk_wonder_dev.ko" priv_addr="$priv" 2>>"$LOG" || {
+               log "shim load failed"; echo "shim failed"; return 4; }
+           log "shim up, priv=$priv (dhd_wonder_priv from kallsyms)"
+           return 0 ;;
+    esac
+    if [ "$(getprop ro.product.model)" != OPD2508 ]; then
+        log "dhd_wonder_priv not visible in kallsyms; refusing to guess its address on $(getprop ro.product.model)"
+        echo "gen4m priv symbol not found"
+        return 3
+    fi
+    rodata=$(cat "/sys/module/$VENDOR/sections/.rodata" 2>/dev/null)
+    case "$rodata" in
+        0x0000000000000000|"")
+            log "gen4m rodata unreadable; is $VENDOR loaded?"
+            echo "gen4m not ready"
+            return 3
+            ;;
+    esac
+    hex=${rodata#0x}
+    hi=${hex%????????}
+    lo=${hex#????????}
+    lo_hi=$(( 0x${lo%????} ))
+    lo_lo=$(( 0x${lo#????} + PRIV_OFFSET ))
+    if [ "$lo_lo" -gt 65535 ]; then
+        lo_hi=$(( lo_hi + 1 ))
+        lo_lo=$(( lo_lo - 65536 ))
+    fi
+    if [ "$lo_hi" -gt 65535 ]; then
+        hi=$(printf '%x' $(( 0x$hi + 1 )))
+        lo_hi=$(( lo_hi - 65536 ))
+    fi
+    priv="0x${hi}$(printf '%04x%04x' "$lo_hi" "$lo_lo")"
+
+    insmod "$KO/mtk_wonder_dev.ko" priv_addr="$priv" 2>>"$LOG" || {
+        log "shim load failed"
         echo "shim failed"
         return 4
     }
-    log "shim up; dhd_wonder_priv import holds $VENDOR loaded"
+    log "shim up, priv=$priv"
     return 0
 }
 
@@ -53,21 +108,17 @@ prepare_memory() {
 }
 
 try_up() {
-    for i in wonder0 awdl0; do
+    for i in wonder0; do
         [ -e /sys/class/net/$i ] && ip link set "$i" down 2>/dev/null
         [ -e /sys/class/net/$i ] && iw dev "$i" del 2>/dev/null
     done
+    remove_awdl || { log "could not clear a stale awdl0 interface"; return 10; }
 
     if loaded wonder; then
-        rmmod wonder 2>>"$LOG" || log "rmmod wonder failed"
-        log "unloaded a previous wonder"
-        sleep 1
+        log "retaining the existing Wonder master and cfg80211 registration"
     fi
-    if loaded mtk_wonder_dev; then
-        rmmod mtk_wonder_dev 2>>"$LOG"
-        sleep 1
-    fi
-
+    # Keep the WLAN provider component registered while retries cycle the
+    # Wonder master. Recreating the shim can leave the master without ops.
     loaded mtk_wonder_dev || load_shim || return $?
 
     if ! loaded wonder; then
@@ -78,6 +129,8 @@ try_up() {
             return 5
         }
         log "wonder up"
+        # Let the component master attach to the persistent WLAN provider.
+        sleep 2
     fi
 
     if [ ! -e /sys/class/ieee80211/wonder ]; then
@@ -93,8 +146,8 @@ try_up() {
         }
     fi
 
-    # wondertap_init needs cached channel, rate, BSSID and country before
-    # mac80211 opens wonder0; set them while the interface is down.
+    # wondertap_init() requires the cache to contain all mandatory values
+    # before mac80211 opens wonder0. Set them while the interface is down.
     case "$CHAN" in
         ""|*[!0-9]*) log "invalid Wonder channel $CHAN"; echo "invalid channel"; return 6 ;;
     esac
@@ -111,7 +164,9 @@ try_up() {
     "$MODDIR/bin/speed-vcmd" wonder0 3 1 0 7 1 2>>"$LOG" || {
         log "WonderTap rate cache failed"; echo "rate setup failed"; return 6;
     }
-    "$MODDIR/bin/speed-vcmd" wonder0 2 2>>"$LOG" || {
+    bssid_helper="$MODDIR/bin/speed-vcmd"
+    [ "$(getprop ro.product.model)" != PLC110 ] || bssid_helper="$MODDIR/bin/plc110-speed-vcmd"
+    "$bssid_helper" wonder0 2 2>>"$LOG" || {
         log "WonderTap BSSID cache failed"; echo "BSSID setup failed"; return 6;
     }
     "$MODDIR/bin/speed-vcmd" wonder0 4 2>>"$LOG" || {
@@ -124,20 +179,13 @@ try_up() {
     }
     iw dev wonder0 set channel "$CHAN" 2>>"$LOG"
 
-    if [ ! -e /sys/class/net/awdl0 ]; then
-        iw phy wonder interface add awdl0 type monitor 2>>"$LOG"
-    fi
-    ip link set awdl0 up 2>>"$LOG"
-    iw dev awdl0 set channel "$CHAN" 2>>"$LOG"
-    if ! ip -6 addr show awdl0 2>/dev/null | grep -q inet6; then
-        ip -6 addr add fe80::1/64 dev awdl0 2>>"$LOG"
-    fi
+    # Owly Native creates awdl0 as a TAP carrying the AWDL IP network.
+    # The Wonder monitor is the packet-socket radio interface; keep awdl0 free
+    # for the daemon's /dev/net/tun attachment.
 
     if ! etc_is_intact; then
-        log "/system/etc changed during load; unloading"
-        rmmod wonder 2>/dev/null
-        rmmod mtk_wonder_dev 2>/dev/null
-        echo "/system/etc changed; radio unloaded"
+        log "/system/etc changed during load; leaving kernel modules resident"
+        echo "/system/etc changed; radio interfaces left down"
         return 1
     fi
 
@@ -190,15 +238,14 @@ do_up() {
 }
 
 do_down() {
-    pkill -x owly 2>/dev/null
+    [ "${PLC110_SESSION:-0}" = 1 ] || pkill -x owly 2>/dev/null
     sleep 1
-    for i in wonder0 awdl0; do
+    for i in wonder0; do
         [ -e /sys/class/net/$i ] && ip link set "$i" down 2>/dev/null
         [ -e /sys/class/net/$i ] && iw dev "$i" del 2>/dev/null
     done
-    loaded wonder && { rmmod wonder || return 10; }
-    loaded mtk_wonder_dev && { rmmod mtk_wonder_dev || return 11; }
-    log "stack down"
+    remove_awdl || { log "could not clear awdl0 during stack stop"; return 10; }
+    log "interfaces down; Wonder master and WLAN provider retained"
     echo "STACK_DOWN"
     return 0
 }

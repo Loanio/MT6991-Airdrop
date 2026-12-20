@@ -13,10 +13,12 @@ STAGE=$D.stage.$STAMP
 BACKUP=$D.old.$STAMP
 BOOT_BACKUP=$D.boot-old.$STAMP
 BOOT_NEW=$D.boot-new.$STAMP
+CONFIG_BACKUP=$D.config-old.$STAMP
 HAD_INSTALL=0
 HAD_BOOT=0
 SWAPPED=0
 BOOT_CHANGED=0
+CONFIG_CHANGED=0
 COMMITTED=0
 STOPPED=0
 
@@ -69,10 +71,20 @@ finish() {
         if [ "$BOOT_CHANGED" = 1 ]; then
             if [ "$HAD_BOOT" = 1 ]; then cp -p "$BOOT_BACKUP" "$BOOT" || exit 1; else rm -f "$BOOT" || exit 1; fi
         fi
+        if [ "$CONFIG_CHANGED" = 1 ]; then
+            for name in radio.toml drivers.toml; do
+                if [ -f "$CONFIG_BACKUP/$name.present" ]; then
+                    cp -f "$CONFIG_BACKUP/$name" "/data/etc/$name" || exit 1
+                else
+                    rm -f "/data/etc/$name" || exit 1
+                fi
+            done
+        fi
         if [ "$STOPPED" = 1 ] && [ -f "$D/service.sh" ]; then start_radio; fi
         echo 'Installation failed; previous installation and boot entry restored where available'
     fi
     rm -rf "$STAGE"
+    rm -rf "$CONFIG_BACKUP"
     rm -f "$BOOT_NEW"
     exit "$rc"
 }
@@ -82,10 +94,43 @@ mkdir "$STAGE" || exit 1
 unzip -oq "$ZIP" -d "$STAGE" || exit 1
 [ -f "$STAGE/module.prop" ] && [ -f "$STAGE/service.sh" ] && [ -f "$STAGE/bin/stack.sh" ] && [ -f "$STAGE/owly" ] || exit 1
 chmod 755 "$STAGE/owly" "$STAGE/service.sh" "$STAGE/bin/"* || exit 1
+if [ "$(getprop ro.product.model)" = PLC110 ]; then
+    [ -s "$STAGE/bin/plc110-owly" ] && [ -s "$STAGE/bin/plc110-speed-vcmd" ] &&
+        [ -f "$STAGE/bin/plc110-service.sh" ] && [ -f "$STAGE/bin/plc110-session.sh" ] || exit 1
+    cp -f "$STAGE/bin/plc110-owly" "$STAGE/owly" || exit 1
+    chmod 755 "$STAGE/owly" "$STAGE/bin/plc110-owly" "$STAGE/bin/plc110-speed-vcmd" || exit 1
+    KSU_MODULE=""
+    for candidate in \
+        /data/adb/modules/mt6991_z_airdrop_wondertap \
+        /data/adb/modules/mt6991_airdrop_wondertap; do
+        if [ -s "$candidate/kernel/wonder.ko" ] &&
+            [ -s "$candidate/kernel/mtk_wonder_dev.ko" ] &&
+            [ -s "$candidate/kernel.release" ]; then
+            KSU_MODULE=$candidate
+            break
+        fi
+    done
+    [ -n "$KSU_MODULE" ] || { echo "PLC110 WonderTap KSU modules are required"; exit 1; }
+    [ "$(cat "$KSU_MODULE/kernel.release")" = "$(uname -r)" ] ||
+        { echo "PLC110 WonderTap module kernel release does not match"; exit 1; }
+    mkdir -p "$STAGE/kernel" || exit 1
+    cp -f "$KSU_MODULE/kernel/wonder.ko" "$STAGE/kernel/wonder.ko" || exit 1
+    cp -f "$KSU_MODULE/kernel/mtk_wonder_dev.ko" "$STAGE/kernel/mtk_wonder_dev.ko" || exit 1
+    if [ -s "$KSU_MODULE/radio/owly_coex.ko" ]; then
+        cp -f "$KSU_MODULE/radio/owly_coex.ko" "$STAGE/owly_coex.ko" || exit 1
+        [ ! -d "$STAGE/profiles/6" ] || cp -f "$KSU_MODULE/radio/owly_coex.ko" "$STAGE/profiles/6/owly_coex.ko" || exit 1
+    fi
+fi
 sed -i "s/^country = .*/country = \"$COUNTRY\"/" "$STAGE/etc/radio.toml" || exit 1
 printf '%s\n' "$ORIGINAL" > "$STAGE/share-original" || exit 1
 printf '%s\n' com.owly.android > "$STAGE/.airdrop-owned" || exit 1
-mkdir -p "${BOOT%/*}" "${LOG%/*}" || exit 1
+mkdir -p "${BOOT%/*}" "${LOG%/*}" /data/etc "$CONFIG_BACKUP" || exit 1
+for name in radio.toml drivers.toml; do
+    if [ -f "/data/etc/$name" ]; then
+        cp -p "/data/etc/$name" "$CONFIG_BACKUP/$name" || exit 1
+        : > "$CONFIG_BACKUP/$name.present"
+    fi
+done
 if [ -e "$BOOT" ]; then cp -p "$BOOT" "$BOOT_BACKUP" || exit 1; HAD_BOOT=1; fi
 cp "$BOOT_SOURCE" "$BOOT_NEW" && chmod 755 "$BOOT_NEW" || exit 1
 STOPPED=1
@@ -93,6 +138,9 @@ stop_radio || exit 1
 if [ -d "$D" ]; then mv "$D" "$BACKUP" || exit 1; HAD_INSTALL=1; fi
 mv "$STAGE" "$D" || exit 1
 SWAPPED=1
+CONFIG_CHANGED=1
+cp -f "$D/etc/radio.toml" /data/etc/radio.toml || exit 1
+cp -f "$D/etc/drivers.toml" /data/etc/drivers.toml || exit 1
 BOOT_CHANGED=1
 mv -f "$BOOT_NEW" "$BOOT" || exit 1
 start_radio
