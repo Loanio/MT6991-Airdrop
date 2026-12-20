@@ -5,7 +5,7 @@ MODDIR=$(CDPATH= cd -- "${0%/*}/.." && pwd)
 KO="$MODDIR/kernel"
 STATE=/data/adb/owly/stack
 LOG=$STATE/radio.log
-CHAN=${WONDER_CHANNEL:-149}
+CHAN=${WONDER_CHANNEL:-6}
 VENDOR=wlan_drv_gen4m_6991_6653
 PRIV_OFFSET=0x9b40
 

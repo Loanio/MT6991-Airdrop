@@ -7,11 +7,11 @@ mkdir -p "$S"
 case "${1:-}" in
     prepare)
         old=$(cat /proc/sys/kernel/kptr_restrict)
-        PLC110_SESSION=1 WONDER_CHANNEL=149 sh "$D/bin/stack.sh" up
+        PLC110_SESSION=1 WONDER_CHANNEL=6 sh "$D/bin/stack.sh" up
         rc=$?
         echo "$old" > /proc/sys/kernel/kptr_restrict
         [ "$rc" = 0 ] || exit "$rc"
-        iw dev wonder0 set freq 5745 HT20
+        iw dev wonder0 set freq 2437 HT20
         ;;
     network)
         [ -e /sys/class/net/awdl0 ] || exit 1

@@ -130,7 +130,7 @@ impl Session {
 
     async fn open(internal: mpsc::Sender<Internal>) -> Result<Self, Box<dyn std::error::Error>> {
         let addr: MacAddr = std::fs::read_to_string("/sys/class/net/wondertap0/address")?.trim().parse()?;
-        let radio = RadioConstraints { channel: Channel(149), presence: Presence::Fixed };
+        let radio = RadioConstraints { channel: Channel(6), presence: Presence::Fixed };
         let mut config = Config::new(addr, "PLC110", radio);
         config.rssi_threshold = None;
         config.neighbour_echo = false;
