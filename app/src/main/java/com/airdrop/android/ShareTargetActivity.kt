@@ -46,6 +46,7 @@ import com.airdrop.android.ui.AirDropTheme
 import kotlinx.coroutines.launch
 
 class ShareTargetActivity : ComponentActivity() {
+    private val discoveryOwner = "share-sheet:${java.util.UUID.randomUUID()}"
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,7 +54,7 @@ class ShareTargetActivity : ComponentActivity() {
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
         if (uris.isEmpty() && text.isBlank()) { finish(); return }
         Hub.init(this)
-        Hub.discover(true, wake = WAKE)
+        Hub.discover(true, wake = discoveryOwner)
         setContent {
             AirDropTheme {
                 val peers by Hub.peers.collectAsStateWithLifecycle()
@@ -136,7 +137,7 @@ class ShareTargetActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        Hub.sleepReceiver(WAKE)
+        Hub.discover(false, wake = discoveryOwner)
         super.onDestroy()
     }
 
@@ -148,4 +149,3 @@ class ShareTargetActivity : ComponentActivity() {
     }
 }
 
-private const val WAKE = "share-sheet"

@@ -511,7 +511,7 @@ object Hub {
         _airdrop.value = on
         prefs.edit().putBoolean(AIRDROP_KEY, on).apply()
         if (on) wakeReceiver(RECEIVER_WAKE) else sleepReceiver(RECEIVER_WAKE)
-        if (!on) discover(false)
+        if (!on) stopDiscovery()
         Thread({
             if (on) {
                 // A forced restart always takes the slow (heavy) rebuild, about 30 s. A healthy stack comes up
@@ -571,8 +571,17 @@ object Hub {
 
     private const val DISCOVER_GAP_MS = 20_000L
 
-    fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
-        if (on) wakeReceiver(wake) else sleepReceiver(wake)
+    private val discoveryOwners = mutableSetOf<String>()
+
+    @Synchronized fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
+        if (on) {
+            discoveryOwners.add(wake)
+            wakeReceiver(wake)
+        } else {
+            if (!discoveryOwners.remove(wake)) return
+            sleepReceiver(wake)
+            if (discoveryOwners.isNotEmpty()) return
+        }
         val now = System.currentTimeMillis()
         if (on == lastDiscoverOn && now - lastDiscoverAt < DISCOVER_GAP_MS) return
         lastDiscoverAt = now
@@ -582,15 +591,25 @@ object Hub {
         askDiscover(on)
     }
 
+    @Synchronized private fun stopDiscovery() {
+        discoveryOwners.forEach { sleepReceiver(it) }
+        discoveryOwners.clear()
+        if (_discovering.value) {
+            lastDiscoverAt = System.currentTimeMillis()
+            lastDiscoverOn = false
+            _discovering.value = false
+            _peers.value = emptyList()
+            askDiscover(false)
+        }
+    }
+
     /** Only the module may ask the daemon to discover; the daemon refuses ("a client may not ask Discover") the app. */
     private fun askDiscover(on: Boolean) {
         askModule(Intent().putExtra("cmd", "discover").putExtra("on", on))
     }
 
-    fun rescan() {
-        lastDiscoverAt = 0
-        lastDiscoverOn = false
-        discover(true)
+    @Synchronized fun rescan() {
+        if (_discovering.value) askDiscover(true) else discover(true)
     }
 
     private const val WAKE_DISCOVER = "discover"
@@ -854,7 +873,7 @@ object Hub {
                 _airdrop.value = false
                 prefs.edit().putBoolean(AIRDROP_KEY, false).apply()
                 sleepReceiver(RECEIVER_WAKE)
-                discover(false)
+                stopDiscovery()
             }
             ShareMode.Action.Restore -> {
                 modeOddSince = 0L
