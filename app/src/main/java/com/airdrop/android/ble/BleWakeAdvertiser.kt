@@ -32,10 +32,17 @@ object BleWakeAdvertiser {
     private const val AIRDROP_TLV_LEN = 0x12
     private const val AIRDROP_TLV_FLAGS = 0x40
     private const val AIRDROP_VERSION_3 = 0x03
+    private const val AIRDROP_VERSION_LEGACY = 0x01
 
     private const val MAX_HOLD_MS = 10 * 60_000L
 
     private const val SWEEP_MS = 5_000L
+
+    private const val REFRESH_MS = 1_500L
+
+    private const val SWITCH_RETRY_MS = 200L
+
+    private const val MAX_SWITCH_RETRIES = 5
 
     private const val MAX_RETRIES = 3
     private const val RETRY_MS = 2_000L
@@ -54,6 +61,12 @@ object BleWakeAdvertiser {
     private var startedAt = 0L
     private var retries = 0
     private var grantTried = false
+    private var liveV3Data: AdvertiseData? = null
+    private var liveV1Data: AdvertiseData? = null
+    private var liveSettings: AdvertiseSettings? = null
+    private var liveV3Bytes: ByteArray? = null
+    private var liveV1Bytes: ByteArray? = null
+    private var showingLegacyV1 = false
 
     private val holdsIn = HashMap<String, Long>()
 
@@ -101,7 +114,14 @@ object BleWakeAdvertiser {
                 retries = 0
                 callback = null
                 advertiser = null
+                showingLegacyV1 = false
                 handler?.removeCallbacks(sweep)
+                cancelRefresh()
+                liveV3Data = null
+                liveV1Data = null
+                liveSettings = null
+                liveV3Bytes = null
+                liveV1Bytes = null
             }
             BluetoothAdapter.STATE_ON -> {
                 if (holds.isNotEmpty() && !running) {
@@ -118,6 +138,14 @@ object BleWakeAdvertiser {
         p[2] = AIRDROP_TLV_FLAGS.toByte()
         Random.nextBytes(p, 3, 6)
         p[10] = AIRDROP_VERSION_3.toByte()
+        return p
+    }
+
+    private fun legacyPayload(): ByteArray {
+        val p = ByteArray(20)
+        p[0] = AIRDROP_TLV.toByte()
+        p[1] = AIRDROP_TLV_LEN.toByte()
+        p[10] = AIRDROP_VERSION_LEGACY.toByte()
         return p
     }
 
@@ -211,12 +239,10 @@ object BleWakeAdvertiser {
             return
         }
 
-        val bytes = payload()
-        val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .setIncludeTxPowerLevel(false)
-            .addManufacturerData(APPLE_COMPANY_ID, bytes)
-            .build()
+        val bytesV3 = payload()
+        val bytesV1 = legacyPayload()
+        val dataV3 = advertiseData(bytesV3)
+        val dataV1 = advertiseData(bytesV1)
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
@@ -224,41 +250,91 @@ object BleWakeAdvertiser {
             .setTimeout(0)
             .build()
 
+        liveV3Bytes = bytesV3
+        liveV1Bytes = bytesV1
+        liveV3Data = dataV3
+        liveV1Data = dataV1
+        liveSettings = settings
+        showingLegacyV1 = false
+        startWithData(adv, settings, dataV3, bytesV3, reason, why, refresh = false, switchRetries = 0)
+    }
+
+    private fun advertiseData(bytes: ByteArray): AdvertiseData =
+        AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .addManufacturerData(APPLE_COMPANY_ID, bytes)
+            .build()
+
+    private fun startWithData(
+        adv: BluetoothLeAdvertiser,
+        settings: AdvertiseSettings,
+        data: AdvertiseData,
+        bytes: ByteArray,
+        reason: String,
+        why: String,
+        refresh: Boolean,
+        switchRetries: Int,
+    ) {
+        val version = if (bytes.getOrNull(10) == AIRDROP_VERSION_LEGACY.toByte()) 1 else 3
         val cb = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                val self = this
                 onThread {
-                    if (callback !== this) {
+                    if (callback !== self) {
                         Log.i(TAG, "$MARK ignoring stale start success for $reason")
-                        stopAdvertisement(adv, this)
+                        stopAdvertisement(adv, self)
                         return@onThread
                     }
-                    running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
+                    if (!refresh) startedAt = SystemClock.elapsedRealtime()
+                    running = true; retries = 0
                     Log.i(
                         TAG,
-                        "$MARK advertising AirDrop wake ($why for $reason): mode=${settingsInEffect.mode} " +
+                        "$MARK ${if (refresh) "refreshed" else "advertising"} AirDrop wake " +
+                            "($why for $reason, version=$version): mode=${settingsInEffect.mode} " +
                             "tx=${settingsInEffect.txPowerLevel} connectable=${settingsInEffect.isConnectable} " +
                             "company=${"0x%04x".format(APPLE_COMPANY_ID)} payload=${hex(bytes)}",
                     )
                     armSweep()
+                    scheduleRefresh()
                 }
             }
 
             override fun onStartFailure(errorCode: Int) {
+                val self = this
                 onThread {
-                    if (callback !== this) {
+                    if (callback !== self) {
                         Log.i(TAG, "$MARK ignoring stale start failure for $reason")
                         return@onThread
                     }
                     when (errorCode) {
                         AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> {
-                            running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
-                            Log.w(TAG, "$MARK start answered ALREADY_STARTED; advertisement is up, keeping ${holds.size} hold(s)")
-                            armSweep()
+                            if (refresh && switchRetries < MAX_SWITCH_RETRIES) {
+                                Log.w(
+                                    TAG,
+                                    "$MARK refresh version=$version answered ALREADY_STARTED; retry " +
+                                        "${switchRetries + 1}/$MAX_SWITCH_RETRIES in ${SWITCH_RETRY_MS}ms",
+                                )
+                                handler?.postDelayed({
+                                    if (callback !== self || holds.isEmpty()) return@postDelayed
+                                    startWithData(adv, settings, data, bytes, reason, why, refresh = true, switchRetries = switchRetries + 1)
+                                }, SWITCH_RETRY_MS)
+                            } else if (refresh) {
+                                running = false
+                                callback = null; advertiser = null
+                                Log.w(TAG, "$MARK refresh version=$version failed after ${switchRetries + 1} ALREADY_STARTED answers")
+                                fail(adapterOff = false)
+                            } else {
+                                running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
+                                Log.w(TAG, "$MARK start answered ALREADY_STARTED; advertisement is up, keeping ${holds.size} hold(s)")
+                                armSweep()
+                                scheduleRefresh()
+                            }
                         }
                         else -> {
                             running = false
-                            if (callback === this) { callback = null; advertiser = null }
-                            Log.w(TAG, "$MARK start failed: ${failureName(errorCode)} (for $reason)")
+                            if (callback === self) { callback = null; advertiser = null }
+                            Log.w(TAG, "$MARK ${if (refresh) "refresh" else "start"} failed: ${failureName(errorCode)} (for $reason)")
                             fail(adapterOff = false)
                         }
                     }
@@ -271,13 +347,61 @@ object BleWakeAdvertiser {
         try {
             adv.startAdvertising(settings, data, cb)
         } catch (t: Throwable) {
-            callback = null; advertiser = null
-            Log.w(TAG, "$MARK startAdvertising threw for $reason: $t")
+            if (callback === cb) { callback = null; advertiser = null }
+            Log.w(TAG, "$MARK startAdvertising threw for $reason (version=$version): $t")
+            if (refresh) running = false
             fail(adapterOff = false)
         }
     }
 
+    private fun scheduleRefresh() {
+        val h = handler ?: return
+        h.removeCallbacks(refresh)
+        if (running && holds.isNotEmpty()) h.postDelayed(refresh, REFRESH_MS)
+    }
+
+    private fun cancelRefresh() {
+        handler?.removeCallbacks(refresh)
+    }
+
+    private val refresh = Runnable {
+        if (!running || holds.isEmpty()) {
+            if (holds.isEmpty()) end("no holds left")
+            return@Runnable
+        }
+        val adv = advertiser
+        val settings = liveSettings
+        val v3Data = liveV3Data
+        val v1Data = liveV1Data
+        val v3Bytes = liveV3Bytes
+        val v1Bytes = liveV1Bytes
+        val oldCb = callback
+        if (adv == null || settings == null || v3Data == null || v1Data == null || v3Bytes == null || v1Bytes == null) {
+            Log.w(TAG, "$MARK refresh state missing; restarting advertisement")
+            callback = null; advertiser = null; running = false
+            stopAdvertisement(adv, oldCb)
+            fail(adapterOff = false)
+            return@Runnable
+        }
+        callback = null
+        running = false
+        stopAdvertisement(adv, oldCb)
+        showingLegacyV1 = !showingLegacyV1
+        val nextData = if (showingLegacyV1) v1Data else v3Data
+        val nextBytes = if (showingLegacyV1) v1Bytes else v3Bytes
+        val version = if (showingLegacyV1) 1 else 3
+        Log.i(TAG, "$MARK refresh tick: switching to version=$version (holds=${holds.size})")
+        startWithData(adv, settings, nextData, nextBytes, holds.first(), "scheduled refresh", refresh = true, switchRetries = 0)
+    }
+
     private fun fail(adapterOff: Boolean) {
+        cancelRefresh()
+        liveV3Data = null
+        liveV1Data = null
+        liveSettings = null
+        liveV3Bytes = null
+        liveV1Bytes = null
+        showingLegacyV1 = false
         if (holds.isEmpty()) { scheduleIdle(); return }
         if (callback != null && !running) {
             val adv = advertiser; val cb = callback
@@ -295,6 +419,7 @@ object BleWakeAdvertiser {
     }
 
     private fun end(why: String) {
+        cancelRefresh()
         val held = holds.isEmpty()
         val adv = advertiser
         val cb = callback
@@ -304,6 +429,12 @@ object BleWakeAdvertiser {
             Log.i(TAG, "$MARK advertising stopped after ${secs}s ($why, holdsEmpty=$held)")
         }
         running = false; startedAt = 0L; retries = 0
+        liveV3Data = null
+        liveV1Data = null
+        liveSettings = null
+        liveV3Bytes = null
+        liveV1Bytes = null
+        showingLegacyV1 = false
         stopAdvertisement(adv, cb)
         scheduleIdle()
     }
@@ -403,6 +534,7 @@ object BleWakeAdvertiser {
     }
 
     private fun scheduleIdle() {
+        cancelRefresh()
         if (holds.isNotEmpty() || running) { armSweep(); return }
         val h = handler ?: return
         h.removeCallbacks(sweep)
