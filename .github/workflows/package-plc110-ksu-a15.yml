@@ -239,6 +239,7 @@ jobs:
           done < <(find "$PKG" -type f -name '*.ko' -print0)
 
           (cd "$PKG" && zip -qr9 "$GITHUB_WORKSPACE/airdrop-wondertap-ksu.zip" .)
+          python3 kernel/ksu-tests/check_package.py "$GITHUB_WORKSPACE/airdrop-wondertap-ksu.zip"
           sha256sum "$GITHUB_WORKSPACE/airdrop-wondertap-ksu.zip" | tee "$TMP/SHA256SUMS"
           {
             echo "Source module run: $SOURCE_MODULE_RUN"

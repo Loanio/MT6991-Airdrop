@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Validate the packaged PLC110 KSU provider and installer on a host filesystem."""
+
+import gzip
+import os
+import pathlib
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+PAYLOADS = ("cfg80211.ko.gz", "mac80211.ko.gz", "wlan_drv_gen4m_6991_6653.ko.gz")
+
+
+def require(condition, message):
+    """Raise a descriptive error when a package invariant is broken."""
+    if not condition:
+        raise ValueError(message)
+
+
+def run_installer(script, module):
+    """Run the packaged installer with host permissions in an isolated directory."""
+    bootstrap = 'set_perm() { chmod "$4" "$1"; }; abort() { echo "$*" >&2; exit 1; }; . "$1"'
+    environment = os.environ.copy()
+    environment["MODPATH"] = str(module)
+    return subprocess.run(
+        ["sh", "-c", bootstrap, "sh", str(script)],
+        env=environment, capture_output=True, text=True, check=False,
+    )
+
+
+def check_package(path):
+    """Check packaged payloads, bindings, and safe repeated staging."""
+    with zipfile.ZipFile(path) as archive, tempfile.TemporaryDirectory() as directory:
+        root = pathlib.Path(directory)
+        module = root / "module"
+        (module / "preinit/bin").mkdir(parents=True)
+        (module / "payload").mkdir()
+        (module / "preinit/bin/bind-gzip").write_bytes(archive.read("preinit/bin/bind-gzip"))
+
+        properties = archive.read("module.prop").decode().replace("\r\n", "\n")
+        version = re.search(r"^version=([0-9.]+)$", properties, re.M)
+        require(version is not None, "Missing module version")
+        stage_name = "ksu-wondertap-v" + version.group(1).replace(".", "")
+        stage = root / "metadata" / stage_name
+        previous = stage.parent / "ksu-wondertap"
+        previous.mkdir(parents=True)
+        marker = previous / "previous-provider"
+        marker.write_bytes(b"previous")
+
+        bindings = archive.read("preinit/preinit.conf").decode().splitlines()
+        bindings = [line for line in bindings if line.strip()]
+        require(len(bindings) == len(PAYLOADS), "Unexpected preinit binding count")
+        compressed = {}
+        for name, binding in zip(PAYLOADS, bindings):
+            fields = shlex.split(binding)
+            require(len(fields) == 6 and fields[:4] == ["exec", "-t", "20000", "bin/bind-gzip"],
+                    "Unexpected preinit command: " + binding)
+            require(fields[4] == "/metadata/airdrop/" + stage_name + "/" + name,
+                    "Preinit stage mismatch: " + binding)
+            module_name = name.removesuffix(".gz")
+            require(fields[5] == "/vendor_dlkm/lib/modules/" + module_name,
+                    "Preinit target mismatch: " + binding)
+            compressed[name] = archive.read("payload/" + name)
+            require(gzip.decompress(compressed[name]) ==
+                    archive.read("system/vendor_dlkm/lib/modules/" + module_name),
+                    "Compressed provider differs from packaged module: " + name)
+            (module / "payload" / name).write_bytes(compressed[name])
+
+        source = archive.read("customize.sh").decode()
+        source, count = re.subn(
+            r"^STAGE=.*$", "STAGE=" + shlex.quote(str(stage)), source, count=1, flags=re.M
+        )
+        require(count == 1, "Missing installer stage")
+        script = module / "customize.sh"
+        script.write_text(source)
+        for attempt in range(2):
+            result = run_installer(script, module)
+            require(result.returncode == 0, f"Staging attempt {attempt + 1} failed: {result.stderr}")
+            require(all((stage / name).read_bytes() == compressed[name] for name in PAYLOADS),
+                    "Published provider differs from package")
+            require(marker.read_bytes() == b"previous", "Previous stage changed")
+
+        (module / "payload" / PAYLOADS[0]).write_bytes(b"different build")
+        result = run_installer(script, module)
+        require(result.returncode != 0, "Conflicting reinstall unexpectedly succeeded")
+        require(all((stage / name).read_bytes() == compressed[name] for name in PAYLOADS),
+                "Conflicting reinstall changed the published stage")
+        require(marker.read_bytes() == b"previous", "Previous stage changed")
+        require(not list(stage.parent.glob(stage.name + ".tmp.*")), "Temporary stage was left behind")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Usage: check_package.py airdrop-wondertap-ksu.zip")
+    check_package(sys.argv[1])
+    print("Packaged WLAN providers and staging passed")
