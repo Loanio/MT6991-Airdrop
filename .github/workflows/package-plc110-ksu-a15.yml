@@ -65,6 +65,8 @@ jobs:
 
       - name: Verify ABI and assemble KSU ZIP
         shell: bash
+        env:
+          SOURCE_MODULE_RUN: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id || env.SOURCE_RUN_ID }}
         run: |
           set -euo pipefail
           unzip -q downloaded/airdrop-ace5ultra-kmods.zip -d "$RUNNER_TEMP/kmods"
@@ -235,6 +237,7 @@ jobs:
           (cd "$PKG" && zip -qr9 "$GITHUB_WORKSPACE/airdrop-wondertap-ksu.zip" .)
           sha256sum "$GITHUB_WORKSPACE/airdrop-wondertap-ksu.zip" | tee "$TMP/SHA256SUMS"
           {
+            echo "Source module run: $SOURCE_MODULE_RUN"
             echo "Kernel release: $KREL"
             echo "ABI: imported symbol CRCs match the build symvers"
             echo "WonderTap provider CRC: $PROVIDER_CRC"
