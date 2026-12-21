@@ -156,7 +156,7 @@
                  tracing::debug!("couldn't inject a frame: {e}");
                  Ok(())
              }
-@@ -341,5 +436,39 @@
+@@ -341,4 +436,38 @@
          tracing::info!("{name} keeps its offloads: {}", io::Error::last_os_error());
      }
      Ok(fd)
@@ -195,4 +195,3 @@
 +        assert_eq!(stats.last_peer, Some(peer));
 +    }
  }
- 
