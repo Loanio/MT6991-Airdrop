@@ -136,3 +136,102 @@ async fn receives_dvzip_file() {
 async fn declines_file_without_creating_an_inbox_entry() {
     exercise_file_transfer(0, false).await;
 }
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use owly_airdrop::driver::tls;
+
+// Independent HTTP/TLS peer for wire-format checks.
+type TlsStream = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+
+/// Accepts a TLS connection with bounded reads and writes.
+fn accept_tls(listener: &TcpListener, config: Arc<rustls::ServerConfig>) -> TlsStream {
+    let (socket, _) = listener.accept().unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    socket.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+    rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), socket)
+}
+
+/// Reads one HTTP request using its declared length.
+fn read_request(stream: &mut impl Read) -> (String, Vec<u8>) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+        assert!(head.len() <= 16_384, "HTTP head is too large");
+    }
+    let head = String::from_utf8(head).unwrap();
+    let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: "))
+        .expect("request declares its body length").parse::<usize>().unwrap();
+    assert!(length <= 1 << 20, "test request is too large");
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).unwrap();
+    (head, body)
+}
+
+/// Sends a complete HTTP response on the current connection.
+fn respond(stream: &mut impl Write, body: &[u8]) {
+    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n", body.len()).unwrap();
+    stream.write_all(body).unwrap();
+    stream.flush().unwrap();
+}
+
+/// Checks the request line and destination authority independently of the AirDrop parser.
+fn check_head(head: &str, path: &str, address: SocketAddrV6) {
+    assert_eq!(head.lines().next(), Some(format!("POST {path} HTTP/1.1").as_str()));
+    let host = format!("Host: [{}]:{}", address.ip(), address.port());
+    assert_eq!(head.lines().filter(|line| line.starts_with("Host: ")).collect::<Vec<_>>(), [host.as_str()]);
+}
+
+#[tokio::test]
+async fn sender_emits_native_http_fields() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let directory = TestDirectory::new();
+    let source = directory.0.join("probe.bin");
+    std::fs::write(&source, [0x5a; 64]).unwrap();
+
+    let identity = Identity::generate().unwrap();
+    let config = tls::server_config(&identity).unwrap();
+    let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+    let SocketAddr::V6(address) = listener.local_addr().unwrap() else { panic!("IPv6 listener required") };
+    let server = std::thread::spawn(move || {
+        // A binary plist generated independently with Python's plistlib.
+        let reply: &[u8] = &[
+            0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xd2, 0x01, 0x02, 0x03, 0x04, 0x5f, 0x10, 0x14,
+            0x52, 0x65, 0x63, 0x65, 0x69, 0x76, 0x65, 0x72, 0x43, 0x6f, 0x6d, 0x70, 0x75, 0x74, 0x65, 0x72,
+            0x4e, 0x61, 0x6d, 0x65, 0x5f, 0x10, 0x11, 0x52, 0x65, 0x63, 0x65, 0x69, 0x76, 0x65, 0x72, 0x4d,
+            0x6f, 0x64, 0x65, 0x6c, 0x4e, 0x61, 0x6d, 0x65, 0x5d, 0x54, 0x65, 0x73, 0x74, 0x20, 0x72, 0x65,
+            0x63, 0x65, 0x69, 0x76, 0x65, 0x72, 0x56, 0x69, 0x50, 0x68, 0x6f, 0x6e, 0x65, 0x08, 0x0d, 0x24,
+            0x38, 0x46, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x4d,
+        ];
+        let mut discovery = accept_tls(&listener, config.clone());
+        let (head, _) = read_request(&mut discovery);
+        check_head(&head, "/Discover", address);
+        respond(&mut discovery, reply);
+        drop(discovery);
+
+        let mut transfer = accept_tls(&listener, config);
+        let (head, _) = read_request(&mut transfer);
+        check_head(&head, "/Ask", address);
+        respond(&mut transfer, reply);
+        let (head, body) = read_request(&mut transfer);
+        check_head(&head, "/Upload", address);
+        assert!(head.lines().any(|line| line == "TotalBytes: 64"));
+        assert!(head.lines().any(|line| line.starts_with("TransferID: ")));
+        assert!(!body.is_empty());
+        respond(&mut transfer, b"");
+    });
+
+    let sender = Sender::new(SendConfig::new("PLC110", "504c43313130")).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        let discovered = sender.discover(address).await.unwrap().unwrap();
+        assert_eq!(discovered.computer_name, "Test receiver");
+        sender.send(address, &Payload::Files(vec![source]), 0, None).await.unwrap()
+    }).await.expect("wire test finishes");
+    server.join().unwrap();
+    assert_eq!(result, Outcome::Delivered);
+}
