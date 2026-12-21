@@ -178,7 +178,7 @@ impl Session {
         let native = Native::start("wondertap0", "awdl0", config, peers)?;
         let index = native.index;
         let opened = async {
-            script("network")?;
+            script("network", None)?;
             std::fs::create_dir_all(STATE)?;
             std::fs::create_dir_all(INBOX)?;
             let identity = Identity::load_or_generate(Path::new(STATE))?;
