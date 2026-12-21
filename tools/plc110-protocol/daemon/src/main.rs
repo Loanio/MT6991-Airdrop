@@ -349,8 +349,16 @@ fn valid_payload(command: &Value) -> Result<Payload, String> {
     }
 }
 
-async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: broadcast::Sender<Value>,
-                   internal: mpsc::Sender<Internal>) {
+/// Waits for the radio to report the selected peer as valid.
+async fn wait_for_peer(mut peers: watch::Receiver<Vec<PeerInfo>>, mac: MacAddr) -> bool {
+    loop {
+        if peers.borrow_and_update().iter().any(|peer| peer.mac == mac) { return true; }
+        if peers.changed().await.is_err() { return false; }
+    }
+}
+
+async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
+                   payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
     let mut config = SendConfig::new("PLC110", "504c43313130");
@@ -368,7 +376,13 @@ async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: br
             emit(&progress_events, json!({"ev":"transfer","mac":progress_mac,"state":state,"sent":sent,"total":total}));
         }
     });
-    let result = match Sender::new(config) {
+    let ready = tokio::time::timeout(Duration::from_secs(15), wait_for_peer(radio_peers, address))
+        .await.unwrap_or(false);
+    let result = if !ready {
+        Err(io::Error::new(io::ErrorKind::TimedOut, "AWDL peer did not become valid"))
+    } else if !ensure_neighbor(address, &mut HashMap::new()) {
+        Err(io::Error::other("AWDL neighbor is unavailable"))
+    } else { match Sender::new(config) {
         Ok(sender) => {
             // The share sheet already discovered this peer. Repeating /Discover here races the
             // background probe and can time out before the transfer reaches /Ask.
@@ -376,7 +390,7 @@ async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: br
             sender.send(addr, &payload, 0, Some(tx.clone())).await
         }
         Err(error) => Err(error),
-    };
+    }};
     drop(tx);
     let _ = progress.await;
     let (state, error) = match result {
@@ -458,7 +472,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 continue;
                             }
                         };
-                        let Some(index) = session.as_ref().map(|s| s.native.index) else {
+                        let Some((index, radio_peers)) = session.as_ref().map(|s| (s.native.index, s.peers.clone())) else {
                             eprintln!("PLC110 send rejected mac={mac}: session is not active");
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Transfer session is not active"}));
                             continue;
@@ -481,12 +495,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
                             continue;
                         };
-                        // The interface may have been recreated or its neighbor entry evicted since discovery.
-                        neighbors.remove(&address);
-                        if !ensure_neighbor(address, &mut neighbors) {
-                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"AWDL neighbor is unavailable"}));
-                            continue;
-                        }
                         // A transfer owns the connection to this peer until it finishes.
                         if let Some(probe) = discovery_in_flight.remove(&(address, port)) {
                             probe.abort();
@@ -495,8 +503,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("PLC110 stopped discovery for transfer to {mac}");
                         }
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
-                        let task = tokio::spawn(send_file(mac.to_string(), SocketAddrV6::new(address.link_local(), port, 0, index),
-                            payload, events.clone(), internal_tx.clone()));
+                        let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
+                            radio_peers, payload, events.clone(), internal_tx.clone()));
                         sends.insert(mac.to_string(), task);
                     },
                     _ => {}
@@ -713,6 +721,22 @@ mod tests {
         assert!(canonical_outgoing_file(&inside, &root.join("missing-directory")).is_err());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_valid_radio_peer() {
+        use owly_awdl::{MacAddr, PeerInfo};
+        use tokio::sync::watch;
+
+        let mac: MacAddr = "56:8b:9b:cd:00:ef".parse().unwrap();
+        let (tx, rx) = watch::channel(Vec::new());
+        let waiting = tokio::spawn(super::wait_for_peer(rx, mac));
+        tx.send(vec![PeerInfo { mac, name: String::new(), devclass: 0, rssi: None }]).unwrap();
+        assert!(waiting.await.unwrap());
+
+        let (tx, rx) = watch::channel(Vec::new());
+        drop(tx);
+        assert!(!super::wait_for_peer(rx, mac).await);
     }
 
     #[test]
