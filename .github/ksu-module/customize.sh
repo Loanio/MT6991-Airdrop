@@ -1,6 +1,6 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-wondertap
+STAGE=/metadata/airdrop/ksu-wondertap-v147
 set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || abort "Could not make the preinit helper executable"
 for script in post-fs-data.sh service.sh; do
     [ -f "$MODPATH/$script" ] || continue
@@ -12,9 +12,33 @@ for payload in $PAYLOADS; do
     [ -s "$MODPATH/payload/$payload" ] || abort "Missing compressed WLAN provider: $payload"
 done
 
-mkdir -p "$STAGE" || abort "Could not prepare the preinit WLAN provider directory"
-set_perm "$STAGE" 0 0 0755 || abort "Could not set preinit WLAN provider directory permissions"
-for payload in $PAYLOADS; do
-    cp "$MODPATH/payload/$payload" "$STAGE/$payload" || abort "Could not stage WLAN provider: $payload"
-    set_perm "$STAGE/$payload" 0 0 0644 || abort "Could not set WLAN provider permissions: $payload"
-done
+# Publish complete stages atomically without changing earlier versions.
+stage_provider() (
+    mkdir -p "${STAGE%/*}" || exit 1
+    WORK="$STAGE.tmp.$$"
+    [ ! -e "$WORK" ] || exit 1
+    mkdir "$WORK" || exit 1
+    trap '[ -z "$WORK" ] || rm -rf "$WORK"' EXIT
+
+    set_perm "$WORK" 0 0 0755 || exit 1
+    for payload in $PAYLOADS; do
+        cp "$MODPATH/payload/$payload" "$WORK/$payload" || exit 1
+        set_perm "$WORK/$payload" 0 0 0644 || exit 1
+    done
+
+    # Reinstallation must never overwrite an existing provider stage.
+    if [ -e "$STAGE" ]; then
+        [ -d "$STAGE" ] || exit 1
+        for payload in $PAYLOADS; do
+            cmp -s "$WORK/$payload" "$STAGE/$payload" || {
+                echo "WLAN provider stage differs; use a new module version" >&2
+                exit 1
+            }
+        done
+    else
+        mv "$WORK" "$STAGE" || exit 1
+        WORK=
+    fi
+)
+
+stage_provider || abort "Could not safely stage the WLAN provider"

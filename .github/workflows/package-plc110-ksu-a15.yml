@@ -5,6 +5,7 @@ on:
     branches: [main, "codex/plc110-wondertap-rx-bypass-20261214", "codex/plc110-tx-peer-20261219"]
     paths:
       - ".github/ksu-module/**"
+      - "kernel/ksu-tests/**"
       - ".github/workflows/package-plc110-ksu-a15.yml"
   workflow_run:
     workflows: ["Build Ace 5 Ultra Android 15 modules and ABI"]
@@ -27,6 +28,9 @@ jobs:
     steps:
       - name: Checkout KSU module scripts
         uses: actions/checkout@v4
+
+      - name: Test KSU provider staging
+        run: python3 -m unittest discover -s kernel/ksu-tests
 
       - name: Set up Go
         uses: actions/setup-go@v5

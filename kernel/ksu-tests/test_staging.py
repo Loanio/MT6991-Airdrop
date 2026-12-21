@@ -1,0 +1,109 @@
+"""Exercise the KSU provider staging script without installing a kernel module."""
+
+import os
+import pathlib
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+MODULE = ROOT / ".github/ksu-module"
+PAYLOADS = ("cfg80211.ko.gz", "mac80211.ko.gz", "wlan_drv_gen4m_6991_6653.ko.gz")
+
+
+class ProviderStagingTests(unittest.TestCase):
+    """Verify that failed or repeated staging preserves earlier providers."""
+
+    def setUp(self):
+        """Create an isolated module and a previous provider stage."""
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.module = self.root / "module"
+        (self.module / "preinit/bin").mkdir(parents=True)
+        (self.module / "preinit/bin/bind-gzip").touch()
+        (self.module / "payload").mkdir()
+        for name in PAYLOADS:
+            (self.module / "payload" / name).write_bytes(("new " + name).encode())
+        self.stage = self.root / "metadata/ksu-wondertap-v147"
+        self.previous = self.stage.parent / "ksu-wondertap"
+        self.previous.mkdir(parents=True)
+        (self.previous / "cfg80211.ko.gz").write_bytes(b"previous provider")
+
+    def run_stage(self, extra_path=None):
+        """Run the real installer script against the temporary stage."""
+        source = (MODULE / "customize.sh").read_text()
+        source, count = re.subn(
+            r"^STAGE=.*$", "STAGE=" + str(self.stage), source, count=1, flags=re.M
+        )
+        self.assertEqual(count, 1)
+        script = self.root / "customize.sh"
+        script.write_text(source)
+        environment = os.environ.copy()
+        environment["MODPATH"] = str(self.module)
+        if extra_path is not None:
+            environment["PATH"] = str(extra_path) + os.pathsep + environment["PATH"]
+        bootstrap = 'set_perm() { return 0; }; abort() { echo "$*" >&2; exit 1; }; . "$1"'
+        return subprocess.run(
+            ["sh", "-c", bootstrap, "sh", str(script)],
+            env=environment, capture_output=True, text=True, check=False,
+        )
+
+    def assert_previous_unchanged(self):
+        """Confirm the old boot provider and temporary directories are intact."""
+        self.assertEqual((self.previous / "cfg80211.ko.gz").read_bytes(), b"previous provider")
+        self.assertEqual(list(self.stage.parent.glob(self.stage.name + ".tmp.*")), [])
+
+    def test_publish_and_reinstall(self):
+        """Publish a complete stage and accept an identical reinstall."""
+        self.assertEqual(self.run_stage().returncode, 0)
+        for name in PAYLOADS:
+            self.assertEqual((self.stage / name).read_bytes(), (self.module / "payload" / name).read_bytes())
+        self.assertEqual(self.run_stage().returncode, 0)
+        self.assert_previous_unchanged()
+
+    def test_reject_changed_reinstall(self):
+        """Reject different bytes under the same version without replacing them."""
+        self.assertEqual(self.run_stage().returncode, 0)
+        original = (self.stage / PAYLOADS[0]).read_bytes()
+        (self.module / "payload" / PAYLOADS[0]).write_bytes(b"different build")
+        result = self.run_stage()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("use a new module version", result.stderr)
+        self.assertEqual((self.stage / PAYLOADS[0]).read_bytes(), original)
+        self.assert_previous_unchanged()
+
+    def test_copy_failure_leaves_no_published_stage(self):
+        """A failed copy must clean its temporary directory and preserve the old stage."""
+        commands = self.root / "bin"
+        commands.mkdir()
+        copy = commands / "cp"
+        copy.write_text('#!/bin/sh\ncase "$1" in *mac80211*) exit 1;; esac\nexec /bin/cp "$@"\n')
+        copy.chmod(0o755)
+        self.assertNotEqual(self.run_stage(commands).returncode, 0)
+        self.assertFalse(self.stage.exists())
+        self.assert_previous_unchanged()
+
+    def test_missing_payload_is_rejected(self):
+        """Reject an incomplete module before publishing any provider."""
+        (self.module / "payload" / PAYLOADS[1]).unlink()
+        self.assertNotEqual(self.run_stage().returncode, 0)
+        self.assertFalse(self.stage.exists())
+        self.assert_previous_unchanged()
+
+    def test_preinit_uses_versioned_stage(self):
+        """Keep the preinit bindings and installer stage consistent."""
+        version = re.search(r"^version=([0-9.]+)$", (MODULE / "module.prop").read_text(), re.M)
+        self.assertIsNotNone(version)
+        stage = "/metadata/airdrop/ksu-wondertap-v" + version.group(1).replace(".", "")
+        self.assertIn("STAGE=" + stage + "\n", (MODULE / "customize.sh").read_text())
+        lines = [line for line in (MODULE / "preinit/preinit.conf").read_text().splitlines() if line.strip()]
+        self.assertEqual(len(lines), len(PAYLOADS))
+        for name, line in zip(PAYLOADS, lines):
+            self.assertIn(stage + "/" + name, line)
+
+
+if __name__ == "__main__":
+    unittest.main()
