@@ -170,7 +170,11 @@ private val WEB_URL = Regex("^https?://\\S+$", RegexOption.IGNORE_CASE)
 fun isWebUrl(s: String): Boolean = WEB_URL.matches(s)
 
 object Cmd {
-    fun discover(on: Boolean) = JSONObject().put("cmd", "discover").put("on", on)
+    /** Requests discovery and optionally a bounded radio scan for the share sheet. */
+    fun discover(on: Boolean, scan: Boolean = false) =
+        JSONObject().put("cmd", "discover").put("on", on).put("scan", scan)
+    /** Notifies the protocol service that an AirDrop BLE advertisement was received. */
+    fun wake() = JSONObject().put("cmd", "wake")
     fun answer(id: Long, accept: Boolean) =
         JSONObject().put("cmd", "answer").put("id", id).put("accept", accept)
     fun cancel(mac: String) = JSONObject().put("cmd", "cancel").put("mac", mac)

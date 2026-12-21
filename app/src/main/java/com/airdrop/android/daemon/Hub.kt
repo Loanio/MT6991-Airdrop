@@ -15,6 +15,7 @@ import com.airdrop.android.Notifier
 import com.airdrop.android.R
 import com.airdrop.android.Received
 import com.airdrop.android.ble.BleWakeAdvertiser
+import com.airdrop.android.ble.BleWakeScanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -229,6 +230,10 @@ object Hub {
             // In this order: the foreground-service type depends on the Bluetooth permission, and a start
             // refused in the background is allowed once the app is exempt.
             runCatching { BleWakeAdvertiser.ensurePermissions(ctx) }
+            if (RadioInstaller.isPlc110()) {
+                runCatching { BleWakeAdvertiser.ensureScanPermission(ctx) }
+                syncPlcWakeScan(_airdrop.value)
+            }
             if (_airdrop.value) wakeReceiver(RECEIVER_WAKE)
             runCatching { RadioInstaller.protectApp(ctx.packageName) }
             // The share app hosts the module that raises the receive card; keep the system from restricting it.
@@ -511,6 +516,7 @@ object Hub {
         _airdrop.value = on
         prefs.edit().putBoolean(AIRDROP_KEY, on).apply()
         if (on) wakeReceiver(RECEIVER_WAKE) else sleepReceiver(RECEIVER_WAKE)
+        if (RadioInstaller.isPlc110()) syncPlcWakeScan(on)
         if (!on) stopDiscovery()
         Thread({
             if (on) {
@@ -538,7 +544,7 @@ object Hub {
     private fun askModule(i: Intent) {
         if (RadioInstaller.isPlc110()) {
             when (i.getStringExtra("cmd")) {
-                "discover" -> client.send(Cmd.discover(i.getBooleanExtra("on", false)))
+                "discover" -> client.send(Cmd.discover(i.getBooleanExtra("on", false), i.getBooleanExtra("scan", false)))
                 "cancel" -> client.send(Cmd.cancel(i.getStringExtra("mac").orEmpty()))
                 "ping" -> client.send(Cmd.status())
             }
@@ -573,6 +579,9 @@ object Hub {
 
     private val discoveryOwners = mutableSetOf<String>()
 
+    private var lastDiscoverScan = false
+
+    /** Tracks discovery owners and enables bounded channel scans for the share sheet. */
     @Synchronized fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
         if (on) {
             discoveryOwners.add(wake)
@@ -580,12 +589,21 @@ object Hub {
         } else {
             if (!discoveryOwners.remove(wake)) return
             sleepReceiver(wake)
-            if (discoveryOwners.isNotEmpty()) return
+            if (discoveryOwners.isNotEmpty()) {
+                val scan = "share-sheet" in discoveryOwners
+                if (_discovering.value && scan != lastDiscoverScan) {
+                    lastDiscoverScan = scan
+                    askDiscover(true)
+                }
+                return
+            }
         }
         val now = System.currentTimeMillis()
-        if (on == lastDiscoverOn && now - lastDiscoverAt < DISCOVER_GAP_MS) return
+        val scan = on && "share-sheet" in discoveryOwners
+        if (on == lastDiscoverOn && scan == lastDiscoverScan && now - lastDiscoverAt < DISCOVER_GAP_MS) return
         lastDiscoverAt = now
         lastDiscoverOn = on
+        lastDiscoverScan = scan
         _discovering.value = on
         if (!on) _peers.value = emptyList()
         askDiscover(on)
@@ -597,6 +615,7 @@ object Hub {
         if (_discovering.value) {
             lastDiscoverAt = System.currentTimeMillis()
             lastDiscoverOn = false
+            lastDiscoverScan = false
             _discovering.value = false
             _peers.value = emptyList()
             askDiscover(false)
@@ -605,7 +624,7 @@ object Hub {
 
     /** Only the module may ask the daemon to discover; the daemon refuses ("a client may not ask Discover") the app. */
     private fun askDiscover(on: Boolean) {
-        askModule(Intent().putExtra("cmd", "discover").putExtra("on", on))
+        askModule(Intent().putExtra("cmd", "discover").putExtra("on", on).putExtra("scan", on && lastDiscoverScan))
     }
 
     @Synchronized fun rescan() {
@@ -630,6 +649,12 @@ object Hub {
                 .onFailure { Log.w(TAG, "could not update send-rate marker", it) }
             lastFastMarkerUpdate = System.currentTimeMillis()
         }
+    }
+
+    /** Starts or stops PLC110's BLE wake scan with receiving mode. */
+    private fun syncPlcWakeScan(on: Boolean) {
+        if (on) BleWakeScanner.start(ctx) { client.send(Cmd.wake(), ttlMs = 0) }
+        else BleWakeScanner.stop()
     }
 
     fun wakeReceiver(reason: String, holdMs: Long = 0) {

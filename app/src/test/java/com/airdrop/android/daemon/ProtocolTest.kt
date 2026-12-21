@@ -7,6 +7,12 @@ import org.junit.Test
 class ProtocolTest {
     private fun parse(json: String) = parseEvent(JSONObject(json))
 
+    @Test fun discoveryAndWakeCommandsCarryTheScanIntent() {
+        assertFalse(Cmd.discover(true).getBoolean("scan"))
+        assertTrue(Cmd.discover(true, scan = true).getBoolean("scan"))
+        assertEquals("wake", Cmd.wake().getString("cmd"))
+    }
+
     @Test fun onlyWebLinksAreOpenable() {
         assertTrue(isWebUrl("https://example.com/a?b=c"))
         assertTrue(isWebUrl("HTTP://example.com"))

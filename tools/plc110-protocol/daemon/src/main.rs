@@ -55,6 +55,11 @@ fn next_scan_channel(current: u8, preferred: u8) -> u8 {
     order[(index + 1) % order.len()]
 }
 
+/// Limits background channel scans to one per BLE wake interval.
+fn ble_wake_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(90))
+}
+
 /// Parses the connected Wi-Fi frequency reported by iw.
 fn wifi_frequency_from_output(output: &str) -> Option<u32> {
     output
@@ -432,6 +437,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut discovering = false;
     let mut scan_since: Option<Instant> = None;
     let mut scan_channel: Option<u8> = None;
+    let mut scan_share = false;
+    let mut scan_remaining = 0u8;
+    let mut last_ble_wake: Option<Instant> = None;
     let mut preferred_channel = 6;
     let mut error = String::new();
     let mut retry_after = Instant::now();
@@ -451,11 +459,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let was_discovering = discovering;
                         discovering = command["on"].as_bool().unwrap_or(false);
                         eprintln!("PLC110 discovery {discovering}");
+                        let share_scan = discovering && command["scan"].as_bool().unwrap_or(false);
+                        if share_scan != scan_share {
+                            scan_share = share_scan;
+                            scan_remaining = if share_scan { 3 } else { 0 };
+                            scan_since = share_scan.then(Instant::now);
+                        }
                         if discovering && !was_discovering {
-                            scan_since = Some(Instant::now());
                             attempted.clear();
                         } else if !discovering {
-                            scan_since = None;
                             services.clear();
                             inbound.clear();
                             for (_, task) in discovery_in_flight.drain() { task.abort(); }
@@ -463,6 +475,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(s) = session.as_mut() { s.set_browse(discovering).await; }
                         send_peers(&events, &peers, discovering);
                     }
+                    "wake" => {
+                        let now = Instant::now();
+                        if session.is_some() && !scan_share && scan_remaining == 0
+                            && ble_wake_due(last_ble_wake, now)
+                        {
+                            last_ble_wake = Some(now);
+                            scan_remaining = 3;
+                            scan_since = Some(now);
+                            eprintln!("PLC110 BLE wake requested a channel scan");
+                        }
+                    },
                     "answer" => if let Some(id) = command["id"].as_u64() {
                         if let Some(request) = pending.remove(&id) {
                             eprintln!("PLC110 answer {id} accept={}", command["accept"]);
@@ -599,7 +622,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Ok(mut s) => {
                             s.set_browse(discovering).await;
                             session = Some(s); error.clear();
-                            if discovering { scan_since = Some(Instant::now()); }
+                            if scan_remaining > 0 { scan_since = Some(Instant::now()); }
                             emit(&events, status(true, ""));
                         }
                         Err(e) => {
@@ -650,11 +673,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         emit(&events, status(false, &error));
                         continue;
                     }
+                    inbound.retain(|_, at| at.elapsed() < Duration::from_secs(45));
                     for peer in s.peers.borrow().iter() { ensure_neighbor(peer.mac, &mut neighbors); }
                     for &(mac, _) in services.values() { ensure_neighbor(mac, &mut neighbors); }
                     if discovering {
                         let mut candidates: HashMap<MacAddr, u16> = s.peers.borrow().iter().map(|p| (p.mac, 8770)).collect();
-                        inbound.retain(|_, at| at.elapsed() < Duration::from_secs(45));
                         for &mac in inbound.keys() { candidates.insert(mac, 8770); }
                         for &(mac, port) in services.values() { candidates.insert(mac, port); }
                         attempted.retain(|(mac, port), _| candidates.get(mac) == Some(port));
@@ -702,16 +725,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         peer_ports.retain(|mac, _| peers.contains_key(mac));
                         if peers.len() != before { send_peers(&events, &peers, discovering); }
 
-                        // Keep the receiver and every active transfer on its current channel.
-                        // Only scan when the share sheet has no live or cached candidates.
-                        let idle = s.peers.borrow().is_empty() && peers.is_empty() && services.is_empty()
-                            && inbound.is_empty() && discovery_in_flight.is_empty() && sends.is_empty()
-                            && pending.is_empty() && receiving.is_empty();
+                    }
+                    // Preserve active requests, transfers, probes and live peers during a scan.
+                    let now = Instant::now();
+                    let idle = s.peers.borrow().is_empty() && (!discovering || peers.is_empty())
+                        && services.is_empty() && inbound.is_empty() && discovery_in_flight.is_empty()
+                        && sends.is_empty() && pending.is_empty() && receiving.is_empty();
+                    if scan_remaining > 0 {
                         if !idle {
                             scan_since = Some(now);
-                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(25)) {
-                            switch_to = Some(next_scan_channel(s.channel, preferred_channel));
+                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(10)) {
+                            let next = if scan_remaining == 1 { preferred_channel }
+                                else { next_scan_channel(s.channel, preferred_channel) };
+                            scan_remaining -= 1;
+                            scan_since = (scan_remaining > 0).then_some(now);
+                            if next != s.channel { switch_to = Some(next); }
                         }
+                    } else if !scan_share && idle && s.channel != preferred_channel {
+                        switch_to = Some(preferred_channel);
                     }
                 }
                 if let Some(channel) = switch_to {
@@ -737,7 +768,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+    use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn limits_background_ble_scans() {
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        assert!(ble_wake_due(None, now));
+        assert!(!ble_wake_due(Some(now), now + Duration::from_secs(89)));
+        assert!(ble_wake_due(Some(now), now + Duration::from_secs(90)));
+    }
 
     #[test]
     fn scans_social_channels_in_preferred_order() {

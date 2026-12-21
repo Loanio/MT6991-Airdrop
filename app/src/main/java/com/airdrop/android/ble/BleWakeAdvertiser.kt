@@ -463,6 +463,15 @@ object BleWakeAdvertiser {
     /** Grant our own BLE permissions up front (root, falling back to the runtime dialog in MainActivity). */
     fun ensurePermissions(ctx: Context): Boolean = permissions(ctx)
 
+    /** Grants the app's BLE scan permission for PLC110 wake detection. */
+    fun ensureScanPermission(ctx: Context): Boolean {
+        if (granted(ctx, Manifest.permission.BLUETOOTH_SCAN)) return true
+        val out = su("pm grant ${ctx.packageName} ${Manifest.permission.BLUETOOTH_SCAN}", 25)
+        val ok = granted(ctx, Manifest.permission.BLUETOOTH_SCAN)
+        Log.i(TAG, "$MARK scan permission granted=$ok: $out")
+        return ok
+    }
+
     private fun permissions(ctx: Context): Boolean {
         if (granted(ctx, Manifest.permission.BLUETOOTH_ADVERTISE) && granted(ctx, Manifest.permission.BLUETOOTH_CONNECT)) return true
         if (!grantTried) {
