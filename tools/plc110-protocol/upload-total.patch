@@ -1,0 +1,73 @@
+--- a/crates/owly-airdrop/src/proto/sender.rs
++++ b/crates/owly-airdrop/src/proto/sender.rs
+@@ -132,14 +132,15 @@
+     plist_request(Path::Ask, &request.to_plist())
+ }
+ 
+-/// The `/Upload` head for a body of `len` bytes (UP-1a, UP-9, UP-10).
+-pub fn upload_head(transfer_id: &str, compressor: Compressor, len: u64) -> Vec<u8> {
++/// The `/Upload` head for a body of `len` bytes and `total_bytes` uncompressed bytes.
++pub fn upload_head(transfer_id: &str, compressor: Compressor, len: u64, total_bytes: u64) -> Vec<u8> {
+     let len = len.to_string();
++    let total = total_bytes.to_string();
+     head(
+         Path::Upload,
+         &[
+             ("TransferID", transfer_id),
+-            ("TotalBytes", "0"),
++            ("TotalBytes", &total),
+             ("Content-Type", compressor.content_type()),
+             ("Connection", "keep-alive"),
+             ("Content-Length", &len),
+@@ -322,6 +323,7 @@
+     transfer_id: String,
+     is_url: bool,
+     upload: Option<(Compressor, u64)>,
++    total_bytes: u64,
+     reader: ResponseReader,
+     actions: VecDeque<Action>,
+ }
+@@ -336,6 +338,10 @@
+         upload: Option<(Compressor, u64)>,
+     ) -> Self {
+         let is_url = matches!(offer, Offer::Urls(_));
++        let total_bytes = match offer {
++            Offer::Files(files) => files.iter().fold(0u64, |n, file| n.saturating_add(file.size.unwrap_or(0))),
++            Offer::Urls(_) => 0,
++        };
+         let actions = VecDeque::from([
+             Action::Transmit(ask_request(config, transfer_id, offer)),
+             Action::SetTimer(Some(config.ask_timeout)),
+@@ -345,6 +351,7 @@
+             transfer_id: transfer_id.into(),
+             is_url,
+             upload,
++            total_bytes,
+             reader: ResponseReader::new(),
+             actions,
+         }
+@@ -426,6 +433,7 @@
+                         &self.transfer_id,
+                         compressor,
+                         len,
++                        self.total_bytes,
+                     )));
+                 }
+             }
+@@ -481,7 +489,7 @@
+         for request in [
+             discover_request(),
+             ask_request(&config, "ID", &file_offer()),
+-            upload_head("ID", Compressor::Gzip, 0),
++            upload_head("ID", Compressor::Gzip, 0, 0),
+         ] {
+             let (head, _) = http::parse_request(&request, &http::Limits::default())
+                 .unwrap()
+@@ -509,6 +517,7 @@
+             .unwrap()
+             .unwrap();
+         assert_eq!(head.headers.get("TransferID"), Some("ID"));
++        assert_eq!(head.headers.get("TotalBytes"), Some("5"));
+         assert_eq!(head.body, BodyKind::Length(10));
+         t.upload_sent();
+         t.receive(&response(200, b""));
