@@ -14,6 +14,8 @@ git clone --quiet --no-checkout "${PLC110_UPSTREAM:-https://github.com/t4t5/owly
 git -C "$work/owly" checkout --quiet --detach 0f2ca4087e6d938d823e76c856fcd04d0a0162b6
 git -C "$work/owly" apply --check "$here/owly.patch"
 git -C "$work/owly" apply "$here/owly.patch"
+git -C "$work/owly" apply --check "$here/service-advertisement.patch"
+git -C "$work/owly" apply "$here/service-advertisement.patch"
 git -C "$work/owly" apply --check "$here/monitor-diagnostics.patch"
 git -C "$work/owly" apply "$here/monitor-diagnostics.patch"
 git -C "$work/owly" apply --check "$here/sender-stages.patch"

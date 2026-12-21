@@ -18,3 +18,5 @@ python3 app/src/main/radio/package-mt6991.py
 The GitHub Actions workflow builds the service, packages the radio, and produces a debug APK. The source patch applies to Owly revision `0f2ca4087e6d938d823e76c856fcd04d0a0162b6`. Owly is distributed under the MIT license.
 
 Outgoing transfers use the matching receiver's mDNS capability flags to select the archive format. Unknown endpoints use the interoperable fallback format.
+
+AWDL advertisements carry a nonzero Service Update Index while the receiver is running. This follows the observed Apple peer behavior described in [OPAirDrop](https://github.com/cyan-lamp/OPAirDrop/blob/main/crates/awdl/src/action.rs).

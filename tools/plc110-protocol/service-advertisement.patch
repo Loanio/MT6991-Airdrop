@@ -1,0 +1,34 @@
+--- a/crates/owly-awdl/src/tlv.rs
++++ b/crates/owly-awdl/src/tlv.rs
+@@ -430,12 +430,12 @@
+     });
+ }
+ 
+-/// Service Parameters, all zero: a changed SUI makes peers flush their
+-/// mDNS caches, and the TLV seems otherwise unused since AWDL 2.
++/// Advertises an active service with a nonzero Service Update Index.
++/// An all-zero TLV can cause Apple peers to stop resolving mDNS services.
+ pub fn put_service_params(out: &mut Vec<u8>) {
+     tlv(out, kind::SERVICE_PARAMS, |v| {
+         v.extend_from_slice(&[0; 3]);
+-        v.le16(0);
++        v.le16(1);
+         v.le32(0);
+     });
+ }
+@@ -537,6 +537,15 @@
+         let mut out = Vec::new();
+         put_all(&mut out, &own, mif);
+         out
++    }
++
++    #[test]
++    fn advertises_a_nonzero_service_update_index() {
++        let mut out = Vec::new();
++        put_service_params(&mut out);
++        let params = tlvs(&out).next().unwrap().unwrap();
++        assert_eq!(params.kind, kind::SERVICE_PARAMS);
++        assert_eq!(params.value, &[0, 0, 0, 1, 0, 0, 0, 0, 0]);
+     }
+ 
+     // spec: AWDL-4
