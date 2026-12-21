@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddrV6;
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -33,6 +33,12 @@ const INBOX: &str = "/storage/emulated/0/Download/Owly";
 const OUTGOING: &str = "/data/user/0/com.owly.android/cache/outgoing";
 const SESSION_SCRIPT: &str = "/data/adb/o13/bin/plc110-session.sh";
 const SOCKET: &[u8] = b"owly-android";
+/// Returns whether a peer discovery probe can start without overlapping another probe.
+fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool) -> bool {
+    !in_flight
+        && last_attempt.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(10))
+}
+
 /// Selects AWDL channel 6 beside 5 GHz Wi-Fi, following the radio watchdog policy.
 fn channel_for_wifi_frequency(frequency: Option<u32>) -> u8 {
     if frequency.is_some_and(|frequency| (5000..5900).contains(&frequency)) {
@@ -251,6 +257,7 @@ enum Internal {
     Found(String, u16, String, String),
     ServiceFound(String, MacAddr, u16),
     ServiceLost(String),
+    DiscoveryFinished(MacAddr, u16),
     Finished(String),
 }
 
@@ -385,6 +392,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut inbound: HashMap<MacAddr, Instant> = HashMap::new();
     let mut peer_ports: HashMap<String, u16> = HashMap::new();
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
+    let mut discovery_in_flight: HashSet<(MacAddr, u16)> = HashSet::new();
     let mut neighbors: HashMap<MacAddr, Instant> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut discovering = false;
@@ -520,6 +528,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Some(Internal::ServiceLost(instance)) => { services.remove(&instance); }
+                Some(Internal::DiscoveryFinished(mac, port)) => { discovery_in_flight.remove(&(mac, port)); }
                 Some(Internal::Finished(mac)) => { sends.remove(&mac); }
                 _ => {}
             },
@@ -571,21 +580,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         for &(mac, port) in services.values() { candidates.insert(mac, port); }
                         attempted.retain(|(mac, port), _| candidates.get(mac) == Some(port));
                         for (address, port) in candidates {
-                            if attempted.get(&(address, port)).is_some_and(|t| t.elapsed() < Duration::from_secs(10)) { continue; }
-                            attempted.insert((address, port), Instant::now());
+                            let key = (address, port);
+                            let now = Instant::now();
+                            if !discovery_due(attempted.get(&key).copied(), now, discovery_in_flight.contains(&key)) {
+                                continue;
+                            }
+                            attempted.insert(key, now);
+                            discovery_in_flight.insert(key);
                             let mac = address.to_string();
                             let addr = SocketAddrV6::new(address.link_local(), port, 0, s.native.index);
                             let tx = internal_tx.clone();
                             tokio::spawn(async move {
-                                let Ok(sender) = Sender::new(SendConfig::new("PLC110", "504c43313130")) else { return; };
-                                // Sender::discover owns the TCP, TLS, and response deadlines. Avoid cancelling it with a shorter outer timeout.
-                                match sender.discover(addr).await {
-                                    Ok(Some(found)) => {
-                                        eprintln!("PLC110 discovered {mac}:{port}");
-                                        let _ = tx.send(Internal::Found(mac, port, found.computer_name, found.model_name.unwrap_or_default())).await;
-                                    }
-                                    other => eprintln!("PLC110 discovery {mac}: {other:?}"),
+                                match Sender::new(SendConfig::new("PLC110", "504c43313130")) {
+                                    Ok(sender) => match sender.discover(addr).await {
+                                        Ok(Some(found)) => {
+                                            eprintln!("PLC110 discovered {mac}:{port}");
+                                            let _ = tx.send(Internal::Found(
+                                                mac,
+                                                port,
+                                                found.computer_name,
+                                                found.model_name.unwrap_or_default(),
+                                            )).await;
+                                        }
+                                        other => eprintln!("PLC110 discovery {mac}:{port}: {other:?}"),
+                                    },
+                                    Err(error) => eprintln!("PLC110 discovery {mac}:{port}: {error}"),
                                 }
+                                let _ = tx.send(Internal::DiscoveryFinished(address, port)).await;
                             });
                         }
                         let before = peers.len();
@@ -605,7 +626,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_outgoing_file, channel_for_wifi_frequency, wifi_frequency_from_output};
+    use super::{canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, wifi_frequency_from_output};
 
     #[test]
     fn canonicalizes_outgoing_alias_and_rejects_paths_outside_it() {
@@ -644,6 +665,17 @@ mod tests {
         assert!(canonical_outgoing_file(&inside, &root.join("missing-directory")).is_err());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discovery_probes_do_not_overlap_and_keep_the_cooldown() {
+        use std::time::{Duration, Instant};
+
+        let started = Instant::now();
+        assert!(discovery_due(None, started, false));
+        assert!(!discovery_due(None, started, true));
+        assert!(!discovery_due(Some(started), started + Duration::from_secs(9), false));
+        assert!(discovery_due(Some(started), started + Duration::from_secs(10), false));
     }
 
     #[test]
