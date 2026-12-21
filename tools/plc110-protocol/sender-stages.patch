@@ -1,0 +1,67 @@
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -79,14 +79,16 @@
+     async fn connect(&self, addr: SocketAddrV6) -> io::Result<TlsStream<TcpStream>> {
+         let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+             .await
+-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
++            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP connect timed out"))?
++            .map_err(|error| io::Error::new(error.kind(), format!("TCP connect: {error}")))?;
+         stream.set_nodelay(true)?;
+         timeout(
+             CONNECT_TIMEOUT,
+             self.connector.connect(tls::server_name(), stream),
+         )
+         .await
+-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
++        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out"))?
++        .map_err(|error| io::Error::new(error.kind(), format!("TLS handshake: {error}")))
+     }
+ 
+     /// `/Discover` on a connection of its own (DISCOVERING in §8.1).
+@@ -136,6 +138,7 @@
+         let mut archive = archive.map(|(file, _)| tokio::fs::File::from_std(file));
+ 
+         let mut tls = self.connect(addr).await?;
++        eprintln!("PLC110 protocol transfer connected");
+         let mut buf = vec![0; 16 << 10];
+         let mut timer: Option<Instant> = None;
+         let mut eof = false;
+@@ -144,13 +147,14 @@
+                 match action {
+                     Action::Transmit(bytes) => {
+                         // Flushed, or tokio-rustls may hold it back.
+-                        if let Err(e) = write(&mut tls, &bytes).await {
+-                            transfer.receive_eof();
+-                            tracing::debug!("write failed: {e}");
++                        if let Err(error) = write(&mut tls, &bytes).await {
++                            return Err(io::Error::new(error.kind(), format!("HTTP request write: {error}")));
+                         }
++                        eprintln!("PLC110 protocol /Ask written");
+                     }
+                     Action::SetTimer(after) => timer = after.map(|d| Instant::now() + d),
+                     Action::Accepted => {
++                        eprintln!("PLC110 protocol /Ask accepted");
+                         if let Some(events) = &events {
+                             let _ = events.send(Event::Accepted);
+                         }
+@@ -158,7 +162,10 @@
+                     Action::SendUpload(head) => {
+                         let file = archive.as_mut().expect("a file share has an archive");
+                         match upload(&mut tls, &head, file, events.as_ref()).await {
+-                            Ok(()) => transfer.upload_sent(),
++                            Ok(()) => {
++                                eprintln!("PLC110 protocol /Upload written");
++                                transfer.upload_sent();
++                            }
+                             Err(e) => {
+                                 // The receiver may have refused and closed;
+                                 // its response, if any, says why.
+@@ -168,6 +175,7 @@
+                         }
+                     }
+                     Action::Done(outcome) => {
++                        eprintln!("PLC110 protocol transfer result: {outcome:?}");
+                         let _ = tls.shutdown().await;
+                         return Ok(outcome);
+                     }

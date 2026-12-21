@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddrV6;
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -257,7 +257,6 @@ enum Internal {
     Found(String, u16, String, String),
     ServiceFound(String, MacAddr, u16),
     ServiceLost(String),
-    DiscoveryFinished(MacAddr, u16),
     Finished(String),
 }
 
@@ -392,7 +391,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut inbound: HashMap<MacAddr, Instant> = HashMap::new();
     let mut peer_ports: HashMap<String, u16> = HashMap::new();
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
-    let mut discovery_in_flight: HashSet<(MacAddr, u16)> = HashSet::new();
+    let mut discovery_in_flight: HashMap<(MacAddr, u16), JoinHandle<()>> = HashMap::new();
     let mut neighbors: HashMap<MacAddr, Instant> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut discovering = false;
@@ -411,10 +410,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "reconcile" => emit(&events, status(session.is_some(), &error)),
                     "inbox" => emit(&events, inbox()),
                     "discover" => {
+                        let was_discovering = discovering;
                         discovering = command["on"].as_bool().unwrap_or(false);
                         eprintln!("PLC110 discovery {discovering}");
-                        if discovering { attempted.clear(); }
-                        else { services.clear(); inbound.clear(); }
+                        if discovering && !was_discovering {
+                            attempted.clear();
+                        } else if !discovering {
+                            services.clear();
+                            inbound.clear();
+                            for (_, task) in discovery_in_flight.drain() { task.abort(); }
+                        }
                         if let Some(s) = session.as_mut() { s.set_browse(discovering).await; }
                         send_peers(&events, &peers, discovering);
                     }
@@ -463,6 +468,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
                             continue;
                         };
+                        // A transfer owns the connection to this peer until it finishes.
+                        if let Some(probe) = discovery_in_flight.remove(&(address, port)) {
+                            probe.abort();
+                            let _ = probe.await;
+                            attempted.insert((address, port), Instant::now());
+                            eprintln!("PLC110 stopped discovery for transfer to {mac}");
+                        }
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
                         let task = tokio::spawn(send_file(mac.to_string(), SocketAddrV6::new(address.link_local(), port, 0, index),
                             payload, events.clone(), internal_tx.clone()));
@@ -528,7 +540,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Some(Internal::ServiceLost(instance)) => { services.remove(&instance); }
-                Some(Internal::DiscoveryFinished(mac, port)) => { discovery_in_flight.remove(&(mac, port)); }
                 Some(Internal::Finished(mac)) => { sends.remove(&mac); }
                 _ => {}
             },
@@ -550,6 +561,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else if !wanted {
                     if let Some(s) = session.take() {
                         for (_, task) in sends.drain() { task.abort(); }
+                        for (_, task) in discovery_in_flight.drain() { task.abort(); }
                         pending.clear();
                         peers.clear();
                         peer_ports.clear();
@@ -564,6 +576,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 if let Some(s) = session.as_ref() {
                     if s.native.failed().borrow().is_some() {
+                        for (_, task) in discovery_in_flight.drain() { task.abort(); }
+                        for (mac, task) in sends.drain() {
+                            task.abort();
+                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Radio stopped"}));
+                        }
+                        peers.clear();
+                        peer_ports.clear();
+                        attempted.clear();
                         if let Some(s) = session.take() { s.stop(); }
                         neighbors.clear();
                         retry_after = Instant::now() + Duration::from_secs(3);
@@ -579,18 +599,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         for &mac in inbound.keys() { candidates.insert(mac, 8770); }
                         for &(mac, port) in services.values() { candidates.insert(mac, port); }
                         attempted.retain(|(mac, port), _| candidates.get(mac) == Some(port));
+                        let now = Instant::now();
+                        discovery_in_flight.retain(|key, task| {
+                            if task.is_finished() {
+                                attempted.insert(*key, now);
+                                false
+                            } else {
+                                true
+                            }
+                        });
                         for (address, port) in candidates {
                             let key = (address, port);
-                            let now = Instant::now();
-                            if !discovery_due(attempted.get(&key).copied(), now, discovery_in_flight.contains(&key)) {
+                            let mac = address.to_string();
+                            if sends.contains_key(&mac)
+                                || !discovery_due(attempted.get(&key).copied(), now, discovery_in_flight.contains_key(&key))
+                            {
                                 continue;
                             }
                             attempted.insert(key, now);
-                            discovery_in_flight.insert(key);
-                            let mac = address.to_string();
                             let addr = SocketAddrV6::new(address.link_local(), port, 0, s.native.index);
                             let tx = internal_tx.clone();
-                            tokio::spawn(async move {
+                            let task = tokio::spawn(async move {
                                 match Sender::new(SendConfig::new("PLC110", "504c43313130")) {
                                     Ok(sender) => match sender.discover(addr).await {
                                         Ok(Some(found)) => {
@@ -606,8 +635,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     },
                                     Err(error) => eprintln!("PLC110 discovery {mac}:{port}: {error}"),
                                 }
-                                let _ = tx.send(Internal::DiscoveryFinished(address, port)).await;
                             });
+                            discovery_in_flight.insert(key, task);
                         }
                         let before = peers.len();
                         peers.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(45));
