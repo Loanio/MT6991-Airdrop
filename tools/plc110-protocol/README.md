@@ -2,7 +2,7 @@
 
 This service adapts the Owly AWDL and AirDrop implementations to the PLC110 WonderTap radio. The Android app communicates with the service over the `owly-android` abstract Unix socket. The service checks the connecting UID and asks for user approval before receiving a file.
 
-The radio follows the existing watchdog channel policy. When `wlan0` is connected on 5 GHz Wi-Fi, the daemon selects AWDL channel 6. Otherwise, including when Wi-Fi frequency is unavailable, it selects channel 149. The selected channel is passed to the session script and used by both the radio stack and protocol constraints. The radio also uses the AWDL BSSID filter, a TCP MSS of 600, and three transmissions of unicast data frames. The service discovers peers through the radio and the AirDrop discovery exchange. Received files appear in `Download/Owly`.
+The radio follows the existing watchdog channel policy. When `wlan0` is connected on 5 GHz Wi-Fi, the daemon selects AWDL channel 6. Otherwise, including when Wi-Fi frequency is unavailable, it selects channel 149. The selected channel is passed to the session script and used by both the radio stack and protocol constraints. When the share sheet is searching and no live or cached peer, probe, request, or transfer exists for 25 seconds, the service scans channels 6, 44, and 149 in preference order. An active transfer or receive request keeps the current channel. The radio also uses the AWDL BSSID filter, a TCP MSS of 600, and three transmissions of unicast data frames. The service discovers peers through the radio and the AirDrop discovery exchange. Received files appear in `Download/Owly`.
 
 ## Build
 

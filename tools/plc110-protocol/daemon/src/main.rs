@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddrV6;
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -46,6 +46,13 @@ fn channel_for_wifi_frequency(frequency: Option<u32>) -> u8 {
     } else {
         149
     }
+}
+
+/// Selects the next AWDL social channel while discovery has no live peer.
+fn next_scan_channel(current: u8, preferred: u8) -> u8 {
+    let order = if preferred == 6 { [6, 149, 44] } else { [149, 6, 44] };
+    let index = order.iter().position(|channel| *channel == current).unwrap_or(2);
+    order[(index + 1) % order.len()]
 }
 
 /// Parses the connected Wi-Fi frequency reported by iw.
@@ -164,6 +171,7 @@ fn ensure_neighbor(mac: MacAddr, recent: &mut HashMap<MacAddr, (Instant, bool)>)
 }
 
 struct Session {
+    channel: u8,
     native: Native,
     _registration: Registration,
     peers: watch::Receiver<Vec<PeerInfo>>,
@@ -174,9 +182,8 @@ struct Session {
 }
 
 impl Session {
-    async fn start(internal: mpsc::Sender<Internal>) -> Result<Self, Box<dyn std::error::Error>> {
-        eprintln!("PLC110 session starting");
-        let channel = configured_channel();
+    async fn start(internal: mpsc::Sender<Internal>, channel: u8) -> Result<Self, Box<dyn std::error::Error>> {
+        eprintln!("PLC110 session starting on channel {channel}");
         script("prepare", Some(channel))?;
         let result = Self::open(internal, channel).await;
         if result.is_err() { let _ = script("down", None); }
@@ -222,7 +229,7 @@ impl Session {
         }.await;
         match opened {
             Ok((registration, receiver, forwarding)) => Ok(Session {
-                native, _registration: registration, peers: peer_rx, receiver, forwarding, browse: None, internal,
+                channel, native, _registration: registration, peers: peer_rx, receiver, forwarding, browse: None, internal,
             }),
             Err(error) => { native.stop(); Err(error) }
         }
@@ -413,6 +420,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (events, _) = broadcast::channel(256);
     let mut session: Option<Session> = None;
     let mut pending: HashMap<u64, Request> = HashMap::new();
+    let mut receiving: HashSet<u64> = HashSet::new();
     let mut peers: HashMap<String, (Value, Instant)> = HashMap::new();
     let mut services: HashMap<String, (MacAddr, u16)> = HashMap::new();
     let mut inbound: HashMap<MacAddr, Instant> = HashMap::new();
@@ -422,6 +430,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut neighbors: HashMap<MacAddr, (Instant, bool)> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut discovering = false;
+    let mut scan_since: Option<Instant> = None;
+    let mut scan_channel: Option<u8> = None;
+    let mut preferred_channel = 6;
     let mut error = String::new();
     let mut retry_after = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -441,8 +452,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         discovering = command["on"].as_bool().unwrap_or(false);
                         eprintln!("PLC110 discovery {discovering}");
                         if discovering && !was_discovering {
+                            scan_since = Some(Instant::now());
                             attempted.clear();
                         } else if !discovering {
+                            scan_since = None;
                             services.clear();
                             inbound.clear();
                             for (_, task) in discovery_in_flight.drain() { task.abort(); }
@@ -454,6 +467,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(request) = pending.remove(&id) {
                             eprintln!("PLC110 answer {id} accept={}", command["accept"]);
                             if command["accept"].as_bool().unwrap_or(false) {
+                                receiving.insert(id);
                                 request.accept();
                                 emit(&events, json!({"ev":"receiving","id":id,"received":0,"total":0}));
                             } else { request.decline(); }
@@ -536,21 +550,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Some(Internal::Receive(ReceiverEvent::Withdrawn { id })) => {
                     pending.remove(&id);
+                    receiving.remove(&id);
                     emit(&events, json!({"ev":"withdrawn","id":id}));
                 }
                 Some(Internal::Receive(ReceiverEvent::Received { id, paths })) => {
                     eprintln!("PLC110 received {id} items={}", paths.len());
                     pending.remove(&id);
+                    receiving.remove(&id);
                     emit(&events, json!({"ev":"received","id":id,"paths":paths}));
                     emit(&events, inbox());
                 }
                 Some(Internal::Receive(ReceiverEvent::Urls { id, urls })) => {
                     pending.remove(&id);
+                    receiving.remove(&id);
                     emit(&events, json!({"ev":"urls","id":id,"urls":urls}));
                 }
                 Some(Internal::Receive(ReceiverEvent::Failed { id, reason })) => {
                     eprintln!("PLC110 receive failed {id}: {reason}");
                     pending.remove(&id);
+                    receiving.remove(&id);
                     emit(&events, json!({"ev":"failed","id":id,"reason":reason}));
                 }
                 Some(Internal::Found(mac, port, name, model)) => {
@@ -573,10 +591,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ = tick.tick() => {
                 let wanted = Path::new(ENABLED).exists();
                 if wanted && session.is_none() && Instant::now() >= retry_after {
-                    match Session::start(internal_tx.clone()).await {
+                    let channel = scan_channel.take().unwrap_or_else(|| {
+                        preferred_channel = configured_channel();
+                        preferred_channel
+                    });
+                    match Session::start(internal_tx.clone(), channel).await {
                         Ok(mut s) => {
                             s.set_browse(discovering).await;
-                            session = Some(s); error.clear(); emit(&events, status(true, ""));
+                            session = Some(s); error.clear();
+                            if discovering { scan_since = Some(Instant::now()); }
+                            emit(&events, status(true, ""));
                         }
                         Err(e) => {
                             error = e.to_string();
@@ -590,6 +614,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         for (_, task) in sends.drain() { task.abort(); }
                         for (_, task) in discovery_in_flight.drain() { task.abort(); }
                         pending.clear();
+                        receiving.clear();
+                        inbound.clear();
+                        scan_channel = None;
                         peers.clear();
                         peer_ports.clear();
                         services.clear();
@@ -601,6 +628,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         send_peers(&events, &peers, false);
                     }
                 }
+                let mut switch_to = None;
                 if let Some(s) = session.as_ref() {
                     if s.native.failed().borrow().is_some() {
                         for (_, task) in discovery_in_flight.drain() { task.abort(); }
@@ -610,6 +638,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         peers.clear();
                         peer_ports.clear();
+                        services.clear();
+                        inbound.clear();
+                        pending.clear();
+                        receiving.clear();
                         attempted.clear();
                         if let Some(s) = session.take() { s.stop(); }
                         neighbors.clear();
@@ -669,7 +701,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         peers.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(45));
                         peer_ports.retain(|mac, _| peers.contains_key(mac));
                         if peers.len() != before { send_peers(&events, &peers, discovering); }
+
+                        // Keep the receiver and every active transfer on its current channel.
+                        // Only scan when the share sheet has no live or cached candidates.
+                        let idle = s.peers.borrow().is_empty() && peers.is_empty() && services.is_empty()
+                            && inbound.is_empty() && discovery_in_flight.is_empty() && sends.is_empty()
+                            && pending.is_empty() && receiving.is_empty();
+                        if !idle {
+                            scan_since = Some(now);
+                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(25)) {
+                            switch_to = Some(next_scan_channel(s.channel, preferred_channel));
+                        }
                     }
+                }
+                if let Some(channel) = switch_to {
+                    if let Some(s) = session.take() {
+                        eprintln!("PLC110 discovery idle on channel {}; scanning channel {channel}", s.channel);
+                        s.stop();
+                    }
+                    scan_channel = Some(channel);
+                    scan_since = None;
+                    attempted.clear();
+                    neighbors.clear();
+                    retry_after = Instant::now();
+                    send_peers(&events, &peers, false);
                 }
             },
             _ = tokio::signal::ctrl_c() => break,
@@ -682,7 +737,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, wifi_frequency_from_output};
+    use super::{canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn scans_social_channels_in_preferred_order() {
+        assert_eq!(next_scan_channel(6, 6), 149);
+        assert_eq!(next_scan_channel(149, 6), 44);
+        assert_eq!(next_scan_channel(44, 6), 6);
+        assert_eq!(next_scan_channel(149, 149), 6);
+        assert_eq!(next_scan_channel(6, 149), 44);
+        assert_eq!(next_scan_channel(44, 149), 149);
+        assert_eq!(next_scan_channel(0, 6), 6);
+    }
 
     #[test]
     fn canonicalizes_outgoing_alias_and_rejects_paths_outside_it() {
