@@ -257,7 +257,7 @@ impl Session {
                                 BrowseEvent::Found(found) => {
                                     let Some(mac) = MacAddr::from_link_local(found.addr) else { continue; };
                                     if mac.is_multicast() || found.port == 0 { continue; }
-                                    Internal::ServiceFound(found.instance, mac, found.port)
+                                    Internal::ServiceFound(found.instance, mac, found.port, found.flags)
                                 }
                                 BrowseEvent::Lost(instance) => Internal::ServiceLost(instance),
                             };
@@ -286,7 +286,7 @@ impl Session {
 enum Internal {
     Receive(ReceiverEvent),
     Found(String, u16, String, String),
-    ServiceFound(String, MacAddr, u16),
+    ServiceFound(String, MacAddr, u16, u32),
     ServiceLost(String),
     Finished(String),
 }
@@ -375,8 +375,16 @@ async fn wait_for_peer(mut peers: watch::Receiver<Vec<PeerInfo>>, mac: MacAddr) 
     }
 }
 
+/// Returns the advertised capabilities for the exact receiver endpoint, or zero when unknown.
+fn receiver_flags(services: &HashMap<String, (MacAddr, u16, u32)>, mac: MacAddr, port: u16) -> u32 {
+    services.values().find_map(|&(candidate, candidate_port, flags)|
+        (candidate == mac && candidate_port == port).then_some(flags)
+    ).unwrap_or(0)
+}
+
+/// Sends the selected payload using the receiver's advertised capabilities.
 async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
-                   payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
+                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
     let mut config = SendConfig::new("PLC110", "504c43313130");
@@ -405,7 +413,7 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
             // The share sheet already discovered this peer. Repeating /Discover here races the
             // background probe and can time out before the transfer reaches /Ask.
             eprintln!("PLC110 transfer request /Ask -> /Upload");
-            sender.send(addr, &payload, 0, Some(tx.clone())).await
+            sender.send(addr, &payload, flags, Some(tx.clone())).await
         }
         Err(error) => Err(error),
     }};
@@ -433,7 +441,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pending: HashMap<u64, Request> = HashMap::new();
     let mut receiving: HashSet<u64> = HashSet::new();
     let mut peers: HashMap<String, (Value, Instant)> = HashMap::new();
-    let mut services: HashMap<String, (MacAddr, u16)> = HashMap::new();
+    let mut services: HashMap<String, (MacAddr, u16, u32)> = HashMap::new();
     let mut inbound: HashMap<MacAddr, Instant> = HashMap::new();
     let mut peer_ports: HashMap<String, u16> = HashMap::new();
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
@@ -546,8 +554,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("PLC110 stopped discovery for transfer to {mac}");
                         }
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
+                        let flags = receiver_flags(&services, address, port);
                         let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
-                            radio_peers, payload, events.clone(), internal_tx.clone()));
+                            radio_peers, flags, payload, events.clone(), internal_tx.clone()));
                         sends.insert(mac.to_string(), task);
                     },
                     _ => {}
@@ -606,9 +615,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     peers.insert(mac.clone(), (json!({"mac":mac,"name":name,"model":model}), Instant::now()));
                     send_peers(&events, &peers, discovering);
                 }
-                Some(Internal::ServiceFound(instance, mac, port)) if discovering => {
+                Some(Internal::ServiceFound(instance, mac, port, flags)) if discovering => {
                     ensure_neighbor(mac, &mut neighbors);
-                    if services.insert(instance, (mac, port)) != Some((mac, port)) {
+                    if services.insert(instance, (mac, port, flags)) != Some((mac, port, flags)) {
                         eprintln!("PLC110 mDNS {mac}:{port}");
                         attempted.remove(&(mac, port));
                     }
@@ -681,11 +690,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     inbound.retain(|_, at| at.elapsed() < Duration::from_secs(45));
                     for peer in s.peers.borrow().iter() { ensure_neighbor(peer.mac, &mut neighbors); }
-                    for &(mac, _) in services.values() { ensure_neighbor(mac, &mut neighbors); }
+                    for &(mac, _, _) in services.values() { ensure_neighbor(mac, &mut neighbors); }
                     if discovering {
                         let mut candidates: HashMap<MacAddr, u16> = s.peers.borrow().iter().map(|p| (p.mac, 8770)).collect();
                         for &mac in inbound.keys() { candidates.insert(mac, 8770); }
-                        for &(mac, port) in services.values() { candidates.insert(mac, port); }
+                        for &(mac, port, _) in services.values() { candidates.insert(mac, port); }
                         attempted.retain(|(mac, port), _| candidates.get(mac) == Some(port));
                         let now = Instant::now();
                         discovery_in_flight.retain(|key, task| {
@@ -775,6 +784,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn uses_capabilities_from_the_matching_receiver_endpoint() {
+        use owly_awdl::MacAddr;
+        use std::collections::HashMap;
+
+        let mac: MacAddr = "56:8b:9b:cd:00:ef".parse().unwrap();
+        let other: MacAddr = "56:8b:9b:cd:00:ee".parse().unwrap();
+        let mut services = HashMap::new();
+        assert_eq!(super::receiver_flags(&services, mac, 8770), 0);
+        services.insert("receiver".into(), (mac, 8770, 0x002));
+        assert_eq!(super::receiver_flags(&services, mac, 8770), 0x002);
+        assert_eq!(super::receiver_flags(&services, mac, 8771), 0);
+        assert_eq!(super::receiver_flags(&services, other, 8770), 0);
+        services.insert("receiver".into(), (mac, 8770, 0x089));
+        assert_eq!(super::receiver_flags(&services, mac, 8770), 0x089);
+    }
 
     #[test]
     fn limits_background_ble_scans() {
