@@ -375,11 +375,35 @@ async fn wait_for_peer(mut peers: watch::Receiver<Vec<PeerInfo>>, mac: MacAddr) 
     }
 }
 
-/// Returns the advertised capabilities for the exact receiver endpoint, or zero when unknown.
-fn receiver_flags(services: &HashMap<String, (MacAddr, u16, u32)>, mac: MacAddr, port: u16) -> u32 {
+/// A confirmed receiver endpoint and its last advertised capabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PeerEndpoint {
+    /// TCP port used by the confirmed receiver.
+    port: u16,
+    /// Capabilities are unknown until the matching mDNS service is resolved.
+    flags: Option<u32>,
+}
+
+/// Returns the advertised capabilities for the exact receiver endpoint.
+fn receiver_flags(services: &HashMap<String, (MacAddr, u16, u32)>, mac: MacAddr, port: u16) -> Option<u32> {
     services.values().find_map(|&(candidate, candidate_port, flags)|
         (candidate == mac && candidate_port == port).then_some(flags)
-    ).unwrap_or(0)
+    )
+}
+
+/// Records a confirmed endpoint, retaining capabilities when browsing has stopped.
+fn remember_endpoint(endpoints: &mut HashMap<String, PeerEndpoint>,
+                     services: &HashMap<String, (MacAddr, u16, u32)>, mac: &str, port: u16) {
+    let flags = mac.parse::<MacAddr>().ok().and_then(|address| receiver_flags(services, address, port))
+        .or_else(|| endpoints.get(mac).filter(|endpoint| endpoint.port == port).and_then(|endpoint| endpoint.flags));
+    endpoints.insert(mac.to_owned(), PeerEndpoint { port, flags });
+}
+
+/// Updates capabilities when mDNS resolves after the receiver was confirmed.
+fn update_endpoint_flags(endpoints: &mut HashMap<String, PeerEndpoint>, mac: MacAddr, port: u16, flags: u32) {
+    if let Some(endpoint) = endpoints.get_mut(&mac.to_string()).filter(|endpoint| endpoint.port == port) {
+        endpoint.flags = Some(flags);
+    }
 }
 
 /// Sends the selected payload using the receiver's advertised capabilities.
@@ -443,7 +467,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut peers: HashMap<String, (Value, Instant)> = HashMap::new();
     let mut services: HashMap<String, (MacAddr, u16, u32)> = HashMap::new();
     let mut inbound: HashMap<MacAddr, Instant> = HashMap::new();
-    let mut peer_ports: HashMap<String, u16> = HashMap::new();
+    let mut peer_endpoints: HashMap<String, PeerEndpoint> = HashMap::new();
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
     let mut discovery_in_flight: HashMap<(MacAddr, u16), JoinHandle<()>> = HashMap::new();
     let mut neighbors: HashMap<MacAddr, (Instant, bool)> = HashMap::new();
@@ -540,12 +564,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 continue;
                             }
                         };
-                        let Some(port) = peer_ports.get(mac).copied().filter(|_| peers.contains_key(mac)) else {
+                        let Some(endpoint) = peer_endpoints.get(mac).copied().filter(|_| peers.contains_key(mac)) else {
                             eprintln!("PLC110 send rejected mac={mac}: receiver unavailable (known_peer={} port={:?})",
-                                peers.contains_key(mac), peer_ports.get(mac));
+                                peers.contains_key(mac), peer_endpoints.get(mac));
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
                             continue;
                         };
+                        let port = endpoint.port;
                         // A transfer owns the connection to this peer until it finishes.
                         if let Some(probe) = discovery_in_flight.remove(&(address, port)) {
                             probe.abort();
@@ -554,7 +579,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("PLC110 stopped discovery for transfer to {mac}");
                         }
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
-                        let flags = receiver_flags(&services, address, port);
+                        let flags = endpoint.flags.unwrap_or(0);
                         let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
                             radio_peers, flags, payload, events.clone(), internal_tx.clone()));
                         sends.insert(mac.to_string(), task);
@@ -611,12 +636,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Some(Internal::Found(mac, port, name, model)) => {
                     if let Ok(address) = mac.parse::<MacAddr>() { ensure_neighbor(address, &mut neighbors); }
-                    peer_ports.insert(mac.clone(), port);
+                    remember_endpoint(&mut peer_endpoints, &services, &mac, port);
                     peers.insert(mac.clone(), (json!({"mac":mac,"name":name,"model":model}), Instant::now()));
                     send_peers(&events, &peers, discovering);
                 }
                 Some(Internal::ServiceFound(instance, mac, port, flags)) if discovering => {
                     ensure_neighbor(mac, &mut neighbors);
+                    update_endpoint_flags(&mut peer_endpoints, mac, port, flags);
                     if services.insert(instance, (mac, port, flags)) != Some((mac, port, flags)) {
                         eprintln!("PLC110 mDNS {mac}:{port}");
                         attempted.remove(&(mac, port));
@@ -656,7 +682,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         inbound.clear();
                         scan_channel = None;
                         peers.clear();
-                        peer_ports.clear();
+                        peer_endpoints.clear();
                         services.clear();
                         attempted.clear();
                         neighbors.clear();
@@ -675,7 +701,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Radio stopped"}));
                         }
                         peers.clear();
-                        peer_ports.clear();
+                        peer_endpoints.clear();
                         services.clear();
                         inbound.clear();
                         pending.clear();
@@ -737,7 +763,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         let before = peers.len();
                         peers.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(45));
-                        peer_ports.retain(|mac, _| peers.contains_key(mac));
+                        peer_endpoints.retain(|mac, _| peers.contains_key(mac));
                         if peers.len() != before { send_peers(&events, &peers, discovering); }
 
                     }
@@ -786,6 +812,33 @@ mod tests {
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
 
     #[test]
+    fn preserves_receiver_capabilities_after_browsing_stops() {
+        use owly_awdl::MacAddr;
+        use std::collections::HashMap;
+
+        let mac: MacAddr = "56:8b:9b:cd:00:ef".parse().unwrap();
+        let other: MacAddr = "56:8b:9b:cd:00:ee".parse().unwrap();
+        let mut services = HashMap::new();
+        let mut endpoints = HashMap::new();
+        services.insert("receiver".into(), (mac, 8770, 0x002));
+        super::remember_endpoint(&mut endpoints, &services, &mac.to_string(), 8770);
+        services.clear();
+        super::remember_endpoint(&mut endpoints, &services, &mac.to_string(), 8770);
+        assert_eq!(endpoints[&mac.to_string()].flags, Some(0x002));
+
+        super::update_endpoint_flags(&mut endpoints, other, 8770, 0x089);
+        super::update_endpoint_flags(&mut endpoints, mac, 8771, 0x089);
+        assert_eq!(endpoints[&mac.to_string()].flags, Some(0x002));
+        super::remember_endpoint(&mut endpoints, &services, &mac.to_string(), 8771);
+        assert_eq!(endpoints[&mac.to_string()].flags, None);
+        super::update_endpoint_flags(&mut endpoints, mac, 8771, 0x089);
+        assert_eq!(endpoints[&mac.to_string()].flags, Some(0x089));
+        services.insert("receiver".into(), (mac, 8771, 0x002));
+        super::remember_endpoint(&mut endpoints, &services, &mac.to_string(), 8771);
+        assert_eq!(endpoints[&mac.to_string()].flags, Some(0x002));
+    }
+
+    #[test]
     fn uses_capabilities_from_the_matching_receiver_endpoint() {
         use owly_awdl::MacAddr;
         use std::collections::HashMap;
@@ -793,13 +846,13 @@ mod tests {
         let mac: MacAddr = "56:8b:9b:cd:00:ef".parse().unwrap();
         let other: MacAddr = "56:8b:9b:cd:00:ee".parse().unwrap();
         let mut services = HashMap::new();
-        assert_eq!(super::receiver_flags(&services, mac, 8770), 0);
+        assert_eq!(super::receiver_flags(&services, mac, 8770), None);
         services.insert("receiver".into(), (mac, 8770, 0x002));
-        assert_eq!(super::receiver_flags(&services, mac, 8770), 0x002);
-        assert_eq!(super::receiver_flags(&services, mac, 8771), 0);
-        assert_eq!(super::receiver_flags(&services, other, 8770), 0);
+        assert_eq!(super::receiver_flags(&services, mac, 8770), Some(0x002));
+        assert_eq!(super::receiver_flags(&services, mac, 8771), None);
+        assert_eq!(super::receiver_flags(&services, other, 8770), None);
         services.insert("receiver".into(), (mac, 8770, 0x089));
-        assert_eq!(super::receiver_flags(&services, mac, 8770), 0x089);
+        assert_eq!(super::receiver_flags(&services, mac, 8770), Some(0x089));
     }
 
     #[test]
