@@ -55,6 +55,9 @@ fn next_scan_channel(current: u8, preferred: u8) -> u8 {
     order[(index + 1) % order.len()]
 }
 
+/// Minimum uninterrupted listening time on each social channel.
+const SCAN_DWELL: Duration = Duration::from_secs(20);
+
 /// Limits background channel scans to one per BLE wake interval.
 fn ble_wake_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(90))
@@ -189,7 +192,10 @@ struct Session {
 impl Session {
     async fn start(internal: mpsc::Sender<Internal>, channel: u8) -> Result<Self, Box<dyn std::error::Error>> {
         eprintln!("PLC110 session starting on channel {channel}");
-        script("prepare", Some(channel))?;
+        if let Err(error) = script("prepare", Some(channel)) {
+            let _ = script("down", None);
+            return Err(error.into());
+        }
         let result = Self::open(internal, channel).await;
         if result.is_err() { let _ = script("down", None); }
         if result.is_ok() { eprintln!("PLC110 session ready"); }
@@ -734,7 +740,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if scan_remaining > 0 {
                         if !idle {
                             scan_since = Some(now);
-                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(10)) {
+                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= SCAN_DWELL) {
                             let next = if scan_remaining == 1 { preferred_channel }
                                 else { next_scan_channel(s.channel, preferred_channel) };
                             scan_remaining -= 1;

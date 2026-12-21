@@ -100,6 +100,17 @@ rxhandler_stamp() {
         | sed -n 's/^\[ *\([0-9][0-9]*\)\..*/\1/p'
 }
 
+# Wait for the vendor's asynchronous WonderTap initialization to finish.
+wait_for_wondertap() {
+    tries=0
+    while [ "$tries" -lt 20 ]; do
+        [ "$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)" = up ] && return 0
+        sleep 0.25
+        tries=$((tries + 1))
+    done
+    return 1
+}
+
 prepare_memory() {
     sync
     echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
@@ -200,12 +211,13 @@ try_up() {
         return 8
     fi
 
-    if [ "$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)" != "up" ]; then
+    if ! wait_for_wondertap; then
         log "wondertap0 is $(cat /sys/class/net/wondertap0/operstate 2>/dev/null) after bring-up; the radio would be deaf"
         echo "wondertap0 is not up"
         return 9
     fi
 
+    log "WonderTap address $(cat /sys/class/net/wondertap0/address 2>/dev/null)"
     n=0
     for i in wonder0 awdl0; do
         [ -e /sys/class/net/$i ] && n=$((n + 1))

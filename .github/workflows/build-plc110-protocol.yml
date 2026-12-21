@@ -41,7 +41,9 @@ jobs:
             echo "PLC110_KEYSTORE_PATH=$RUNNER_TEMP/plc110-debug.keystore" >> "$GITHUB_ENV"
           fi
       - name: Check PLC110 session script syntax
-        run: bash -n app/src/main/radio/plc110-session.sh
+        run: |
+          bash -n app/src/main/radio/plc110-session.sh
+          bash -n app/src/main/radio/stack.sh
       - name: Build protocol service
         run: bash tools/plc110-protocol/build.sh "$RUNNER_TEMP/plc110"
       - name: Package radio
