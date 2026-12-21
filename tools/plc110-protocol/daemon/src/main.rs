@@ -44,7 +44,7 @@ fn channel_from_config(value: Option<&str>) -> u8 {
 }
 
 /// Reads the channel selected by the session script, defaulting to channel 149.
-fn configured_channel() -> u16 {
+fn configured_channel() -> u8 {
     let value = std::fs::read_to_string(RADIO_CHANNEL_FILE).ok();
     let channel = channel_from_config(value.as_deref());
     eprintln!("PLC110 radio channel {channel}");
