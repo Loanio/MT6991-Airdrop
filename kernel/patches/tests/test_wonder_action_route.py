@@ -38,6 +38,8 @@ class WonderActionRoutingTest(unittest.TestCase):
             path.write_text(SOURCE)
             PORT.route_wonder_action_frames(path)
             result = path.read_text()
+            self.assertTrue(PORT.wonder_action_routed(result))
+            self.assertFalse(PORT.wonder_action_routed(SOURCE))
             self.assertEqual(result.count("wonRxProcessActionFrame("), 1)
             self.assertIn("EQUAL_MAC_ADDR(prHdr->aucAddr3, aucAwdlBssid)", result)
             self.assertLess(result.index("nicIsActionFrameValid"), result.index("wonRxProcessActionFrame"))

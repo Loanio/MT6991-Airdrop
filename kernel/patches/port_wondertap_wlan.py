@@ -22,6 +22,18 @@ REQUIRED_FILES = (
 )
 
 
+def wonder_action_routed(source: str) -> bool:
+    """Check that the port dispatches only matching AWDL actions to Wonder."""
+    return re.search(
+        r"if\s*\(\s*prAdapter->fgIsWONRunning\s*&&\s*prAdapter->fgIsWONRegistered\s*\)\s*\{"
+        r"[\s\S]*?EQUAL_MAC_ADDR\s*\(\s*prHdr->aucAddr3\s*,\s*aucAwdlBssid\s*\)\s*\)\s*\{\s*"
+        r"wonRxProcessActionFrame\s*\(\s*prAdapter\s*,\s*prSwRfb\s*\)\s*;\s*"
+        r"return\s+WLAN_STATUS_PENDING\s*;\s*\}",
+        source,
+        re.S,
+    ) is not None
+
+
 def route_wonder_action_frames(path: Path) -> None:
     """Deliver AWDL action frames to Wonder before ordinary Wi-Fi handlers consume them."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1507,14 +1519,7 @@ def main() -> None:
     if action_end is None:
         raise SystemExit("Unclosed nicRxProcessActionFrame definition in nic_rx.c")
     action_body = rx_source[action_open:action_end]
-    if not re.search(
-        r"if\s*\(\s*prAdapter->fgIsWONRunning\s*&&\s*prAdapter->fgIsWONRegistered\s*\)\s*\{"
-        r"[\s\S]*?EQUAL_MAC_ADDR\s*\(\s*prHdr->aucAddr3\s*,\s*aucAwdlBssid\s*\)\s*\{\s*"
-        r"wonRxProcessActionFrame\s*\(\s*prAdapter\s*,\s*prSwRfb\s*\)\s*;\s*"
-        r"return\s+WLAN_STATUS_PENDING\s*;\s*\}",
-        action_body,
-        re.S,
-    ):
+    if not wonder_action_routed(action_body):
         raise SystemExit("WonderTap management Action RX hook was not ported into nicRxProcessActionFrame")
     if "OS_OBJS += $(OS_DIR)gl_wondertap.o" not in kbuild:
         raise SystemExit("A15 WonderTap Kbuild object was not ported")
