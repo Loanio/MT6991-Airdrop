@@ -22,6 +22,50 @@ REQUIRED_FILES = (
 )
 
 
+def route_wonder_action_frames(path: Path) -> None:
+    """Deliver AWDL action frames to Wonder before ordinary Wi-Fi handlers consume them."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    match = re.search(r"\bnicRxProcessActionFrame\s*\([^;{}]*\)\s*\{", source, re.S)
+    if match is None:
+        raise SystemExit("Cannot locate nicRxProcessActionFrame")
+    start = match.end()
+    depth = 1
+    end = start
+    while end < len(source) and depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    if depth:
+        raise SystemExit("Unclosed nicRxProcessActionFrame")
+    body = source[start:end - 1]
+    old = ("#if CFG_SUPPORT_WONDERTAP\n"
+           "\tif (prAdapter->fgIsWONRegistered) {\n"
+           "\t\twonRxProcessActionFrame(prAdapter, prSwRfb);\n"
+           "\t\treturn WLAN_STATUS_PENDING;\n"
+           "\t}\n#endif\n")
+    anchor = "\tif (nicIsUnprotectedRobustActionFrame(prAdapter, prSwRfb)) {"
+    if body.count(old) != 1 or body.count(anchor) != 1:
+        raise SystemExit("Unexpected Wonder action-frame dispatch")
+    dispatch = """#if CFG_SUPPORT_WONDERTAP
+\tif (prAdapter->fgIsWONRunning && prAdapter->fgIsWONRegistered) {
+\t\tstatic const uint8_t aucAwdlBssid[MAC_ADDR_LEN] = {
+\t\t\t0x00, 0x25, 0x00, 0xff, 0x94, 0x73
+\t\t};
+\t\tstruct WLAN_MAC_HEADER *prHdr = prSwRfb->pvHeader;
+
+\t\t/* AWDL uses its own BSSID and has no infrastructure STA record. */
+\t\tif (EQUAL_MAC_ADDR(prHdr->aucAddr3, aucAwdlBssid)) {
+\t\t\twonRxProcessActionFrame(prAdapter, prSwRfb);
+\t\t\treturn WLAN_STATUS_PENDING;
+\t\t}
+\t}
+#endif
+
+"""
+    body = body.replace(old, "", 1).replace(anchor, dispatch + anchor, 1)
+    source = source[:start] + body + source[end - 1:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
 def use_wonder_bmc_tx(path: Path) -> None:
     """Use the Wonder BMC descriptor while preserving the 802.11 destination."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1426,6 +1470,7 @@ def main() -> None:
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
     map_wonder_sta_connection(base_root / "nic/nic_uni_cmd_event.c")
+    route_wonder_action_frames(base_root / "nic/nic_rx.c")
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
     if missing:
         raise SystemExit("Required WonderTap source files are missing: " + ", ".join(missing))
@@ -1463,7 +1508,8 @@ def main() -> None:
         raise SystemExit("Unclosed nicRxProcessActionFrame definition in nic_rx.c")
     action_body = rx_source[action_open:action_end]
     if not re.search(
-        r"if\s*\(\s*prAdapter->fgIsWONRegistered\s*\)\s*\{\s*"
+        r"if\s*\(\s*prAdapter->fgIsWONRunning\s*&&\s*prAdapter->fgIsWONRegistered\s*\)\s*\{"
+        r"[\s\S]*?EQUAL_MAC_ADDR\s*\(\s*prHdr->aucAddr3\s*,\s*aucAwdlBssid\s*\)\s*\{\s*"
         r"wonRxProcessActionFrame\s*\(\s*prAdapter\s*,\s*prSwRfb\s*\)\s*;\s*"
         r"return\s+WLAN_STATUS_PENDING\s*;\s*\}",
         action_body,

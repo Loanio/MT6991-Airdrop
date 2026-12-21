@@ -53,6 +53,9 @@ jobs:
         with:
           path: airdrop
 
+      - name: Test Wonder action-frame routing
+        run: python3 -m unittest discover -s airdrop/kernel/patches/tests -v
+
       - name: Checkout pinned Wonder source
         uses: actions/checkout@v4
         with:
