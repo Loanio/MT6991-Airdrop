@@ -40,10 +40,10 @@ fn channel_from_config(value: Option<&str>) -> u8 {
     value
         .and_then(|raw| raw.trim().parse::<u8>().ok())
         .filter(|channel| matches!(*channel, 6 | 44 | 149))
-        .unwrap_or(6)
+        .unwrap_or(149)
 }
 
-/// Reads the channel selected by the session script, defaulting to channel 6.
+/// Reads the channel selected by the session script, defaulting to channel 149.
 fn configured_channel() -> u16 {
     let value = std::fs::read_to_string(RADIO_CHANNEL_FILE).ok();
     let channel = channel_from_config(value.as_deref());
@@ -584,9 +584,9 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_channel_six_for_missing_or_invalid_values() {
+    fn defaults_to_channel_149_for_missing_or_invalid_values() {
         for value in [None, Some(""), Some("6x"), Some("44"), Some("0")] {
-            assert_eq!(channel_from_config(value), 6);
+            assert_eq!(channel_from_config(value), 149);
         }
     }
 }
