@@ -25,6 +25,7 @@ cp "$here/Cargo.lock" "$work/owly/Cargo.lock"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tool/aarch64-linux-android35-clang"
 export CC_aarch64_linux_android="$tool/aarch64-linux-android35-clang"
 export AR_aarch64_linux_android="$tool/llvm-ar"
+cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-awdl --lib
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-radio --lib monitor_tests
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-airdrop --lib
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p plc110-daemon
