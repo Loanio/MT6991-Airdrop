@@ -2,16 +2,29 @@
 set -u
 D=/data/adb/o13
 S=/data/adb/owly/plc110-network
+C=/data/adb/owly/plc110-channel
 mkdir -p "$S"
+
+radio_channel() {
+    channel=$(cat "$C" 2>/dev/null | tr -d '[:space:]')
+    case "$channel" in
+        6|149) printf '%s\n' "$channel" ;;
+        *) printf '6\n' ;;
+    esac
+}
 
 case "${1:-}" in
     prepare)
+        channel=$(radio_channel)
+        frequency=2437
+        [ "$channel" = 149 ] && frequency=5745
+        echo "PLC110 radio channel $channel ($frequency MHz)"
         old=$(cat /proc/sys/kernel/kptr_restrict)
-        PLC110_SESSION=1 WONDER_CHANNEL=6 sh "$D/bin/stack.sh" up
+        PLC110_SESSION=1 WONDER_CHANNEL="$channel" sh "$D/bin/stack.sh" up
         rc=$?
         echo "$old" > /proc/sys/kernel/kptr_restrict
         [ "$rc" = 0 ] || exit "$rc"
-        iw dev wonder0 set freq 2437 HT20
+        iw dev wonder0 set freq "$frequency" HT20
         ;;
     network)
         [ -e /sys/class/net/awdl0 ] || exit 1

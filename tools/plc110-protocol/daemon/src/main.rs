@@ -33,6 +33,23 @@ const INBOX: &str = "/storage/emulated/0/Download/Owly";
 const OUTGOING: &str = "/data/user/0/com.owly.android/cache/outgoing";
 const SESSION_SCRIPT: &str = "/data/adb/o13/bin/plc110-session.sh";
 const SOCKET: &[u8] = b"owly-android";
+const RADIO_CHANNEL_FILE: &str = "/data/adb/owly/plc110-channel";
+
+/// Returns the supported radio channel from the shared phone-side configuration.
+fn channel_from_config(value: Option<&str>) -> u16 {
+    value
+        .and_then(|raw| raw.trim().parse::<u16>().ok())
+        .filter(|channel| matches!(*channel, 6 | 149))
+        .unwrap_or(6)
+}
+
+/// Reads the channel selected by the session script, defaulting to channel 6.
+fn configured_channel() -> u16 {
+    let value = std::fs::read_to_string(RADIO_CHANNEL_FILE).ok();
+    let channel = channel_from_config(value.as_deref());
+    eprintln!("PLC110 radio channel {channel}");
+    channel
+}
 
 fn emit(events: &broadcast::Sender<Value>, event: Value) {
     let _ = events.send(event);
@@ -130,7 +147,8 @@ impl Session {
 
     async fn open(internal: mpsc::Sender<Internal>) -> Result<Self, Box<dyn std::error::Error>> {
         let addr: MacAddr = std::fs::read_to_string("/sys/class/net/wondertap0/address")?.trim().parse()?;
-        let radio = RadioConstraints { channel: Channel(6), presence: Presence::Fixed };
+        let channel = configured_channel();
+        let radio = RadioConstraints { channel: Channel(channel), presence: Presence::Fixed };
         let mut config = Config::new(addr, "PLC110", radio);
         config.rssi_threshold = None;
         config.neighbour_echo = false;
@@ -552,4 +570,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(s) = session { s.stop(); }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::channel_from_config;
+
+    #[test]
+    fn accepts_supported_radio_channels() {
+        assert_eq!(channel_from_config(Some("6\n")), 6);
+        assert_eq!(channel_from_config(Some("149")), 149);
+    }
+
+    #[test]
+    fn defaults_to_channel_six_for_missing_or_invalid_values() {
+        for value in [None, Some(""), Some("6x"), Some("44"), Some("0")] {
+            assert_eq!(channel_from_config(value), 6);
+        }
+    }
 }

@@ -40,6 +40,11 @@ jobs:
             printf '%s' "$PLC110_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/plc110-debug.keystore"
             echo "PLC110_KEYSTORE_PATH=$RUNNER_TEMP/plc110-debug.keystore" >> "$GITHUB_ENV"
           fi
+      - name: Test PLC110 channel selection
+        shell: bash
+        run: |
+          cargo test --manifest-path tools/plc110-protocol/daemon/Cargo.toml
+          bash -n app/src/main/radio/plc110-session.sh
       - name: Build protocol service
         run: bash tools/plc110-protocol/build.sh "$RUNNER_TEMP/plc110"
       - name: Package radio
