@@ -36,10 +36,10 @@ const SOCKET: &[u8] = b"owly-android";
 const RADIO_CHANNEL_FILE: &str = "/data/adb/owly/plc110-channel";
 
 /// Returns the supported radio channel from the shared phone-side configuration.
-fn channel_from_config(value: Option<&str>) -> u16 {
+fn channel_from_config(value: Option<&str>) -> u8 {
     value
-        .and_then(|raw| raw.trim().parse::<u16>().ok())
-        .filter(|channel| matches!(*channel, 6 | 149))
+        .and_then(|raw| raw.trim().parse::<u8>().ok())
+        .filter(|channel| matches!(*channel, 6 | 44 | 149))
         .unwrap_or(6)
 }
 
@@ -579,6 +579,7 @@ mod tests {
     #[test]
     fn accepts_supported_radio_channels() {
         assert_eq!(channel_from_config(Some("6\n")), 6);
+        assert_eq!(channel_from_config(Some("44")), 44);
         assert_eq!(channel_from_config(Some("149")), 149);
     }
 

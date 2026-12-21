@@ -8,7 +8,7 @@ mkdir -p "$S"
 radio_channel() {
     channel=$(cat "$C" 2>/dev/null | tr -d '[:space:]')
     case "$channel" in
-        6|149) printf '%s\n' "$channel" ;;
+        6|44|149) printf '%s\n' "$channel" ;;
         *) printf '6\n' ;;
     esac
 }
@@ -17,6 +17,7 @@ case "${1:-}" in
     prepare)
         channel=$(radio_channel)
         frequency=2437
+        [ "$channel" = 44 ] && frequency=5220
         [ "$channel" = 149 ] && frequency=5745
         echo "PLC110 radio channel $channel ($frequency MHz)"
         old=$(cat /proc/sys/kernel/kptr_restrict)
