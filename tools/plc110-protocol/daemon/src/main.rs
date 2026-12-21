@@ -351,20 +351,10 @@ async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: br
     });
     let result = match Sender::new(config) {
         Ok(sender) => {
-            // Sender::discover owns the TCP, TLS, and response deadlines. An outer 8-second limit cuts those stages off before their 10-second limits.
-            match sender.discover(addr).await {
-                Ok(Some(found)) => {
-                    eprintln!(
-                        "PLC110 transfer discovery name={} model={}",
-                        found.computer_name,
-                        found.model_name.as_deref().unwrap_or("")
-                    );
-                    // Sender::send opens a fresh TLS connection for /Ask and /Upload.
-                    sender.send(addr, &payload, 0, Some(tx.clone())).await
-                }
-                Ok(None) => Err(io::Error::other("receiver discovery had no AirDrop identity")),
-                Err(error) => Err(error),
-            }
+            // The share sheet already discovered this peer. Repeating /Discover here races the
+            // background probe and can time out before the transfer reaches /Ask.
+            eprintln!("PLC110 transfer request /Ask -> /Upload");
+            sender.send(addr, &payload, 0, Some(tx.clone())).await
         }
         Err(error) => Err(error),
     };
