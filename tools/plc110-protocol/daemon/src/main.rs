@@ -135,19 +135,32 @@ fn script(action: &str, channel: Option<u8>) -> io::Result<()> {
     if result.success() { Ok(()) } else { Err(io::Error::other(format!("session {action}: {result}"))) }
 }
 
-fn ensure_neighbor(mac: MacAddr, recent: &mut HashMap<MacAddr, Instant>) {
-    if recent.get(&mac).is_some_and(|at| at.elapsed() < Duration::from_secs(15)) { return; }
-    recent.insert(mac, Instant::now());
+/// Checks that the requested link-layer address is pinned on the AWDL interface.
+fn neighbor_is_permanent(output: &str, host: &str) -> bool {
+    let fields: Vec<_> = output.split_whitespace().collect();
+    fields.windows(2).any(|pair| pair[0] == "lladdr" && pair[1].eq_ignore_ascii_case(host))
+        && fields.iter().any(|field| field.eq_ignore_ascii_case("PERMANENT"))
+}
+
+/// Installs and verifies the project-owned AWDL neighbor entry.
+fn ensure_neighbor(mac: MacAddr, recent: &mut HashMap<MacAddr, (Instant, bool)>) -> bool {
+    if let Some((at, valid)) = recent.get(&mac) {
+        if at.elapsed() < Duration::from_secs(15) { return *valid; }
+    }
     let address = mac.link_local().to_string();
     let host = mac.to_string();
-    let status = Command::new("ip").args([
+    let installed = Command::new("ip").args([
         "-6", "neigh", "replace", address.as_str(), "lladdr", host.as_str(), "nud", "permanent", "dev", "awdl0",
-    ]).status();
-    match status {
-        Ok(status) if status.success() => eprintln!("PLC110 neighbor {address} -> {host}"),
-        Ok(status) => eprintln!("PLC110 neighbor {host}: ip exited {status}"),
-        Err(error) => eprintln!("PLC110 neighbor {host}: {error}"),
-    }
+    ]).status().is_ok_and(|status| status.success());
+    let verified = installed && Command::new("ip").args([
+        "-6", "neigh", "show", "to", address.as_str(), "dev", "awdl0",
+    ]).output().is_ok_and(|output| {
+        output.status.success() && neighbor_is_permanent(&String::from_utf8_lossy(&output.stdout), &host)
+    });
+    recent.insert(mac, (Instant::now(), verified));
+    if verified { eprintln!("PLC110 neighbor {address} -> {host} permanent"); }
+    else { eprintln!("PLC110 neighbor {address} -> {host} could not be verified"); }
+    verified
 }
 
 struct Session {
@@ -392,7 +405,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut peer_ports: HashMap<String, u16> = HashMap::new();
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
     let mut discovery_in_flight: HashMap<(MacAddr, u16), JoinHandle<()>> = HashMap::new();
-    let mut neighbors: HashMap<MacAddr, Instant> = HashMap::new();
+    let mut neighbors: HashMap<MacAddr, (Instant, bool)> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut discovering = false;
     let mut error = String::new();
@@ -468,6 +481,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
                             continue;
                         };
+                        // The interface may have been recreated or its neighbor entry evicted since discovery.
+                        neighbors.remove(&address);
+                        if !ensure_neighbor(address, &mut neighbors) {
+                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"AWDL neighbor is unavailable"}));
+                            continue;
+                        }
                         // A transfer owns the connection to this peer until it finishes.
                         if let Some(probe) = discovery_in_flight.remove(&(address, port)) {
                             probe.abort();
@@ -655,7 +674,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, wifi_frequency_from_output};
+    use super::{canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, wifi_frequency_from_output};
 
     #[test]
     fn canonicalizes_outgoing_alias_and_rejects_paths_outside_it() {
@@ -694,6 +713,15 @@ mod tests {
         assert!(canonical_outgoing_file(&inside, &root.join("missing-directory")).is_err());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn verifies_the_pinned_neighbor_address_and_state() {
+        let host = "56:8b:9b:cd:00:ef";
+        assert!(neighbor_is_permanent("fe80::548b:9bff:fecd:ef lladdr 56:8b:9b:cd:00:ef PERMANENT", host));
+        assert!(!neighbor_is_permanent("fe80::548b:9bff:fecd:ef FAILED", host));
+        assert!(!neighbor_is_permanent("fe80::548b:9bff:fecd:ef lladdr 56:8b:9b:cd:00:ee PERMANENT", host));
+        assert!(!neighbor_is_permanent("fe80::548b:9bff:fecd:ef lladdr 56:8b:9b:cd:00:ef STALE", host));
     }
 
     #[test]
