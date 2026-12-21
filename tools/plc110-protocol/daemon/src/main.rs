@@ -336,8 +336,9 @@ async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: br
     });
     let result = match Sender::new(config) {
         Ok(sender) => {
-            match tokio::time::timeout(Duration::from_secs(8), sender.discover(addr)).await {
-                Ok(Ok(Some(found))) => {
+            // Sender::discover owns the TCP, TLS, and response deadlines. An outer 8-second limit cuts those stages off before their 10-second limits.
+            match sender.discover(addr).await {
+                Ok(Some(found)) => {
                     eprintln!(
                         "PLC110 transfer discovery name={} model={}",
                         found.computer_name,
@@ -346,9 +347,8 @@ async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: br
                     // Sender::send opens a fresh TLS connection for /Ask and /Upload.
                     sender.send(addr, &payload, 0, Some(tx.clone())).await
                 }
-                Ok(Ok(None)) => Err(io::Error::other("receiver discovery had no AirDrop identity")),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "AirDrop /Discover timed out")),
+                Ok(None) => Err(io::Error::other("receiver discovery had no AirDrop identity")),
+                Err(error) => Err(error),
             }
         }
         Err(error) => Err(error),
@@ -573,8 +573,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let tx = internal_tx.clone();
                             tokio::spawn(async move {
                                 let Ok(sender) = Sender::new(SendConfig::new("PLC110", "504c43313130")) else { return; };
-                                match tokio::time::timeout(Duration::from_secs(8), sender.discover(addr)).await {
-                                    Ok(Ok(Some(found))) => {
+                                // Sender::discover owns the TCP, TLS, and response deadlines. Avoid cancelling it with a shorter outer timeout.
+                                match sender.discover(addr).await {
+                                    Ok(Some(found)) => {
                                         eprintln!("PLC110 discovered {mac}:{port}");
                                         let _ = tx.send(Internal::Found(mac, port, found.computer_name, found.model_name.unwrap_or_default())).await;
                                     }
