@@ -336,17 +336,20 @@ async fn send_file(mac: String, addr: SocketAddrV6, payload: Payload, events: br
     });
     let result = match Sender::new(config) {
         Ok(sender) => {
-            let mut result = None;
-            for _ in 0..4 {
-                match sender.send(addr, &payload, 0, Some(tx.clone())).await {
-                    Ok(outcome) => { result = Some(Ok(outcome)); break; }
-                    Err(error) => {
-                        result = Some(Err(error));
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
+            match tokio::time::timeout(Duration::from_secs(8), sender.discover(addr)).await {
+                Ok(Ok(Some(found))) => {
+                    eprintln!(
+                        "PLC110 transfer discovery name={} model={}",
+                        found.computer_name,
+                        found.model_name.as_deref().unwrap_or("")
+                    );
+                    // Sender::send opens a fresh TLS connection for /Ask and /Upload.
+                    sender.send(addr, &payload, 0, Some(tx.clone())).await
                 }
+                Ok(Ok(None)) => Err(io::Error::other("receiver discovery had no AirDrop identity")),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "AirDrop /Discover timed out")),
             }
-            result.unwrap_or_else(|| Err(io::Error::other("connection failed")))
         }
         Err(error) => Err(error),
     };
