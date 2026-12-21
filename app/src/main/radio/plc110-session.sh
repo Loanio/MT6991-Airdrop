@@ -2,20 +2,15 @@
 set -u
 D=/data/adb/o13
 S=/data/adb/owly/plc110-network
-C=/data/adb/owly/plc110-channel
 mkdir -p "$S"
-
-radio_channel() {
-    channel=$(cat "$C" 2>/dev/null | tr -d '[:space:]')
-    case "$channel" in
-        6|44|149) printf '%s\n' "$channel" ;;
-        *) printf '149\n' ;;
-    esac
-}
 
 case "${1:-}" in
     prepare)
-        channel=$(radio_channel)
+        channel=${PLC110_RADIO_CHANNEL:-}
+        case "$channel" in
+            6|44|149) ;;
+            *) echo "PLC110 radio channel is missing or unsupported: $channel"; exit 2 ;;
+        esac
         frequency=5745
         [ "$channel" = 6 ] && frequency=2437
         [ "$channel" = 44 ] && frequency=5220

@@ -33,21 +33,35 @@ const INBOX: &str = "/storage/emulated/0/Download/Owly";
 const OUTGOING: &str = "/data/user/0/com.owly.android/cache/outgoing";
 const SESSION_SCRIPT: &str = "/data/adb/o13/bin/plc110-session.sh";
 const SOCKET: &[u8] = b"owly-android";
-const RADIO_CHANNEL_FILE: &str = "/data/adb/owly/plc110-channel";
-
-/// Returns the supported radio channel from the shared phone-side configuration.
-fn channel_from_config(value: Option<&str>) -> u8 {
-    value
-        .and_then(|raw| raw.trim().parse::<u8>().ok())
-        .filter(|channel| matches!(*channel, 6 | 44 | 149))
-        .unwrap_or(149)
+/// Selects AWDL channel 6 beside 5 GHz Wi-Fi, following the radio watchdog policy.
+fn channel_for_wifi_frequency(frequency: Option<u32>) -> u8 {
+    if frequency.is_some_and(|frequency| (5000..5900).contains(&frequency)) {
+        6
+    } else {
+        149
+    }
 }
 
-/// Reads the channel selected by the session script, defaulting to channel 149.
+/// Parses the connected Wi-Fi frequency reported by iw.
+fn wifi_frequency_from_output(output: &str) -> Option<u32> {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("freq:")?.trim().parse::<u32>().ok())
+}
+
+/// Reads the connected Wi-Fi frequency. Unknown or disconnected Wi-Fi selects channel 149.
 fn configured_channel() -> u8 {
-    let value = std::fs::read_to_string(RADIO_CHANNEL_FILE).ok();
-    let channel = channel_from_config(value.as_deref());
-    eprintln!("PLC110 radio channel {channel}");
+    let frequency = Command::new("iw")
+        .args(["dev", "wlan0", "link"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| wifi_frequency_from_output(&String::from_utf8_lossy(&output.stdout)));
+    let channel = channel_for_wifi_frequency(frequency);
+    eprintln!(
+        "PLC110 Wi-Fi frequency {} MHz selects radio channel {channel}",
+        frequency.map_or_else(|| "unknown".into(), |value| value.to_string())
+    );
     channel
 }
 
@@ -105,8 +119,13 @@ async fn serve_client(stream: UnixStream, commands: mpsc::Sender<Value>, events:
     }
 }
 
-fn script(action: &str) -> io::Result<()> {
-    let result = Command::new("sh").arg(SESSION_SCRIPT).arg(action).status()?;
+fn script(action: &str, channel: Option<u8>) -> io::Result<()> {
+    let mut command = Command::new("sh");
+    command.arg(SESSION_SCRIPT).arg(action);
+    if let Some(channel) = channel {
+        command.env("PLC110_RADIO_CHANNEL", channel.to_string());
+    }
+    let result = command.status()?;
     if result.success() { Ok(()) } else { Err(io::Error::other(format!("session {action}: {result}"))) }
 }
 
@@ -138,16 +157,19 @@ struct Session {
 impl Session {
     async fn start(internal: mpsc::Sender<Internal>) -> Result<Self, Box<dyn std::error::Error>> {
         eprintln!("PLC110 session starting");
-        script("prepare")?;
-        let result = Self::open(internal).await;
-        if result.is_err() { let _ = script("down"); }
+        let channel = configured_channel();
+        script("prepare", Some(channel))?;
+        let result = Self::open(internal, channel).await;
+        if result.is_err() { let _ = script("down", None); }
         if result.is_ok() { eprintln!("PLC110 session ready"); }
         result
     }
 
-    async fn open(internal: mpsc::Sender<Internal>) -> Result<Self, Box<dyn std::error::Error>> {
+    async fn open(
+        internal: mpsc::Sender<Internal>,
+        channel: u8,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let addr: MacAddr = std::fs::read_to_string("/sys/class/net/wondertap0/address")?.trim().parse()?;
-        let channel = configured_channel();
         let radio = RadioConstraints { channel: Channel(channel), presence: Presence::Fixed };
         let mut config = Config::new(addr, "PLC110", radio);
         config.rssi_threshold = None;
@@ -220,7 +242,7 @@ impl Session {
         self.forwarding.abort();
         drop(self._registration);
         self.native.stop();
-        let _ = script("down");
+        let _ = script("down", None);
     }
 }
 
@@ -574,19 +596,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::channel_from_config;
+    use super::{channel_for_wifi_frequency, wifi_frequency_from_output};
 
     #[test]
-    fn accepts_supported_radio_channels() {
-        assert_eq!(channel_from_config(Some("6\n")), 6);
-        assert_eq!(channel_from_config(Some("44")), 44);
-        assert_eq!(channel_from_config(Some("149")), 149);
+    fn parses_connected_wifi_frequency() {
+        assert_eq!(
+            wifi_frequency_from_output("Connected to aa:bb:cc:dd:ee:ff\n\tfreq: 5240\n"),
+            Some(5240)
+        );
+        assert_eq!(wifi_frequency_from_output("Not connected."), None);
+        assert_eq!(wifi_frequency_from_output("\tfreq: unknown\n"), None);
     }
 
     #[test]
-    fn defaults_to_channel_149_for_missing_or_invalid_values() {
-        for value in [None, Some(""), Some("6x"), Some("36"), Some("0")] {
-            assert_eq!(channel_from_config(value), 149);
+    fn selects_channel_six_for_five_ghz_wifi() {
+        assert_eq!(channel_for_wifi_frequency(Some(5000)), 6);
+        assert_eq!(channel_for_wifi_frequency(Some(5240)), 6);
+        assert_eq!(channel_for_wifi_frequency(Some(5899)), 6);
+    }
+
+    #[test]
+    fn selects_channel_149_for_two_ghz_or_unknown_wifi() {
+        for frequency in [None, Some(2437), Some(4999), Some(5900)] {
+            assert_eq!(channel_for_wifi_frequency(frequency), 149);
         }
     }
 }
