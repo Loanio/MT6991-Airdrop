@@ -280,6 +280,24 @@ fn send_peers(events: &broadcast::Sender<Value>, peers: &HashMap<String, (Value,
     emit(events, json!({"ev":"peers","peers":list}));
 }
 
+/// Resolves a shared file and confines it to the canonical outgoing cache directory.
+fn canonical_outgoing_file(path: &Path, outgoing: &Path) -> Result<PathBuf, String> {
+    let canonical_outgoing = outgoing
+        .canonicalize()
+        .map_err(|error| format!("outgoing directory {}: canonicalize failed: {error}", outgoing.display()))?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|error| format!("canonicalize failed: {error}"))?;
+    if !canonical.starts_with(&canonical_outgoing) {
+        return Err(format!(
+            "path resolves outside {}: {}",
+            outgoing.display(),
+            canonical.display()
+        ));
+    }
+    Ok(canonical)
+}
+
 fn valid_payload(command: &Value) -> Result<Payload, String> {
     let paths = command["paths"].as_array().cloned().unwrap_or_default();
     let urls = command["urls"].as_array().cloned().unwrap_or_default();
@@ -288,12 +306,9 @@ fn valid_payload(command: &Value) -> Result<Payload, String> {
         for (index, value) in paths.iter().enumerate() {
             let raw = value.as_str().ok_or_else(|| format!("path[{index}] is not a string"))?;
             let path = PathBuf::from(raw);
-            let canonical = path.canonicalize()
-                .map_err(|error| format!("path[{index}] {raw}: canonicalize failed: {error}"))?;
+            let canonical = canonical_outgoing_file(&path, Path::new(OUTGOING))
+                .map_err(|reason| format!("path[{index}] {raw}: {reason}"))?;
             eprintln!("PLC110 send path[{index}] raw={raw} canonical={}", canonical.display());
-            if !canonical.starts_with(OUTGOING) {
-                return Err(format!("path[{index}] {raw} resolves outside {OUTGOING}: {}", canonical.display()));
-            }
             if !canonical.is_file() {
                 return Err(format!("path[{index}] {raw} is not a regular file: {}", canonical.display()));
             }
@@ -601,6 +616,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{channel_for_wifi_frequency, wifi_frequency_from_output};
+
+    #[test]
+    fn canonicalizes_outgoing_alias_and_rejects_paths_outside_it() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::path::PathBuf;
+
+        let root = std::env::temp_dir().join(format!(
+            "plc110-outgoing-path-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data = root.join("data");
+        let outgoing = data.join("cache/outgoing");
+        fs::create_dir_all(&outgoing).unwrap();
+        let alias = root.join("user");
+        symlink(&data, &alias).unwrap();
+
+        let inside = alias.join("cache/outgoing/inside.txt");
+        fs::write(&inside, b"test payload").unwrap();
+        let resolved = canonical_outgoing_file(&inside, &alias.join("cache/outgoing")).unwrap();
+        assert_eq!(resolved, data.join("cache/outgoing/inside.txt"));
+
+        let outside = root.join("outside.txt");
+        fs::write(&outside, b"outside payload").unwrap();
+        assert!(canonical_outgoing_file(&outside, &alias.join("cache/outgoing")).is_err());
+
+        let escape = alias.join("cache/outgoing/escape.txt");
+        symlink(&outside, &escape).unwrap();
+        assert!(canonical_outgoing_file(&escape, &alias.join("cache/outgoing")).is_err());
+
+        let missing = alias.join("cache/outgoing/missing.txt");
+        assert!(canonical_outgoing_file(&missing, &alias.join("cache/outgoing")).is_err());
+        assert!(canonical_outgoing_file(&inside, &root.join("missing-directory")).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn parses_connected_wifi_frequency() {
