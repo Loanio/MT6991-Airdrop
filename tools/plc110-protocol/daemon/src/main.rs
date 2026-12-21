@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn defaults_to_channel_149_for_missing_or_invalid_values() {
-        for value in [None, Some(""), Some("6x"), Some("44"), Some("0")] {
+        for value in [None, Some(""), Some("6x"), Some("36"), Some("0")] {
             assert_eq!(channel_from_config(value), 149);
         }
     }
