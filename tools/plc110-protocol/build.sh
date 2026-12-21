@@ -14,6 +14,8 @@ git clone --quiet --no-checkout "${PLC110_UPSTREAM:-https://github.com/t4t5/owly
 git -C "$work/owly" checkout --quiet --detach 0f2ca4087e6d938d823e76c856fcd04d0a0162b6
 git -C "$work/owly" apply --check "$here/owly.patch"
 git -C "$work/owly" apply "$here/owly.patch"
+git -C "$work/owly" apply --check "$here/monitor-diagnostics.patch"
+git -C "$work/owly" apply "$here/monitor-diagnostics.patch"
 git -C "$work/owly" apply --check "$here/sender-stages.patch"
 git -C "$work/owly" apply "$here/sender-stages.patch"
 cp -R "$here/daemon" "$work/owly/crates/plc110-daemon"
@@ -21,6 +23,7 @@ cp "$here/Cargo.lock" "$work/owly/Cargo.lock"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tool/aarch64-linux-android35-clang"
 export CC_aarch64_linux_android="$tool/aarch64-linux-android35-clang"
 export AR_aarch64_linux_android="$tool/llvm-ar"
+cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-radio --lib monitor_tests
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-airdrop --lib
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p plc110-daemon
 cargo build --manifest-path "$work/owly/Cargo.toml" --locked --release --target aarch64-linux-android -p plc110-daemon
