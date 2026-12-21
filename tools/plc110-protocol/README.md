@@ -20,3 +20,5 @@ The GitHub Actions workflow builds the service, packages the radio, and produces
 Outgoing transfers use the matching receiver's mDNS capability flags to select the archive format. Unknown endpoints use the interoperable fallback format.
 
 AWDL advertisements carry a nonzero Service Update Index while the receiver is running. This follows the observed Apple peer behavior described in [OPAirDrop](https://github.com/cyan-lamp/OPAirDrop/blob/main/crates/awdl/src/action.rs).
+
+The daemon integration tests exercise IPv6 loopback, TLS, discovery, user acceptance and refusal, and byte-for-byte file transfers with gzip and DVZip. They run in the cloud protocol build.
