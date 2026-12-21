@@ -615,13 +615,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel_for_wifi_frequency, wifi_frequency_from_output};
+    use super::{canonical_outgoing_file, channel_for_wifi_frequency, wifi_frequency_from_output};
 
     #[test]
     fn canonicalizes_outgoing_alias_and_rejects_paths_outside_it() {
         use std::fs;
         use std::os::unix::fs::symlink;
-        use std::path::PathBuf;
 
         let root = std::env::temp_dir().join(format!(
             "plc110-outgoing-path-{}-{}",
