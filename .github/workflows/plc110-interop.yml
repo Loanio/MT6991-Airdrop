@@ -1,0 +1,19 @@
+name: Test PLC110 AirDrop interoperability
+on:
+  workflow_dispatch:
+  push:
+    branches: ["codex/plc110-tx-peer-20261219", main]
+    paths:
+      - "tools/plc110-protocol/**"
+      - ".github/workflows/plc110-interop.yml"
+permissions:
+  contents: read
+jobs:
+  interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test both directions against OPAirDrop
+        run: bash tools/plc110-protocol/test-interop.sh

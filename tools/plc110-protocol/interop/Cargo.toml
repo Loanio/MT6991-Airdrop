@@ -1,0 +1,16 @@
+[package]
+name = "plc110-interop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+owly-airdrop = { path = "../owly/crates/owly-airdrop" }
+opairdrop-airdrop = { path = "../opairdrop/crates/airdrop" }
+opairdrop-cpio = { path = "../opairdrop/crates/cpio" }
+flate2 = "1.1"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tempfile = "3"
