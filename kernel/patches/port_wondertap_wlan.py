@@ -210,6 +210,24 @@ def disable_wonder_fixed_rate(path: Path) -> None:
 
 
 
+def preserve_wonder_regulatory_domain(path: Path) -> None:
+    """Keep Wonder sessions from changing the platform-wide WLAN country setting."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    old = ("\t/* Country Code */\n"
+           "\twondertapSetCountryCode(\n"
+           "\t\tprAdapter,\n"
+           "\t\tparams->country_code);")
+    replacement = ("\t/* Retain the platform regulatory domain throughout the session. */")
+    for name in ("static int wondertap_init(\n", "static void wondertap_deinit(\n"):
+        start = source.index(name)
+        end = source.index("\n}", start) + 2
+        body = source[start:end]
+        if body.count(old) != 1:
+            raise SystemExit("Unexpected Wonder regulatory initialization layout: " + name.strip())
+        source = source[:start] + body.replace(old, replacement, 1) + source[end:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
 def defer_wonder_bss_initialization(path: Path) -> None:
     """Initialize the Wonder BSS only after the requested MAC and BSSID are available."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1732,6 +1750,7 @@ def main() -> None:
     disable_wonder_peer_add(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
+    preserve_wonder_regulatory_domain(base_root / "os/linux/gl_wondertap.c")
     defer_wonder_bss_initialization(base_root / "os/linux/gl_wondertap.c")
     honor_wonder_20mhz(base_root / "os/linux/gl_wondertap.c")
     map_wonder_sta_connection(base_root / "nic/nic_uni_cmd_event.c")
