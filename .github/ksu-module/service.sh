@@ -37,7 +37,7 @@ if [ "$PROVIDER_READY" != 1 ]; then
 fi
 
 # @brief Confirm a completed boot before allowing this provider on the next boot.
-PENDING=/metadata/airdrop/ksu-wondertap-v155/boot-pending
+PENDING=/metadata/airdrop/ksu-wondertap-v158/boot-pending
 if [ -f "$PENDING" ]; then
     i=0
     # @brief Confirm cellular registration when an unlocked SIM is available.

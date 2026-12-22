@@ -136,6 +136,9 @@ class ProviderStagingTests(unittest.TestCase):
         self.assertIsNotNone(version)
         stage = "/metadata/airdrop/ksu-wondertap-v" + version.group(1).replace(".", "")
         self.assertIn("STAGE=" + stage + "\n", (MODULE / "customize.sh").read_text())
+        self.assertIn("PENDING=" + stage + "/boot-pending\n", (MODULE / "service.sh").read_text())
+        guard = (MODULE / "preinit-src/boot-guard.h").read_text()
+        self.assertIn('marker[] = "boot-pending"', guard)
         lines = [line for line in (MODULE / "preinit/preinit.conf").read_text().splitlines() if line.strip()]
         self.assertEqual(len(lines), 1)
         fields = lines[0].split()

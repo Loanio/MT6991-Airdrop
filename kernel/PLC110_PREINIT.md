@@ -21,3 +21,5 @@ mobile data throughput or continued modem stability. If the check times out,
 the module is disabled for the next boot and the pending marker remains in place.
 An out-of-coverage SIM can also cause the safeguard to leave the stock fallback
 in place.
+
+The service checks the pending marker in the same versioned stage as preinit. Source and package tests verify this path against the module version.

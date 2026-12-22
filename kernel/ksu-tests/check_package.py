@@ -48,6 +48,9 @@ def check_package(path):
         version = re.search(r"^version=([0-9.]+)$", properties, re.M)
         require(version is not None, "Missing module version")
         stage_name = "ksu-wondertap-v" + version.group(1).replace(".", "")
+        service = archive.read("service.sh").decode().replace("\r\n", "\n")
+        require("PENDING=/metadata/airdrop/" + stage_name + "/boot-pending\n" in service,
+                "Boot health checks a different stage from preinit")
         stage = root / "metadata" / stage_name
         previous = stage.parent / "ksu-wondertap"
         previous.mkdir(parents=True)
