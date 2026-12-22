@@ -16,10 +16,8 @@ case "${1:-}" in
         [ "$channel" = 44 ] && frequency=5220
         echo "PLC110 radio channel $channel ($frequency MHz)"
         sh "$D/bin/plc110-radio-ready.sh" "$D/kernel/mtk_wonder_dev.ko" "$D/kernel/wonder.ko" || exit 78
-        old=$(cat /proc/sys/kernel/kptr_restrict)
         PLC110_SESSION=1 WONDER_CHANNEL="$channel" sh "$D/bin/stack.sh" up
         rc=$?
-        echo "$old" > /proc/sys/kernel/kptr_restrict
         [ "$rc" = 0 ] || exit "$rc"
         iw dev wonder0 set freq "$frequency" HT20
         ;;

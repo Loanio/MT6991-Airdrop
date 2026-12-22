@@ -53,6 +53,11 @@ load_shim() {
         log "direct Wonder provider loaded"
         return 0
     fi
+    # @brief PLC110 requires the direct provider and never changes kernel pointer policy.
+    if [ "${PLC110_SESSION:-0}" = 1 ]; then
+        log "PLC110 requires a direct Wonder provider"
+        return 4
+    fi
     [ "$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)" != 0 ] &&
         echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null
     sym=$(awk -v m="[$VENDOR]" '$3=="dhd_wonder_priv" && $4==m {print $1; exit}' /proc/kallsyms 2>/dev/null)
@@ -155,7 +160,8 @@ try_up() {
     fi
 
     if ! loaded wonder; then
-        prepare_memory
+        # @brief Leave global cache and memory policy unchanged for PLC110.
+        [ "${PLC110_SESSION:-0}" = 1 ] || prepare_memory
         if [ -n "$plc110_mac" ]; then
             insmod "$KO/wonder.ko" "plc110_awdl_mac=$plc110_mac" 2>>"$LOG"
         else
@@ -275,6 +281,10 @@ do_up() {
             rc=$?
         fi
         log "attempt $attempt failed (rc=$rc)"
+        if [ "${PLC110_SESSION:-0}" = 1 ]; then
+            case "$rc" in 4|10|11) ;; *) do_down >/dev/null 2>&1 ;; esac
+            return "$rc"
+        fi
         [ "$rc" != 4 ] || return 78
         [ "$rc" != 11 ] || return "$rc"
         attempt=$((attempt + 1))

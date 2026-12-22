@@ -21,6 +21,8 @@ BOOT_CHANGED=0
 CONFIG_CHANGED=0
 COMMITTED=0
 STOPPED=0
+PLC110=0
+[ "$(getprop ro.product.model)" != PLC110 ] || PLC110=1
 
 [ ! -d /data/adb/modules/owly ] && [ ! -d /data/adb/owly/radio ] &&
     [ ! -f /data/adb/service.d/owly-daemon.sh ] || {
@@ -101,7 +103,7 @@ mkdir "$STAGE" || exit 1
 unzip -oq "$ZIP" -d "$STAGE" || exit 1
 [ -f "$STAGE/module.prop" ] && [ -f "$STAGE/service.sh" ] && [ -f "$STAGE/bin/stack.sh" ] && [ -f "$STAGE/owly" ] || exit 1
 chmod 755 "$STAGE/owly" "$STAGE/service.sh" "$STAGE/bin/"* || exit 1
-if [ "$(getprop ro.product.model)" = PLC110 ]; then
+if [ "$PLC110" = 1 ]; then
     [ -s "$STAGE/bin/plc110-owly" ] && [ -s "$STAGE/bin/plc110-speed-vcmd" ] &&
         [ -f "$STAGE/bin/plc110-service.sh" ] && [ -f "$STAGE/bin/plc110-session.sh" ] &&
         [ -f "$STAGE/bin/plc110-radio-ready.sh" ] || exit 1
@@ -137,25 +139,31 @@ fi
 sed -i "s/^country = .*/country = \"$COUNTRY\"/" "$STAGE/etc/radio.toml" || exit 1
 printf '%s\n' "$ORIGINAL" > "$STAGE/share-original" || exit 1
 printf '%s\n' com.owly.android > "$STAGE/.airdrop-owned" || exit 1
-mkdir -p "${BOOT%/*}" "${LOG%/*}" /data/etc "$CONFIG_BACKUP" || exit 1
-for name in radio.toml drivers.toml; do
-    if [ -f "/data/etc/$name" ]; then
-        cp -p "/data/etc/$name" "$CONFIG_BACKUP/$name" || exit 1
-        : > "$CONFIG_BACKUP/$name.present"
-    fi
-done
-if [ -e "$BOOT" ]; then cp -p "$BOOT" "$BOOT_BACKUP" || exit 1; HAD_BOOT=1; fi
-cp "$BOOT_SOURCE" "$BOOT_NEW" && chmod 755 "$BOOT_NEW" || exit 1
+mkdir -p "${LOG%/*}" || exit 1
+# @brief PLC110 uses the project KSU startup entry and keeps global configuration intact.
+if [ "$PLC110" != 1 ]; then
+    mkdir -p "${BOOT%/*}" /data/etc "$CONFIG_BACKUP" || exit 1
+    for name in radio.toml drivers.toml; do
+        if [ -f "/data/etc/$name" ]; then
+            cp -p "/data/etc/$name" "$CONFIG_BACKUP/$name" || exit 1
+            : > "$CONFIG_BACKUP/$name.present"
+        fi
+    done
+    if [ -e "$BOOT" ]; then cp -p "$BOOT" "$BOOT_BACKUP" || exit 1; HAD_BOOT=1; fi
+    cp "$BOOT_SOURCE" "$BOOT_NEW" && chmod 755 "$BOOT_NEW" || exit 1
+fi
 STOPPED=1
 stop_radio || exit 1
 if [ -d "$D" ]; then mv "$D" "$BACKUP" || exit 1; HAD_INSTALL=1; fi
 mv "$STAGE" "$D" || exit 1
 SWAPPED=1
-CONFIG_CHANGED=1
-cp -f "$D/etc/radio.toml" /data/etc/radio.toml || exit 1
-cp -f "$D/etc/drivers.toml" /data/etc/drivers.toml || exit 1
-BOOT_CHANGED=1
-mv -f "$BOOT_NEW" "$BOOT" || exit 1
+if [ "$PLC110" != 1 ]; then
+    CONFIG_CHANGED=1
+    cp -f "$D/etc/radio.toml" /data/etc/radio.toml || exit 1
+    cp -f "$D/etc/drivers.toml" /data/etc/drivers.toml || exit 1
+    BOOT_CHANGED=1
+    mv -f "$BOOT_NEW" "$BOOT" || exit 1
+fi
 start_radio
 # Verify a live daemon and its IPC endpoint, not merely successful extraction. The radio
 # interface is not part of the check: with AirDrop off the watchdog leaves it down on purpose,

@@ -50,3 +50,5 @@ The PLC110 provider guard checks the running WLAN and stock CCCI modules and the
 PLC110 emits three-address QoS data frames on the Wonder interface. The WLAN port bypasses Ethernet classification for these frames, preserves the QoS TID and 26-byte MAC header length, and supplies the actual receiver address to the transmit descriptor. The port rejects unsupported header layouts. Host tests exercise the generated classifier and the pinned source transformations.
 
 Wonder session initialization and shutdown retain the platform's regulatory domain. The cached Wonder country field remains part of the driver interface. Channel selection must respect the platform's existing regulatory rules.
+
+PLC110 sessions require the direct WLAN provider. They leave global kernel pointer and memory policies unchanged. A failed radio preparation stops after one attempt and cleans up the project interfaces where possible. PLC110 installation uses the existing KSU startup entry and preserves global radio configuration files.
