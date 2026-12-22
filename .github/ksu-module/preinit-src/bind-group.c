@@ -68,9 +68,9 @@ static int bind_provider(const char *source, const char *target)
         char *env[] = {0};
         sc2(167, 1, 9); /* prctl PR_SET_PDEATHSIG, SIGKILL */
         if (sc2(173, 0, 0) != parent)
-            sc2(93, 1);
+            sc2(93, 1, 0);
         sc3(221, (slong)helper, (slong)args, (slong)env); /* execve */
-        sc2(93, 127);
+        sc2(93, 127, 0);
         __builtin_unreachable();
     }
     struct { slong sec; slong nsec; } start, now, pause = {0, 50000000};
