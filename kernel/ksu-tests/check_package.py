@@ -26,6 +26,7 @@ def run_installer(script, module):
     bootstrap = 'set_perm() { chmod "$4" "$1"; }; abort() { echo "$*" >&2; exit 1; }; . "$1"'
     environment = os.environ.copy()
     environment["MODPATH"] = str(module)
+    environment["KSU_HAS_HOT_INSTALL"] = "true"
     return subprocess.run(
         ["sh", "-c", bootstrap, "sh", str(script)],
         env=environment, capture_output=True, text=True, check=False,
@@ -36,13 +37,15 @@ def check_package(path):
     """Check packaged payloads, bindings, and safe repeated staging."""
     with zipfile.ZipFile(path) as archive, tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)
-        module = root / "module"
+        module = root / "updates/mt6991_z_airdrop_wondertap"
         (module / "preinit/bin").mkdir(parents=True)
         (module / "payload").mkdir()
         for helper in ("bind-gzip", "bind-group"):
             (module / "preinit/bin" / helper).write_bytes(archive.read("preinit/bin/" + helper))
 
         require(bool(archive.read("plc110-boot-health.sh").strip()), "Missing cellular boot check")
+        (module / "plc110-ksu-hot-cleanup.sh").write_bytes(archive.read("plc110-ksu-hot-cleanup.sh"))
+        (module / "plc110-boot-health.sh").write_bytes(archive.read("plc110-boot-health.sh"))
 
         properties = archive.read("module.prop").decode().replace("\r\n", "\n")
         version = re.search(r"^version=([0-9.]+)$", properties, re.M)
@@ -85,6 +88,11 @@ def check_package(path):
         require(count == 1, "Missing installer stage")
         source = re.sub(r"^PREVIOUS=.*$", "PREVIOUS=" + shlex.quote(str(root / "previous-stage")),
                         source, count=1, flags=re.M)
+        source = re.sub(r"^UPDATE_ROOT=.*$", "UPDATE_ROOT=" + shlex.quote(str(module.parent)),
+                        source, count=1, flags=re.M)
+        require("MODULE_HOT_INSTALL_REQUEST=true" in source and
+                "MODULE_HOT_RUN_SCRIPT=plc110-ksu-hot-cleanup.sh" in source,
+                "Missing KSU hot install request")
         script = module / "customize.sh"
         script.write_text(source)
         for attempt in range(2):

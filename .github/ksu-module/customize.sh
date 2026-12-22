@@ -1,17 +1,38 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-wondertap-v162
-PREVIOUS=/metadata/airdrop/ksu-wondertap-v161
-set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || abort "Could not make the preinit helper executable"
-set_perm "$MODPATH/preinit/bin/bind-group" 0 0 0755 || abort "Could not make the group helper executable"
+STAGE=/metadata/airdrop/ksu-wondertap-v163
+PREVIOUS=/metadata/airdrop/ksu-wondertap-v162
+UPDATE_ROOT=/data/adb/modules_update
+
+# @brief Reject an unexpected staging path before cleaning project-owned files.
+[ "$MODPATH" = "$UPDATE_ROOT/mt6991_z_airdrop_wondertap" ] || abort "Unexpected KSU staging path"
+
+# @brief Remove only this failed installation and its empty update directory.
+# @param message Reason for aborting the installation.
+plc110_abort() {
+    rm -rf "$MODPATH"
+    rmdir "$UPDATE_ROOT" 2>/dev/null || :
+    abort "$1"
+}
+
+# @brief Use the KSU Next hot-install API to avoid triggering the rescue reboot.
+# @return Abort when KSU cannot hot-install or another module has a pending update.
+[ "${KSU_HAS_HOT_INSTALL:-}" = true ] || plc110_abort "KSU Next hot install is required for this device"
+for entry in "$UPDATE_ROOT"/* "$UPDATE_ROOT"/.[!.]* "$UPDATE_ROOT"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    [ "$entry" = "$MODPATH" ] || plc110_abort "Another KSU module has a pending update"
+done
+set_perm "$MODPATH/plc110-ksu-hot-cleanup.sh" 0 0 0755 || plc110_abort "Could not set hot-install cleanup permissions"
+set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || plc110_abort "Could not make the preinit helper executable"
+set_perm "$MODPATH/preinit/bin/bind-group" 0 0 0755 || plc110_abort "Could not make the group helper executable"
 for script in post-fs-data.sh service.sh; do
     [ -f "$MODPATH/$script" ] || continue
-    set_perm "$MODPATH/$script" 0 0 0755 || abort "Could not make $script executable"
+    set_perm "$MODPATH/$script" 0 0 0755 || plc110_abort "Could not make $script executable"
 done
 
 PAYLOADS="cfg80211.ko.gz mac80211.ko.gz wlan_drv_gen4m_6991_6653.ko.gz"
 for payload in $PAYLOADS; do
-    [ -s "$MODPATH/payload/$payload" ] || abort "Missing compressed WLAN provider: $payload"
+    [ -s "$MODPATH/payload/$payload" ] || plc110_abort "Missing compressed WLAN provider: $payload"
 done
 
 # Publish complete stages atomically without changing earlier versions.
@@ -56,7 +77,7 @@ stage_provider() (
     fi
 )
 
-stage_provider || abort "Could not safely stage the WLAN provider"
+stage_provider || plc110_abort "Could not safely stage the WLAN provider"
 
 # @brief Re-arm an identical provider only during an explicit, healthy reinstall.
 # @return Abort the installation when the previous boot cannot be safely re-armed.
@@ -76,7 +97,11 @@ if [ -f "$STAGE/boot-pending" ]; then
         . "$MODPATH/plc110-boot-health.sh"
         plc110_cellular_ready
     }
-    rearm_ready || abort "Previous WLAN boot is unconfirmed; complete a healthy stock boot before reinstalling"
-    rm -f "$STAGE/boot-pending" || abort "Could not re-arm the verified WLAN provider"
+    rearm_ready || plc110_abort "Previous WLAN boot is unconfirmed; complete a healthy stock boot before reinstalling"
+    rm -f "$STAGE/boot-pending" || plc110_abort "Could not re-arm the verified WLAN provider"
     echo "Verified WLAN provider re-armed for the next boot"
 fi
+
+# @brief Ask KSU Next to swap this module into place and clean its empty update directory.
+MODULE_HOT_INSTALL_REQUEST=true
+MODULE_HOT_RUN_SCRIPT=plc110-ksu-hot-cleanup.sh

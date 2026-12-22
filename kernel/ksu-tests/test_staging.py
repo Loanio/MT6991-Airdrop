@@ -3,6 +3,7 @@
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,7 +22,7 @@ class ProviderStagingTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = pathlib.Path(self.temp.name)
-        self.module = self.root / "module"
+        self.module = self.root / "updates/mt6991_z_airdrop_wondertap"
         (self.module / "preinit/bin").mkdir(parents=True)
         (self.module / "preinit/bin/bind-gzip").touch()
         (self.module / "payload").mkdir()
@@ -33,6 +34,9 @@ class ProviderStagingTests(unittest.TestCase):
         self.wlan = self.root / "wlan0"
         self.wlan.mkdir()
         self.properties = {}
+        (self.module / "plc110-ksu-hot-cleanup.sh").write_text(
+            (MODULE / "plc110-ksu-hot-cleanup.sh").read_text().replace("/data/adb/modules_update", str(self.module.parent))
+        )
         (self.module / "plc110-boot-health.sh").write_text((MODULE / "plc110-boot-health.sh").read_text())
         self.previous = self.stage.parent / "ksu-wondertap"
         self.previous.mkdir(parents=True)
@@ -47,20 +51,29 @@ class ProviderStagingTests(unittest.TestCase):
         source = re.sub(r"^PREVIOUS=.*$", "PREVIOUS=" + str(self.stage.parent / "ksu-wondertap-v154"),
                         source, count=1, flags=re.M)
         self.assertEqual(count, 1)
+        source = source.replace("/data/adb/modules_update", str(self.module.parent))
         source = source.replace("/sys/class/net/wlan0", str(self.wlan))
         source = source.replace("/proc/kallsyms", str(self.symbols))
         script = self.root / "customize.sh"
         script.write_text(source)
         environment = os.environ.copy()
         environment["MODPATH"] = str(self.module)
+        environment["KSU_HAS_HOT_INSTALL"] = "true"
         environment.update(self.properties)
         if extra_path is not None:
             environment["PATH"] = str(extra_path) + os.pathsep + environment["PATH"]
         bootstrap = 'set_perm() { return 0; }; abort() { echo "$*" >&2; exit 1; }; . "$1"'
-        return subprocess.run(
-            ["sh", "-c", bootstrap, "sh", str(script)],
-            env=environment, capture_output=True, text=True, check=False,
-        )
+        # @brief Simulate KSU extracting a fresh staged module after a failed install.
+        with tempfile.TemporaryDirectory() as backup:
+            saved = pathlib.Path(backup) / "module"
+            shutil.copytree(self.module, saved)
+            result = subprocess.run(
+                ["sh", "-c", bootstrap, "sh", str(script)],
+                env=environment, capture_output=True, text=True, check=False,
+            )
+            if not self.module.exists():
+                shutil.copytree(saved, self.module)
+            return result
 
     def assert_previous_unchanged(self):
         """Confirm the old boot provider and temporary directories are intact."""
@@ -184,6 +197,40 @@ class ProviderStagingTests(unittest.TestCase):
         (self.module / "payload" / PAYLOADS[0]).write_bytes(b"changed")
         self.assertNotEqual(self.run_stage().returncode, 0)
         self.assertTrue(pending.exists())
+
+    def test_hot_install_requires_supported_ksu_and_exclusive_update(self):
+        """Reject unsupported KSU and unrelated pending module updates."""
+        self.properties = {"KSU_HAS_HOT_INSTALL": "false"}
+        self.assertNotEqual(self.run_stage().returncode, 0)
+        self.assertFalse(self.stage.exists())
+        self.properties = {}
+        other = self.module.parent / "another_module"
+        other.mkdir()
+        self.assertNotEqual(self.run_stage().returncode, 0)
+        self.assertTrue(other.exists())
+        self.assertFalse(self.stage.exists())
+        other.rmdir()
+        self.assertEqual(self.run_stage().returncode, 0)
+
+    def test_hot_cleanup_only_removes_empty_update_root(self):
+        """Preserve other updates and only mark a successful cleanup."""
+        script = self.module / "plc110-ksu-hot-cleanup.sh"
+        live = self.root / "live"
+        live.mkdir()
+        cleanup = live / script.name
+        cleanup.write_text(script.read_text())
+        other = self.module.parent / "another_module"
+        other.mkdir()
+        result = subprocess.run(["sh", str(cleanup)], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(other.exists())
+        self.assertFalse((live / "plc110-hot-install-ready").exists())
+        other.rmdir()
+        shutil.rmtree(self.module)
+        result = subprocess.run(["sh", str(cleanup)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.module.parent.exists())
+        self.assertTrue((live / "plc110-hot-install-ready").exists())
 
     def test_preinit_uses_versioned_stage(self):
         """Keep the preinit bindings and installer stage consistent."""
