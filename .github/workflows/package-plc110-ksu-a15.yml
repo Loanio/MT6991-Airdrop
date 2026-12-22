@@ -25,6 +25,7 @@ jobs:
   package:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
+    timeout-minutes: 360
     steps:
       - name: Checkout KSU module scripts
         uses: actions/checkout@v4
@@ -38,18 +39,31 @@ jobs:
           go-version: "1.25.x"
           cache: false
 
-      - name: Resolve latest successful A15 module build for push triggers
+      - name: Resolve the matching A15 module build
         if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          source_run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods-a15.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
-          if [ -z "$source_run_id" ]; then
-            echo "::error::No successful PLC110 Android 15 module build is available"
-            exit 1
-          fi
+          kernel_paths=(kernel/patches kernel/mtk_wonder_dev .github/workflows/build-plc110-kmods.yml .github/workflows/build-plc110-kmods-a15.yml .github/actions/build-kernel .github/abi/ace5ultra-vendor.symvers)
+          source_run_id=
+          for attempt in $(seq 1 480); do
+            runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods-a15.yml --branch "$GITHUB_REF_NAME" --limit 50 --json databaseId,headSha,status,conclusion)
+            while read -r run_id sha status conclusion; do
+              [ -n "$run_id" ] || continue
+              git fetch --quiet --depth=1 origin "$sha" || continue
+              git diff --quiet "$sha" "$GITHUB_SHA" -- "${kernel_paths[@]}" || continue
+              if [ "$status" = completed ]; then
+                [ "$conclusion" = success ] || { echo "Matching kernel build failed"; exit 1; }
+                source_run_id=$run_id
+              fi
+              break
+            done < <(jq -r '.[] | [.databaseId, .headSha, .status, (.conclusion // "pending")] | @tsv' <<< "$runs")
+            [ -z "$source_run_id" ] || break
+            sleep 30
+          done
+          [ -n "$source_run_id" ] || { echo "Matching kernel build did not finish"; exit 1; }
           echo "SOURCE_RUN_ID=$source_run_id" >> "$GITHUB_ENV"
 
       - name: Download compiled module artifact
