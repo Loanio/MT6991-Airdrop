@@ -62,7 +62,7 @@ jobs:
                   run_id=$(jq -r '.databaseId' <<< "$current")
                   break
                 fi
-              elif [ "$attempt" -ge 5 ]; then
+              elif [ "$attempt" -ge 1 ]; then
                 while read -r candidate sha; do
                   [ -n "$candidate" ] || continue
                   git fetch --quiet --depth=1 origin "$sha" || continue
@@ -87,6 +87,7 @@ jobs:
         run: |
           bash -n app/src/main/radio/plc110-session.sh
           bash -n app/src/main/radio/stack.sh
+          bash -n app/src/main/radio/install.sh
       - name: Build protocol service
         run: bash tools/plc110-protocol/build.sh "$RUNNER_TEMP/plc110"
       - name: Package radio

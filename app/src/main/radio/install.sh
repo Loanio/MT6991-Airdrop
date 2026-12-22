@@ -33,6 +33,13 @@ fi
 case "$COUNTRY" in [A-Z][A-Z]|00) ;; *) exit 1 ;; esac
 case "$ORIGINAL" in ''|*[!0-9]*) exit 1 ;; esac
 
+# @brief Check that the bundled Wonder module supports the PLC110 identity.
+# @param $1 Path to the bundled module.
+# @return Success when the module contains the required parameter.
+plc110_wonder_is_compatible() {
+    [ -s "$1" ] && grep -a -q 'plc110_awdl_mac' "$1"
+}
+
 stop_radio() {
     pids=""
     for proc in /proc/[0-9]*/cmdline; do
@@ -114,7 +121,10 @@ if [ "$(getprop ro.product.model)" = PLC110 ]; then
     [ "$(cat "$KSU_MODULE/kernel.release")" = "$(uname -r)" ] ||
         { echo "PLC110 WonderTap module kernel release does not match"; exit 1; }
     mkdir -p "$STAGE/kernel" || exit 1
-    cp -f "$KSU_MODULE/kernel/wonder.ko" "$STAGE/kernel/wonder.ko" || exit 1
+    # Keep the project-built Wonder module from the APK. The KSU module
+    # supplies the provider shim and the matching kernel release.
+    plc110_wonder_is_compatible "$STAGE/kernel/wonder.ko" ||
+        { echo "PLC110 bundled Wonder module lacks the AWDL identity parameter"; exit 1; }
     cp -f "$KSU_MODULE/kernel/mtk_wonder_dev.ko" "$STAGE/kernel/mtk_wonder_dev.ko" || exit 1
     if [ -s "$KSU_MODULE/radio/owly_coex.ko" ]; then
         cp -f "$KSU_MODULE/radio/owly_coex.ko" "$STAGE/owly_coex.ko" || exit 1
@@ -159,3 +169,4 @@ while [ "$i" -lt 45 ]; do
 done
 echo 'Radio did not become ready; rolling back'
 exit 1
+
