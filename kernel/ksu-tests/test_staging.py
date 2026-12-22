@@ -100,9 +100,13 @@ class ProviderStagingTests(unittest.TestCase):
         stage = "/metadata/airdrop/ksu-wondertap-v" + version.group(1).replace(".", "")
         self.assertIn("STAGE=" + stage + "\n", (MODULE / "customize.sh").read_text())
         lines = [line for line in (MODULE / "preinit/preinit.conf").read_text().splitlines() if line.strip()]
-        self.assertEqual(len(lines), len(PAYLOADS))
-        for name, line in zip(PAYLOADS, lines):
-            self.assertIn(stage + "/" + name, line)
+        self.assertEqual(len(lines), 1)
+        fields = lines[0].split()
+        self.assertEqual(fields[:5], ["exec", "-t", "20000", "bin/bind-group", "bin/bind-gzip"])
+        self.assertEqual(len(fields), 5 + 2 * len(PAYLOADS))
+        for index, name in enumerate(PAYLOADS):
+            self.assertEqual(fields[5 + 2 * index], stage + "/" + name)
+            self.assertEqual(fields[6 + 2 * index], "/vendor_dlkm/lib/modules/" + name[:-3])
 
 
 if __name__ == "__main__":

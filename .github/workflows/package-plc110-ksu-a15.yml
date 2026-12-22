@@ -166,6 +166,14 @@ jobs:
             .github/ksu-module/preinit-src/bind-gzip.c \
             .github/ksu-module/preinit-src/puff.c \
             -o "$PKG/preinit/bin/bind-gzip"
+          aarch64-linux-gnu-gcc -Os -static -nostdlib -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-pie -no-pie -fno-asynchronous-unwind-tables \
+            -fno-unwind-tables -Wl,-e,_start -Wl,--build-id=none -Wl,--no-undefined \
+            .github/ksu-module/preinit-src/bind-group.c -o "$PKG/preinit/bin/bind-group"
+          if aarch64-linux-gnu-readelf -l "$PKG/preinit/bin/bind-group" | grep -q "Requesting program interpreter"; then
+            echo "::error::Preinit group helper must be statically linked"
+            exit 1
+          fi
           if aarch64-linux-gnu-readelf -l "$PKG/preinit/bin/bind-gzip" | grep -q "Requesting program interpreter"; then
             echo "::error::Preinit helper must be statically linked"
             exit 1
@@ -196,12 +204,13 @@ jobs:
           rm -rf "$PKG/preinit-src"
           find "$PKG/preinit" -type f \( -name '*.c' -o -name '*.go' -o -name '*.h' \) -delete
           find "$PKG/preinit" -mindepth 1 -type d -empty -delete
-          if find "$PKG/preinit" -type f ! -path "$PKG/preinit/preinit.conf" ! -path "$PKG/preinit/bin/bind-gzip" | grep -q .; then
+          if find "$PKG/preinit" -type f ! -path "$PKG/preinit/preinit.conf" ! -path "$PKG/preinit/bin/bind-gzip" ! -path "$PKG/preinit/bin/bind-group" | grep -q .; then
             echo "::error::Unexpected file in the KSU preinit payload"
             exit 1
           fi
           test -s "$PKG/preinit/preinit.conf"
           test -s "$PKG/preinit/bin/bind-gzip"
+          test -s "$PKG/preinit/bin/bind-group"
           PREINIT_BYTES="$(du -sb "$PKG/preinit" | awk '{print $1}')"
           test "$PREINIT_BYTES" -lt 100000
           echo "Compressed WLAN payload ready for post-sync staging: $PAYLOAD_BYTES bytes"

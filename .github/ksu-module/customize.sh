@@ -1,7 +1,8 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-wondertap-v149
+STAGE=/metadata/airdrop/ksu-wondertap-v150
 set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || abort "Could not make the preinit helper executable"
+set_perm "$MODPATH/preinit/bin/bind-group" 0 0 0755 || abort "Could not make the group helper executable"
 for script in post-fs-data.sh service.sh; do
     [ -f "$MODPATH/$script" ] || continue
     set_perm "$MODPATH/$script" 0 0 0755 || abort "Could not make $script executable"

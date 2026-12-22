@@ -95,6 +95,8 @@ class CcciStagingTests(unittest.TestCase):
         helper = (ROOT / ".github/ksu-module/preinit-src/bind-gzip.c").read_text()
         self.assertIn("sc3(273, module_fd, (slong)", helper)
         self.assertIn("if (!is_ccci && !ccci_ready())", helper)
+        self.assertIn("stock CCCI is already loaded; leaving it untouched", helper)
+        self.assertIn("rollback_ccci_bind(argv[2], temp_path)", helper)
         self.assertNotIn("/dev/airdrop-ccci-bound", helper)
 
 

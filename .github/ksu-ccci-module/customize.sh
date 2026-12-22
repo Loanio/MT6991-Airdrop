@@ -1,6 +1,6 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-ccci-v102
+STAGE=/metadata/airdrop/ksu-ccci-v103
 PAYLOAD=ccci_md_all.ko.gz
 DEP_SRC=/vendor_dlkm/lib/modules
 DEP_DST="$MODPATH/preinit/kmod"

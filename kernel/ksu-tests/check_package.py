@@ -39,7 +39,8 @@ def check_package(path):
         module = root / "module"
         (module / "preinit/bin").mkdir(parents=True)
         (module / "payload").mkdir()
-        (module / "preinit/bin/bind-gzip").write_bytes(archive.read("preinit/bin/bind-gzip"))
+        for helper in ("bind-gzip", "bind-group"):
+            (module / "preinit/bin" / helper).write_bytes(archive.read("preinit/bin/" + helper))
 
         properties = archive.read("module.prop").decode().replace("\r\n", "\n")
         version = re.search(r"^version=([0-9.]+)$", properties, re.M)
@@ -53,17 +54,18 @@ def check_package(path):
 
         bindings = archive.read("preinit/preinit.conf").decode().splitlines()
         bindings = [line for line in bindings if line.strip()]
-        require(len(bindings) == len(PAYLOADS), "Unexpected preinit binding count")
+        require(len(bindings) == 1, "Unexpected preinit binding count")
+        fields = shlex.split(bindings[0])
+        require(len(fields) == 5 + 2 * len(PAYLOADS) and
+                fields[:5] == ["exec", "-t", "20000", "bin/bind-group", "bin/bind-gzip"],
+                "Unexpected preinit group")
         compressed = {}
-        for name, binding in zip(PAYLOADS, bindings):
-            fields = shlex.split(binding)
-            require(len(fields) == 6 and fields[:4] == ["exec", "-t", "20000", "bin/bind-gzip"],
-                    "Unexpected preinit command: " + binding)
-            require(fields[4] == "/metadata/airdrop/" + stage_name + "/" + name,
-                    "Preinit stage mismatch: " + binding)
+        for index, name in enumerate(PAYLOADS):
+            require(fields[5 + 2 * index] == "/metadata/airdrop/" + stage_name + "/" + name,
+                    "Preinit stage mismatch: " + name)
             module_name = name.removesuffix(".gz")
-            require(fields[5] == "/vendor_dlkm/lib/modules/" + module_name,
-                    "Preinit target mismatch: " + binding)
+            require(fields[6 + 2 * index] == "/vendor_dlkm/lib/modules/" + module_name,
+                    "Preinit target mismatch: " + name)
             compressed[name] = archive.read("payload/" + name)
             require(gzip.decompress(compressed[name]) ==
                     archive.read("system/vendor_dlkm/lib/modules/" + module_name),

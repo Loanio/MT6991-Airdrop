@@ -1,7 +1,7 @@
 id=mt6991_ccci_callback_fix
 name=PLC110 CCCI Callback Fix
-version=1.0.2
-versionCode=3
+version=1.0.3
+versionCode=4
 author=Loanio
 description=Early-load CCCI callback lifetime fix for PLC110
 

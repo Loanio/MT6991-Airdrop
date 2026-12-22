@@ -1,0 +1,138 @@
+/*
+ * @brief Bind the PLC110 WLAN provider set and roll back partial binds.
+ *
+ * This helper runs before Android userspace is available.
+ */
+#include "bind-group.h"
+
+typedef signed long slong;
+
+static inline slong sc2(slong n, slong a, slong b)
+{
+    register slong x0 __asm__("x0") = a;
+    register slong x1 __asm__("x1") = b;
+    register slong x8 __asm__("x8") = n;
+    __asm__ volatile("svc 0" : "+r"(x0) : "r"(x1), "r"(x8) : "memory");
+    return x0;
+}
+
+static inline slong sc3(slong n, slong a, slong b, slong c)
+{
+    register slong x0 __asm__("x0") = a;
+    register slong x1 __asm__("x1") = b;
+    register slong x2 __asm__("x2") = c;
+    register slong x8 __asm__("x8") = n;
+    __asm__ volatile("svc 0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
+    return x0;
+}
+
+static inline slong sc4(slong n, slong a, slong b, slong c, slong d)
+{
+    register slong x0 __asm__("x0") = a;
+    register slong x1 __asm__("x1") = b;
+    register slong x2 __asm__("x2") = c;
+    register slong x3 __asm__("x3") = d;
+    register slong x8 __asm__("x8") = n;
+    __asm__ volatile("svc 0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
+    return x0;
+}
+
+static inline slong sc5(slong n, slong a, slong b, slong c, slong d, slong e)
+{
+    register slong x0 __asm__("x0") = a;
+    register slong x1 __asm__("x1") = b;
+    register slong x2 __asm__("x2") = c;
+    register slong x3 __asm__("x3") = d;
+    register slong x4 __asm__("x4") = e;
+    register slong x8 __asm__("x8") = n;
+    __asm__ volatile("svc 0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x8) : "memory");
+    return x0;
+}
+
+static const char *helper;
+
+/**
+ * @brief Run the gzip binding helper with a bounded wait.
+ * @param source Compressed module path.
+ * @param target Vendor module path.
+ * @return Zero on success.
+ */
+static int bind_provider(const char *source, const char *target)
+{
+    slong parent = sc2(173, 0, 0); /* getppid */
+    slong pid = sc5(220, 17, 0, 0, 0, 0); /* clone with SIGCHLD */
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        char *args[] = {(char *)helper, (char *)source, (char *)target, 0};
+        char *env[] = {0};
+        sc2(167, 1, 9); /* prctl PR_SET_PDEATHSIG, SIGKILL */
+        if (sc2(173, 0, 0) != parent)
+            sc2(93, 1);
+        sc3(221, (slong)helper, (slong)args, (slong)env); /* execve */
+        sc2(93, 127);
+        __builtin_unreachable();
+    }
+    struct { slong sec; slong nsec; } start, now, pause = {0, 50000000};
+    int status = 0;
+    if (sc2(113, 1, (slong)&start) < 0) {
+        sc2(129, pid, 9);
+        sc4(260, pid, (slong)&status, 0, 0);
+        return -1;
+    }
+    for (;;) {
+        slong result = sc4(260, pid, (slong)&status, 1, 0); /* wait4 WNOHANG */
+        if (result == pid)
+            return status == 0 ? 0 : -1;
+        if (result < 0 && result != -4)
+            return -1;
+        if (sc2(113, 1, (slong)&now) < 0 || now.sec - start.sec >= 6) {
+            sc2(129, pid, 9); /* kill */
+            while (sc4(260, pid, (slong)&status, 0, 0) == -4) {}
+            return -1;
+        }
+        sc2(101, (slong)&pause, 0); /* nanosleep */
+    }
+}
+
+/**
+ * @brief Remove a bind created by the group.
+ * @param target Vendor module path.
+ * @return Zero when the bind was removed.
+ */
+static int unbind_provider(const char *target)
+{
+    return sc2(39, (slong)target, 2) < 0 ? -1 : 0;
+}
+
+/**
+ * @brief Bind the three requested WLAN modules.
+ * @param argc Argument count.
+ * @param argv Helper path followed by three source and target pairs.
+ * @return Zero after all binds succeed.
+ */
+int main(int argc, char **argv)
+{
+    if (argc != 8)
+        return 2;
+    helper = argv[1];
+    struct plc110_bind_pair pairs[] = {
+        {argv[2], argv[3]}, {argv[4], argv[5]}, {argv[6], argv[7]}
+    };
+    int result = plc110_bind_group(pairs, 3, bind_provider, unbind_provider);
+    if (result != 0) {
+        static const char failed[] = "bind-group: WLAN binding failed; rollback attempted\n";
+        sc3(64, 2, (slong)failed, sizeof(failed) - 1);
+    }
+    return result == 0 ? 0 : 1;
+}
+
+__asm__(
+    ".global _start\n"
+    "_start:\n"
+    "  ldr x0, [sp]\n"
+    "  add x1, sp, #8\n"
+    "  bl main\n"
+    "  mov x8, #93\n"
+    "  svc #0\n"
+);
