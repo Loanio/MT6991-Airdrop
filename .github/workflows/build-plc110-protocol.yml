@@ -6,6 +6,7 @@ on:
     paths:
       - "tools/plc110-protocol/**"
       - "app/src/main/**"
+      - "app/src/test/**"
       - "app/build.gradle.kts"
       - ".github/workflows/build-plc110-protocol.yml"
 permissions:
@@ -52,6 +53,8 @@ jobs:
           export PLC110_OWLY_BINARY="$RUNNER_TEMP/plc110/plc110-owly"
           export PLC110_SPEED_VCMD_BINARY="$RUNNER_TEMP/plc110/plc110-speed-vcmd"
           python3 app/src/main/radio/package-mt6991.py
+      - name: Test Android unit tests
+        run: bash ./gradlew --no-daemon testDebugUnitTest
       - name: Build APK
         run: bash ./gradlew --no-daemon assembleDebug
       - name: Verify APK signer

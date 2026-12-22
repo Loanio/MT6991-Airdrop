@@ -64,6 +64,7 @@ object BleWakeAdvertiser {
     private var liveV3Data: AdvertiseData? = null
     private var liveV1Data: AdvertiseData? = null
     private var liveSettings: AdvertiseSettings? = null
+    private var profile: BleWakeProfile? = null
     private var liveV3Bytes: ByteArray? = null
     private var liveV1Bytes: ByteArray? = null
     private var showingLegacyV1 = false
@@ -162,6 +163,7 @@ object BleWakeAdvertiser {
             if (holdMs > 0) holdsIn[reason] = SystemClock.elapsedRealtime() + holdMs
             if (running) {
                 Log.i(TAG, "$MARK hold+ $reason (holds=${holds.size}) already advertising for ${(SystemClock.elapsedRealtime() - startedAt) / 1000}s")
+                reconcileProfile()
                 armSweep()
                 return@onThread
             }
@@ -174,7 +176,7 @@ object BleWakeAdvertiser {
             if (!holds.remove(reason)) return@onThread
             holdsIn.remove(reason)
             Log.i(TAG, "$MARK hold- $reason (holds=${holds.size})")
-            if (holds.isEmpty()) end("last hold released")
+            if (holds.isEmpty()) end("last hold released") else reconcileProfile()
         }
     }
 
@@ -243,12 +245,9 @@ object BleWakeAdvertiser {
         val bytesV1 = legacyPayload()
         val dataV3 = advertiseData(bytesV3)
         val dataV1 = advertiseData(bytesV1)
-        val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-            .setConnectable(true)
-            .setTimeout(0)
-            .build()
+        val selected = bleWakeProfile(holds)
+        profile = selected
+        val settings = settingsFor(selected)
 
         liveV3Bytes = bytesV3
         liveV1Bytes = bytesV1
@@ -257,6 +256,42 @@ object BleWakeAdvertiser {
         liveSettings = settings
         showingLegacyV1 = false
         startWithData(adv, settings, dataV3, bytesV3, reason, why, refresh = false, switchRetries = 0)
+    }
+
+    /** Selects the advertising rate and power for the current protocol phase. */
+    private fun settingsFor(profile: BleWakeProfile): AdvertiseSettings {
+        val (mode, power) = when (profile) {
+            BleWakeProfile.DISCOVERY -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY to AdvertiseSettings.ADVERTISE_TX_POWER_HIGH
+            BleWakeProfile.TRANSFER -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER to AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW
+            BleWakeProfile.IDLE -> AdvertiseSettings.ADVERTISE_MODE_BALANCED to AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM
+        }
+        return AdvertiseSettings.Builder()
+            .setAdvertiseMode(mode)
+            .setTxPowerLevel(power)
+            .setConnectable(true)
+            .setTimeout(0)
+            .build()
+    }
+
+    /** Changes the active advertisement only when the protocol phase changes. */
+    private fun reconcileProfile() {
+        if (!running || holds.isEmpty()) return
+        val wanted = bleWakeProfile(holds)
+        if (profile == wanted) return
+        val adv = advertiser ?: return
+        val data = liveV3Data ?: return
+        val bytes = liveV3Bytes ?: return
+        val old = callback
+        cancelRefresh()
+        callback = null
+        running = false
+        stopAdvertisement(adv, old)
+        profile = wanted
+        val settings = settingsFor(wanted)
+        liveSettings = settings
+        showingLegacyV1 = false
+        Log.i(TAG, "$MARK switching profile to $wanted")
+        startWithData(adv, settings, data, bytes, holds.first(), "profile change", refresh = true, switchRetries = 0)
     }
 
     private fun advertiseData(bytes: ByteArray): AdvertiseData =
@@ -296,6 +331,7 @@ object BleWakeAdvertiser {
                             "company=${"0x%04x".format(APPLE_COMPANY_ID)} payload=${hex(bytes)}",
                     )
                     armSweep()
+                    reconcileProfile()
                     scheduleRefresh()
                 }
             }
@@ -328,6 +364,7 @@ object BleWakeAdvertiser {
                                 running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
                                 Log.w(TAG, "$MARK start answered ALREADY_STARTED; advertisement is up, keeping ${holds.size} hold(s)")
                                 armSweep()
+                                reconcileProfile()
                                 scheduleRefresh()
                             }
                         }
@@ -357,7 +394,7 @@ object BleWakeAdvertiser {
     private fun scheduleRefresh() {
         val h = handler ?: return
         h.removeCallbacks(refresh)
-        if (running && holds.isNotEmpty()) h.postDelayed(refresh, REFRESH_MS)
+        if (running && holds.isNotEmpty() && profile == BleWakeProfile.DISCOVERY) h.postDelayed(refresh, REFRESH_MS)
     }
 
     private fun cancelRefresh() {
@@ -365,7 +402,7 @@ object BleWakeAdvertiser {
     }
 
     private val refresh = Runnable {
-        if (!running || holds.isEmpty()) {
+        if (!running || holds.isEmpty() || profile != BleWakeProfile.DISCOVERY) {
             if (holds.isEmpty()) end("no holds left")
             return@Runnable
         }
@@ -429,6 +466,7 @@ object BleWakeAdvertiser {
             Log.i(TAG, "$MARK advertising stopped after ${secs}s ($why, holdsEmpty=$held)")
         }
         running = false; startedAt = 0L; retries = 0
+        profile = null
         liveV3Data = null
         liveV1Data = null
         liveSettings = null
@@ -530,6 +568,7 @@ object BleWakeAdvertiser {
         } else if (ctx == null) {
             scheduleIdle()
         } else if (running) {
+            reconcileProfile()
             armSweep()
         } else {
             if (callback != null && now - startIssuedAt > START_ANSWER_MS) {

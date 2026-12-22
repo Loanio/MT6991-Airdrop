@@ -452,7 +452,11 @@ object Hub {
         }
         for ((id, w) in recvWatches) {
             val item = _incoming.value.firstOrNull { it.id == id }
-            if (item == null || item.state != ReceiveState.Receiving) { recvWatches.remove(id); continue }
+            if (item == null || item.state != ReceiveState.Receiving) {
+                recvWatches.remove(id)
+                sleepReceiver("transfer:$id")
+                continue
+            }
             val idle = now - w.lastActivityAt
             when (Watchdog.recvAction(item.received, w.retried, idle)) {
                 Watchdog.RecvAction.AnswerAgain -> {
@@ -463,6 +467,7 @@ object Hub {
                 Watchdog.RecvAction.Fail -> {
                     Log.w(TAG, "receive $id stalled")
                     recvWatches.remove(id)
+                    sleepReceiver("transfer:$id")
                     _incoming.update { l -> l.map { if (it.id == id) it.copy(state = ReceiveState.Failed, reason = ctx.getString(R.string.err_recv_not_started)) else it } }
                     Notifier.cancelAsk(id)
                 }
@@ -673,7 +678,10 @@ object Hub {
     fun answer(id: Long, accept: Boolean) {
         sendAnswer(id, accept)
         askedAt.remove(id)
-        if (accept) recvWatches[id] = RecvWatch(System.currentTimeMillis())
+        if (accept) {
+            recvWatches[id] = RecvWatch(System.currentTimeMillis())
+            wakeReceiver("transfer:$id")
+        }
         _incoming.update { l ->
             l.map {
                 if (it.id != id) it
@@ -867,7 +875,11 @@ object Hub {
     private val ended = object : java.util.LinkedHashMap<Long, Boolean>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>?) = size > 64
     }
-    private fun end(id: Long) { synchronized(ended) { ended[id] = true }; meters.remove("in:$id") }
+    private fun end(id: Long) {
+        synchronized(ended) { ended[id] = true }
+        meters.remove("in:$id")
+        sleepReceiver("transfer:$id")
+    }
     private fun hasEnded(id: Long) = synchronized(ended) { ended.containsKey(id) }
 
     @Volatile private var lastToggleAt = 0L
@@ -973,7 +985,10 @@ object Hub {
                 val now = System.currentTimeMillis()
                 val speed = meter("in:${e.id}").update(now, e.received)
                 // Accepted on the system card, or before this process existed: there is no entry yet.
-                recvWatches.getOrPut(e.id) { RecvWatch(now) }.lastActivityAt = now
+                recvWatches.getOrPut(e.id) {
+                    wakeReceiver("transfer:${e.id}")
+                    RecvWatch(now)
+                }.lastActivityAt = now
                 askedAt.remove(e.id)
                 // The second copy of a progress line changes nothing; skip the redraw and the notification.
                 if (_incoming.value.any { it.id == e.id && it.state == ReceiveState.Receiving && it.received == e.received }) return
