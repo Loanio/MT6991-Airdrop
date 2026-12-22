@@ -128,9 +128,20 @@ fn next_scan_channel(current: u8, preferred: u8) -> u8 {
 /// Listening time on each social channel during discovery.
 const SCAN_DWELL: Duration = Duration::from_secs(20);
 
-/// Reports whether a radio or displayed peer must be preserved during a scan.
-fn scan_peer_present(radio_peers: usize, displayed_peers: usize, discovering: bool) -> bool {
-    radio_peers > 0 || (discovering && displayed_peers > 0)
+/// Reports whether discovery has had its full listening period on this channel.
+fn scan_dwell_complete(since: Option<Instant>, now: Instant) -> bool {
+    since.is_some_and(|at| now.saturating_duration_since(at) >= SCAN_DWELL)
+}
+
+/// Allows a newly seen endpoint one probe while the scan is draining.
+fn scan_allows_probe(draining: bool, previously_probed: bool) -> bool {
+    !draining || !previously_probed
+}
+
+/// Keeps a scan on a channel while a confirmed peer or transfer is active.
+fn scan_protected(discovering: bool, displayed: usize, inbound: usize,
+                  sends: usize, pending: usize, receiving: usize) -> bool {
+    (discovering && displayed > 0) || inbound > 0 || sends > 0 || pending > 0 || receiving > 0
 }
 
 /// Limits background channel scans to one per BLE wake interval.
@@ -935,6 +946,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     inbound.retain(|_, at| at.elapsed() < Duration::from_secs(45));
                     for peer in s.peers.borrow().iter() { ensure_neighbor(peer.mac, &mut neighbors); }
                     for &(mac, _, _) in services.values() { ensure_neighbor(mac, &mut neighbors); }
+                    let now = Instant::now();
+                    let protected = scan_protected(discovering, peers.len(), inbound.len(),
+                        sends.len(), pending.len(), receiving.len());
+                    // Finish existing probes before switching. Starting new ones here can
+                    // keep an unrelated AWDL peer on this channel indefinitely.
+                    let scan_draining = scan_remaining > 0 && !protected
+                        && scan_dwell_complete(scan_since, now);
                     if discovering {
                         let mut candidates: HashMap<MacAddr, u16> = s.peers.borrow().iter()
                             .map(|p| (p.mac, p.airdrop_port.unwrap_or(8770))).collect();
@@ -954,7 +972,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         for (address, port) in candidates {
                             let key = (address, port);
                             let mac = address.to_string();
-                            if sends.contains_key(&mac)
+                            if !scan_allows_probe(scan_draining, attempted.contains_key(&key))
+                                || sends.contains_key(&mac)
                                 || !discovery_due(attempted.get(&key).copied(), now, discovery_in_flight.contains_key(&key), refused.get(&key).copied())
                             {
                                 continue;
@@ -1000,15 +1019,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if peers.len() != before { send_peers(&events, &peers, discovering); }
 
                     }
-                    // Preserve active requests, transfers, probes and live peers during a scan.
-                    let now = Instant::now();
-                    let idle = !scan_peer_present(s.peers.borrow().len(), peers.len(), discovering)
-                        && services.is_empty() && inbound.is_empty() && discovery_in_flight.is_empty()
-                        && sends.is_empty() && pending.is_empty() && receiving.is_empty();
+                    // Radio presence alone can belong to a device without AirDrop.
+                    // Preserve confirmed activity and let existing probes finish.
+                    let idle = !protected && s.peers.borrow().is_empty()
+                        && services.is_empty() && discovery_in_flight.is_empty();
                     if scan_remaining > 0 {
-                        if !idle {
+                        if protected {
                             scan_since = Some(now);
-                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= SCAN_DWELL) {
+                        } else if scan_dwell_complete(scan_since, now) && discovery_in_flight.is_empty() {
                             let next = if scan_remaining == 1 { preferred_channel }
                                 else { next_scan_channel(s.channel, preferred_channel) };
                             scan_remaining -= 1;
@@ -1187,12 +1205,32 @@ mod tests {
     }
 
     #[test]
-    fn preserves_radio_peers_during_share_discovery() {
-        assert!(super::scan_peer_present(1, 0, true));
-        assert!(super::scan_peer_present(1, 0, false));
-        assert!(super::scan_peer_present(0, 1, true));
-        assert!(!super::scan_peer_present(0, 1, false));
-        assert!(!super::scan_peer_present(0, 0, true));
+    fn preserves_confirmed_activity_during_share_discovery() {
+        assert!(super::scan_protected(true, 1, 0, 0, 0, 0));
+        assert!(!super::scan_protected(false, 1, 0, 0, 0, 0));
+        assert!(super::scan_protected(false, 0, 1, 0, 0, 0));
+        assert!(super::scan_protected(false, 0, 0, 1, 0, 0));
+        assert!(super::scan_protected(false, 0, 0, 0, 1, 0));
+        assert!(super::scan_protected(false, 0, 0, 0, 0, 1));
+        assert!(!super::scan_protected(true, 0, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn allows_new_endpoints_once_while_draining() {
+        assert!(super::scan_allows_probe(false, false));
+        assert!(super::scan_allows_probe(false, true));
+        assert!(super::scan_allows_probe(true, false));
+        assert!(!super::scan_allows_probe(true, true));
+    }
+
+    #[test]
+    fn drains_probes_after_the_listening_period() {
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        assert!(!super::scan_dwell_complete(None, now));
+        assert!(!super::scan_dwell_complete(Some(now), now + Duration::from_secs(19)));
+        assert!(super::scan_dwell_complete(Some(now), now + Duration::from_secs(20)));
     }
 
     #[test]
