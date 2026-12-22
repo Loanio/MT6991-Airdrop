@@ -9,12 +9,12 @@
 +    /// Creates an anonymous sender whose TLS 1.2 handshake is confirmed by the server.
 +    ///
 +    /// TLS 1.2 confirms the server handshake before sending application data.
-+    /// An observed PLC110 transfer reached client-side TLS completion while
-+    /// the Mac remained in its server-side handshake.
++    /// PLC110 discovery and transfer use this configuration because an observed
++    /// transfer reached client-side TLS completion while the Mac remained in its handshake.
 +    ///
 +    /// @param config The sender identity and transfer timeouts.
 +    /// @return The sender or a TLS configuration error.
-+    pub fn for_transfer(config: Config) -> io::Result<Self> {
++    pub fn with_tls12(config: Config) -> io::Result<Self> {
 +        let tls = tls::client_config_with_versions(None, &[&tls::rustls::version::TLS12])?;
 +        Ok(Sender { config, connector: TlsConnector::from(tls) })
      }

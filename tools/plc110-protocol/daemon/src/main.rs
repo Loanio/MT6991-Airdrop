@@ -81,14 +81,14 @@ fn sender_config(identity: &Identity) -> SendConfig {
     config
 }
 
-/// Creates an outbound sender without presenting a TLS client certificate.
+/// Creates an anonymous TLS 1.2 sender for discovery and file transfers.
 ///
 /// @param identity The persistent identity used to name the advertised service.
 /// @return The sender or a TLS configuration error.
 fn outbound_sender(identity: &Identity) -> io::Result<Sender> {
     let mut config = sender_config(identity);
     config.ask_timeout = Duration::from_secs(90);
-    Sender::for_transfer(config)
+    Sender::with_tls12(config)
 }
 
 /// Returns whether a peer discovery probe can start after the retry and refusal cooldowns.
@@ -996,7 +996,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let tx = internal_tx.clone();
                             let task = tokio::spawn(async move {
                                 match Identity::load_or_generate(Path::new(STATE))
-                                    .and_then(|identity| Sender::new(sender_config(&identity))) {
+                                    .and_then(|identity| outbound_sender(&identity)) {
                                     Ok(sender) => match sender.discover(addr).await {
                                         Ok(Some(found)) => {
                                             eprintln!("PLC110 discovered {mac}:{port}");
@@ -1077,6 +1077,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// Verifies that discovery completes a TLS 1.2 handshake before sending its request.
+    #[tokio::test]
+    async fn discovery_uses_anonymous_tls12() {
+        use std::io::{Read, Write};
+        use std::net::{SocketAddr, TcpListener};
+        use std::time::Duration;
+        use owly_airdrop::driver::tls;
+        use owly_airdrop::proto::{messages::DiscoverResponse, plist};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let identity = tls::Identity::generate().unwrap();
+        let server_config = tls::server_config(&identity).unwrap();
+        let listener = TcpListener::bind("[::1]:0").unwrap();
+        let address = match listener.local_addr().unwrap() {
+            SocketAddr::V6(address) => address,
+            _ => panic!("expected an IPv6 listener"),
+        };
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let connection = rustls::ServerConnection::new(server_config).unwrap();
+            let mut stream = rustls::StreamOwned::new(connection, socket);
+            let mut request = [0u8; 4096];
+            let size = stream.read(&mut request).unwrap();
+            assert!(request[..size].starts_with(b"POST /Discover "));
+            let has_certificate = stream.conn.peer_certificates().is_some();
+            let version = stream.conn.protocol_version();
+            let body = plist::to_bytes(&DiscoverResponse {
+                receiver_computer_name: Some("Test Mac".into()),
+                ..Default::default()
+            }.to_plist());
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+            stream.flush().unwrap();
+            (has_certificate, version)
+        });
+        let sender = super::outbound_sender(&identity).unwrap();
+        let found = sender.discover(address).await.unwrap().unwrap();
+        assert_eq!(found.computer_name, "Test Mac");
+        assert_eq!(server.join().unwrap(), (false, Some(rustls::ProtocolVersion::TLSv1_2)));
+    }
+
     /// Verifies the TLS version and anonymous identity of an outbound offer.
     #[tokio::test]
     async fn outbound_offer_uses_anonymous_tls12() {
