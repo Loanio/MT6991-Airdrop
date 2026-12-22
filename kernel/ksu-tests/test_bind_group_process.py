@@ -77,7 +77,9 @@ class BindGroupProcessTests(unittest.TestCase):
         start = source.index("typedef signed long slong;")
         end = source.index("static const char *helper;", start)
         entry = source.rindex("__asm__(")
-        adapted = source[:start] + HOST_CALLS + source[end:entry]
+        # The boot guard has separate syscall tests. Keep this harness focused on child execution.
+        guard_stub = "\nstatic int plc110_begin_boot_attempt(const char *stage) { (void)stage; return 0; }\n"
+        adapted = source[:start] + HOST_CALLS + guard_stub + source[end:entry]
         (root / "bind-group.h").write_text(HEADER.read_text())
         (root / "group.c").write_text(adapted)
         cls.executable = root / "group"
@@ -91,7 +93,7 @@ class BindGroupProcessTests(unittest.TestCase):
 
     def run_group(self, targets, helper=None, env=None):
         """Run the group with test provider names."""
-        args = [str(self.executable), str(helper or self.helper)]
+        args = [str(self.executable), str(helper or self.helper), "/stage"]
         for target in targets:
             args.extend(["source", target])
         return subprocess.run(args, capture_output=True, text=True, env=env, timeout=5)
