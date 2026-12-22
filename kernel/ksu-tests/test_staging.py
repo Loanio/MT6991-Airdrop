@@ -103,10 +103,11 @@ class ProviderStagingTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         fields = lines[0].split()
         self.assertEqual(fields[:5], ["exec", "-t", "20000", "bin/bind-group", "bin/bind-gzip"])
-        self.assertEqual(len(fields), 5 + 2 * len(PAYLOADS))
+        self.assertEqual(len(fields), 6 + 2 * len(PAYLOADS))
+        self.assertEqual(fields[5], stage)
         for index, name in enumerate(PAYLOADS):
-            self.assertEqual(fields[5 + 2 * index], stage + "/" + name)
-            self.assertEqual(fields[6 + 2 * index], "/vendor_dlkm/lib/modules/" + name[:-3])
+            self.assertEqual(fields[6 + 2 * index], stage + "/" + name)
+            self.assertEqual(fields[7 + 2 * index], "/vendor_dlkm/lib/modules/" + name[:-3])
 
 
 if __name__ == "__main__":

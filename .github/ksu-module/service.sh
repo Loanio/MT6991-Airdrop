@@ -36,6 +36,28 @@ if [ "$PROVIDER_READY" != 1 ]; then
     exit 1
 fi
 
+# @brief Confirm a completed boot before allowing this provider on the next boot.
+PENDING=/metadata/airdrop/ksu-wondertap-v154/boot-pending
+if [ -f "$PENDING" ]; then
+    i=0
+    boot_confirmed() {
+        [ "$(getprop sys.boot_completed)" = 1 ] &&
+            [ -n "$(getprop gsm.version.baseband)" ] && [ -d /sys/class/net/wlan0 ]
+    }
+    while [ "$i" -lt 120 ]; do
+        if boot_confirmed; then
+            break
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    if ! boot_confirmed || ! rm -f "$PENDING"; then
+        echo "WLAN boot was not confirmed; keeping the stock fallback for the next boot"
+        touch "$MODDIR/disable"
+        exit 1
+    fi
+fi
+
 # @brief Start the protocol stack only when the project is enabled.
 if [ ! -f /data/adb/owly/plc110-enabled ]; then
     echo "PLC110 AirDrop is disabled; leaving the protocol stack stopped"

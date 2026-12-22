@@ -49,6 +49,8 @@ static inline slong sc5(slong n, slong a, slong b, slong c, slong d, slong e)
     return x0;
 }
 
+#include "boot-guard.h"
+
 static const char *helper;
 
 /**
@@ -108,16 +110,24 @@ static int unbind_provider(const char *target)
 /**
  * @brief Bind the three requested WLAN modules.
  * @param argc Argument count.
- * @param argv Helper path followed by three source and target pairs.
+ * @param argv Helper path, stage directory and three source and target pairs.
  * @return Zero after all binds succeed.
  */
 int main(int argc, char **argv)
 {
-    if (argc != 8)
+    if (argc != 9)
         return 2;
     helper = argv[1];
+    int attempt = plc110_begin_boot_attempt(argv[2]);
+    if (attempt != 0) {
+        static const char pending[] = "bind-group: previous boot unconfirmed; leaving stock WLAN\n";
+        static const char failed[] = "bind-group: could not record boot attempt; leaving stock WLAN\n";
+        sc3(64, 2, (slong)(attempt > 0 ? pending : failed),
+            attempt > 0 ? sizeof(pending) - 1 : sizeof(failed) - 1);
+        return 1;
+    }
     struct plc110_bind_pair pairs[] = {
-        {argv[2], argv[3]}, {argv[4], argv[5]}, {argv[6], argv[7]}
+        {argv[3], argv[4]}, {argv[5], argv[6]}, {argv[7], argv[8]}
     };
     int result = plc110_bind_group(pairs, 3, bind_provider, unbind_provider);
     if (result != 0) {

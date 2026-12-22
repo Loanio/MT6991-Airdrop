@@ -6,6 +6,8 @@ typedef unsigned int u32;
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_CREAT 64
+#define O_EXCL 128
+#define O_NOFOLLOW 0100000 /* AArch64 Linux ABI */
 #define O_TRUNC 512
 #define SEEK_SET 0
 #define SEEK_END 2
@@ -149,6 +151,7 @@ __attribute__((noreturn)) void preinit_longjmp(int env[1], int value) {
     stop("bind-gzip: invalid gzip deflate stream\n");
 }
 #include "puff.h"
+#include "provider-label.h"
 static int text_equal(const char *a, const char *b) {
     while (*a && *b && *a == *b) {
         ++a;
@@ -163,16 +166,13 @@ static int text_equal(const char *a, const char *b) {
  * @return A temporary path, or null for an unsupported target.
  */
 static const char *target_temp_path(const char *target) {
-    const char *base = target;
-    for (const char *p = target; *p; ++p)
-        if (*p == '/') base = p + 1;
     if (text_equal(target, "/vendor_dlkm/lib/modules/ccci_md_all.ko"))
         return "/dev/airdrop-ccci-md-all.ko";
-    if (text_equal(base, "cfg80211.ko"))
+    if (text_equal(target, "/vendor_dlkm/lib/modules/cfg80211.ko"))
         return "/dev/airdrop-wondertap-cfg80211.ko";
-    if (text_equal(base, "mac80211.ko"))
+    if (text_equal(target, "/vendor_dlkm/lib/modules/mac80211.ko"))
         return "/dev/airdrop-wondertap-mac80211.ko";
-    if (text_equal(base, "wlan_drv_gen4m_6991_6653.ko"))
+    if (text_equal(target, "/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"))
         return "/dev/airdrop-wondertap-wlan.ko";
     return 0;
 }
@@ -228,6 +228,11 @@ int main(int argc, char **argv) {
     slong target = sc4(56, AT_FDCWD, (slong)argv[2], O_RDONLY, 0);
     if (target < 0)
         stop("bind-gzip: WLAN target path is unavailable\n");
+    struct plc110_provider_label label;
+    if (plc110_read_provider_label(target, &label) != 0) {
+        sc1(57, target);
+        stop("bind-gzip: could not read the vendor module label; leaving it untouched\n");
+    }
     sc1(57, target);
     slong in_fd = sc4(56, AT_FDCWD, (slong)argv[1], O_RDONLY, 0);
     if (in_fd < 0)
@@ -258,14 +263,15 @@ int main(int argc, char **argv) {
     if (crc32_bytes(output, output_size) != little32(input + input_size - 8))
         stop("bind-gzip: WLAN gzip CRC mismatch\n");
     slong out_fd = sc4(56, AT_FDCWD, (slong)temp_path,
-                       O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                       O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (out_fd < 0 || write_exact(out_fd, output, output_size) ||
+        plc110_apply_provider_label(out_fd, &label) != 0 ||
         sc1(82, out_fd) < 0 || sc1(57, out_fd) < 0) {
         if (out_fd >= 0) {
             sc1(57, out_fd);
             sc3(35, AT_FDCWD, (slong)temp_path, 0);
         }
-        stop("bind-gzip: could not write decompressed WLAN module\n");
+        stop("bind-gzip: could not prepare labeled WLAN module; leaving target untouched\n");
     }
     slong mounted = sc5(40, (slong)temp_path, (slong)argv[2],
                         (slong)"", MS_BIND, 0);

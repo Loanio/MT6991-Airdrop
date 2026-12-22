@@ -56,15 +56,16 @@ def check_package(path):
         bindings = [line for line in bindings if line.strip()]
         require(len(bindings) == 1, "Unexpected preinit binding count")
         fields = shlex.split(bindings[0])
-        require(len(fields) == 5 + 2 * len(PAYLOADS) and
-                fields[:5] == ["exec", "-t", "20000", "bin/bind-group", "bin/bind-gzip"],
+        require(len(fields) == 6 + 2 * len(PAYLOADS) and
+                fields[:5] == ["exec", "-t", "20000", "bin/bind-group", "bin/bind-gzip"] and
+                fields[5] == "/metadata/airdrop/" + stage_name,
                 "Unexpected preinit group")
         compressed = {}
         for index, name in enumerate(PAYLOADS):
-            require(fields[5 + 2 * index] == "/metadata/airdrop/" + stage_name + "/" + name,
+            require(fields[6 + 2 * index] == "/metadata/airdrop/" + stage_name + "/" + name,
                     "Preinit stage mismatch: " + name)
             module_name = name.removesuffix(".gz")
-            require(fields[6 + 2 * index] == "/vendor_dlkm/lib/modules/" + module_name,
+            require(fields[7 + 2 * index] == "/vendor_dlkm/lib/modules/" + module_name,
                     "Preinit target mismatch: " + name)
             compressed[name] = archive.read("payload/" + name)
             require(gzip.decompress(compressed[name]) ==

@@ -1,0 +1,11 @@
+# PLC110 preinit provider handling
+
+The WLAN provider consists of cfg80211, mac80211 and the WonderTap WLAN module. The stock vendor dependency list controls their boot order. The project must preserve the vendor file's SELinux label on each decompressed bind source. A file created under /dev otherwise receives the device label and may be rejected by the Android module loader.
+
+The preinit helper reads the original label, applies it to the temporary file, sets mode 0644 and verifies the label before binding. If any operation fails, the target remains untouched and the group helper rolls back completed binds. The preinit stage runs before Android loads its SELinux policy. Before binding, the group helper durably creates a boot-pending marker in the versioned stage. A subsequent boot with that marker present leaves the stock modules untouched. The service clears the marker only after the project provider, boot completion, baseband property and wlan0 are present. Host tests exercise the syscall results and ordering. Hardware validation is still required.
+
+## Recovery
+
+Disable the module through KernelSU's module manager or `ksud module disable mt6991_z_airdrop_wondertap` and check `ksud module preinit status` before rebooting. KernelSU copies enabled preinit resources to metadata for the next boot. Moving the module directory alone can leave the cached preinit action active for one more boot. The boot-pending marker provides an additional fallback when the preceding boot was unconfirmed. Keep the original CCCI provider unchanged.
+
+After reboot, verify boot completion, the baseband property, the WLAN interface and the absence of project bind mounts. If the module is disabled, the stock WLAN provider should remain available.
