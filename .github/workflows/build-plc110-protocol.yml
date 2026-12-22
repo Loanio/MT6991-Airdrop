@@ -5,6 +5,12 @@ on:
     branches: ["codex/plc110-tx-peer-20261219", main]
     paths:
       - "tools/plc110-protocol/**"
+      - "kernel/patches/**"
+      - "kernel/mtk_wonder_dev/**"
+      - ".github/workflows/build-plc110-kmods.yml"
+      - ".github/workflows/build-plc110-kmods-a15.yml"
+      - ".github/actions/build-kernel/**"
+      - ".github/abi/ace5ultra-vendor.symvers"
       - "app/src/main/**"
       - "app/src/test/**"
       - "app/build.gradle.kts"
@@ -87,6 +93,8 @@ jobs:
         run: |
           bash -n app/src/main/radio/plc110-session.sh
           bash -n app/src/main/radio/plc110-cellular-health.sh
+          bash -n app/src/main/radio/plc110-radio-ready.sh
+          bash -n app/src/main/radio/plc110-service.sh
           bash -n app/src/main/radio/stack.sh
           bash -n app/src/main/radio/install.sh
       - name: Build protocol service
