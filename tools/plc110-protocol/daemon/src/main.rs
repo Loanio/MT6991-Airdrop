@@ -59,18 +59,21 @@ fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool, r
         && refused_at.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(15))
 }
 
-/// Selects AWDL channel 6 beside 5 GHz Wi-Fi, following the radio watchdog policy.
+/// Selects a preferred AWDL social channel from the connected Wi-Fi band.
 fn channel_for_wifi_frequency(frequency: Option<u32>) -> u8 {
-    if frequency.is_some_and(|frequency| (5000..5900).contains(&frequency)) {
-        6
-    } else {
-        149
+    match frequency {
+        Some(5000..5700) => 44,
+        _ => 149,
     }
 }
 
 /// Selects the next AWDL social channel while discovery has no live peer.
 fn next_scan_channel(current: u8, preferred: u8) -> u8 {
-    let order = if preferred == 6 { [6, 149, 44] } else { [149, 6, 44] };
+    let order = match preferred {
+        44 => [44, 6, 149],
+        6 => [6, 44, 149],
+        _ => [149, 44, 6],
+    };
     let index = order.iter().position(|channel| *channel == current).unwrap_or(2);
     order[(index + 1) % order.len()]
 }
@@ -967,12 +970,13 @@ mod tests {
 
     #[test]
     fn scans_social_channels_in_preferred_order() {
-        assert_eq!(next_scan_channel(6, 6), 149);
-        assert_eq!(next_scan_channel(149, 6), 44);
-        assert_eq!(next_scan_channel(44, 6), 6);
-        assert_eq!(next_scan_channel(149, 149), 6);
-        assert_eq!(next_scan_channel(6, 149), 44);
-        assert_eq!(next_scan_channel(44, 149), 149);
+        assert_eq!(next_scan_channel(44, 44), 6);
+        assert_eq!(next_scan_channel(6, 44), 149);
+        assert_eq!(next_scan_channel(149, 44), 44);
+        assert_eq!(next_scan_channel(149, 149), 44);
+        assert_eq!(next_scan_channel(44, 149), 6);
+        assert_eq!(next_scan_channel(6, 149), 149);
+        assert_eq!(next_scan_channel(6, 6), 44);
         assert_eq!(next_scan_channel(0, 6), 6);
     }
 
@@ -1064,10 +1068,12 @@ mod tests {
     }
 
     #[test]
-    fn selects_channel_six_for_five_ghz_wifi() {
-        assert_eq!(channel_for_wifi_frequency(Some(5000)), 6);
-        assert_eq!(channel_for_wifi_frequency(Some(5240)), 6);
-        assert_eq!(channel_for_wifi_frequency(Some(5899)), 6);
+    fn selects_channel_for_five_ghz_wifi() {
+        assert_eq!(channel_for_wifi_frequency(Some(5000)), 44);
+        assert_eq!(channel_for_wifi_frequency(Some(5240)), 44);
+        assert_eq!(channel_for_wifi_frequency(Some(5699)), 44);
+        assert_eq!(channel_for_wifi_frequency(Some(5700)), 149);
+        assert_eq!(channel_for_wifi_frequency(Some(5899)), 149);
     }
 
     #[test]

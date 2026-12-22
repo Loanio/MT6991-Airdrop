@@ -938,6 +938,7 @@ object Hub {
                     Log.i(TAG, "device list: ${e.peers.size} near: " + e.peers.joinToString { "${it.name}/${it.mac}/${it.model}" })
                 }
                 _peers.value = e.peers
+                BleWakeAdvertiser.setPeerAvailable(e.peers.isNotEmpty())
             }
             is Event.Transfer -> synchronized(this) {
                 if (cancelledAt.containsKey(e.out.mac) && !sendWatches.containsKey(e.out.mac)) return

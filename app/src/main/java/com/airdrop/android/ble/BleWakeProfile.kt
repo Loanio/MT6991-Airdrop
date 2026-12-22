@@ -17,3 +17,12 @@ internal fun bleWakeProfile(holds: Set<String>): BleWakeProfile = when {
     holds.any { it != "receiver-active" } -> BleWakeProfile.DISCOVERY
     else -> BleWakeProfile.IDLE
 }
+
+/** Rotates to the legacy advertisement only during discovery with no visible receiver.
+ *
+ * @param profile The current advertising profile.
+ * @param peerAvailable Whether a receiver has been discovered.
+ * @return Whether a delayed legacy fallback can be scheduled.
+ */
+internal fun shouldRotateBleWake(profile: BleWakeProfile?, peerAvailable: Boolean): Boolean =
+    profile == BleWakeProfile.DISCOVERY && !peerAvailable

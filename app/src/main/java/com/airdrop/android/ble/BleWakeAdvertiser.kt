@@ -38,7 +38,8 @@ object BleWakeAdvertiser {
 
     private const val SWEEP_MS = 5_000L
 
-    private const val REFRESH_MS = 1_500L
+    // Keep a BLE identity stable across a complete channel scan before trying legacy peers.
+    private const val REFRESH_MS = 75_000L
 
     private const val SWITCH_RETRY_MS = 200L
 
@@ -65,6 +66,7 @@ object BleWakeAdvertiser {
     private var liveV1Data: AdvertiseData? = null
     private var liveSettings: AdvertiseSettings? = null
     private var profile: BleWakeProfile? = null
+    @Volatile private var peerAvailable = false
     private var liveV3Bytes: ByteArray? = null
     private var liveV1Bytes: ByteArray? = null
     private var showingLegacyV1 = false
@@ -391,10 +393,23 @@ object BleWakeAdvertiser {
         }
     }
 
+    /** Keeps the current advertisement stable while a receiver is visible. */
+    fun setPeerAvailable(available: Boolean) {
+        if (peerAvailable == available) return
+        onThread {
+            if (peerAvailable == available) return@onThread
+            peerAvailable = available
+            cancelRefresh()
+            if (!available) scheduleRefresh()
+        }
+    }
+
     private fun scheduleRefresh() {
         val h = handler ?: return
         h.removeCallbacks(refresh)
-        if (running && holds.isNotEmpty() && profile == BleWakeProfile.DISCOVERY) h.postDelayed(refresh, REFRESH_MS)
+        if (running && holds.isNotEmpty() && shouldRotateBleWake(profile, peerAvailable)) {
+            h.postDelayed(refresh, REFRESH_MS)
+        }
     }
 
     private fun cancelRefresh() {
@@ -402,7 +417,7 @@ object BleWakeAdvertiser {
     }
 
     private val refresh = Runnable {
-        if (!running || holds.isEmpty() || profile != BleWakeProfile.DISCOVERY) {
+        if (!running || holds.isEmpty() || !shouldRotateBleWake(profile, peerAvailable)) {
             if (holds.isEmpty()) end("no holds left")
             return@Runnable
         }
@@ -467,6 +482,7 @@ object BleWakeAdvertiser {
         }
         running = false; startedAt = 0L; retries = 0
         profile = null
+        peerAvailable = false
         liveV3Data = null
         liveV1Data = null
         liveSettings = null

@@ -4,6 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BleWakeProfileTest {
+    @Test fun rotatesOnlyWhileSearchingWithoutAReceiver() {
+        assertEquals(true, shouldRotateBleWake(BleWakeProfile.DISCOVERY, false))
+        assertEquals(false, shouldRotateBleWake(BleWakeProfile.DISCOVERY, true))
+        assertEquals(false, shouldRotateBleWake(BleWakeProfile.TRANSFER, false))
+        assertEquals(false, shouldRotateBleWake(BleWakeProfile.IDLE, false))
+        assertEquals(false, shouldRotateBleWake(null, false))
+    }
+
     @Test fun selectsProfilesForActivePhases() {
         assertEquals(BleWakeProfile.IDLE, bleWakeProfile(emptySet()))
         assertEquals(BleWakeProfile.IDLE, bleWakeProfile(setOf("receiver-active")))
