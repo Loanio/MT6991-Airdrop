@@ -109,18 +109,10 @@ if [ "$PLC110" = 1 ]; then
         [ -f "$STAGE/bin/plc110-radio-ready.sh" ] || exit 1
     cp -f "$STAGE/bin/plc110-owly" "$STAGE/owly" || exit 1
     chmod 755 "$STAGE/owly" "$STAGE/bin/plc110-owly" "$STAGE/bin/plc110-speed-vcmd" || exit 1
-    KSU_MODULE=""
-    for candidate in \
-        /data/adb/modules/mt6991_z_airdrop_wondertap \
-        /data/adb/modules/mt6991_airdrop_wondertap; do
-        if [ -s "$candidate/kernel/wonder.ko" ] &&
-            [ -s "$candidate/kernel/mtk_wonder_dev.ko" ] &&
-            [ -s "$candidate/kernel.release" ]; then
-            KSU_MODULE=$candidate
-            break
-        fi
-    done
-    [ -n "$KSU_MODULE" ] || { echo "PLC110 WonderTap KSU modules are required"; exit 1; }
+    # @brief Respect KSU disable and removal markers before replacing project files.
+    KSU_MODULE=$(sh "$STAGE/bin/plc110-radio-ready.sh" --module) || {
+        echo "PLC110 WonderTap KSU module is disabled or unavailable"; exit 1;
+    }
     [ "$(cat "$KSU_MODULE/kernel.release")" = "$(uname -r)" ] ||
         { echo "PLC110 WonderTap module kernel release does not match"; exit 1; }
     mkdir -p "$STAGE/kernel" || exit 1

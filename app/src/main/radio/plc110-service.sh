@@ -15,7 +15,32 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 echo $$ > "$LOCK/pid"
 trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT
-trap 'exit 0' HUP INT TERM
+
+# @brief Check the KSU module state before starting or continuing the project daemon.
+project_module_enabled() {
+    sh "$D/bin/plc110-radio-ready.sh" --module >/dev/null 2>&1
+}
+
+# @brief List only daemons owned by this project installation.
+project_daemons() {
+    for p in $(pidof owly 2>/dev/null); do
+        [ "$(readlink "/proc/$p/exe")" = "$D/owly" ] && echo "$p"
+    done
+}
+
+# @brief Stop only daemons owned by this project installation.
+stop_project_daemons() {
+    for p in $(project_daemons); do
+        kill -TERM "$p" 2>/dev/null
+    done
+}
+
+trap 'stop_project_daemons; exit 0' HUP INT TERM
+if ! project_module_enabled; then
+    stop_project_daemons
+    echo 'PLC110 WonderTap KSU module is disabled or unavailable'
+    exit 0
+fi
 while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done
 package_uid() {
     cmd package list packages -U "$1" 2>/dev/null |
@@ -36,17 +61,21 @@ refresh_uids() {
 refresh_uids || exit 1
 export PLC110_TX_COPIES=3
 while true; do
+    # @brief KSU may be disabled while the daemon is running.
+    if ! project_module_enabled; then
+        stop_project_daemons
+        echo 'PLC110 WonderTap KSU module was disabled; stopping the project daemon'
+        exit 0
+    fi
     if [ -f "$S/restart-request" ]; then
         rm -f "$S/restart-request"
         refresh_uids || true
-        for p in $(pidof owly 2>/dev/null); do
-            [ "$(readlink "/proc/$p/exe")" = "$D/owly" ] && kill -TERM "$p" 2>/dev/null
-        done
+        stop_project_daemons
         sleep 2
     fi
-    if ! pidof owly >/dev/null 2>&1; then
+    if [ -z "$(project_daemons)" ]; then
         refresh_uids || true
-        "$D/owly" android-daemon >> "$S/daemon.log" 2>&1
+        "$D/owly" android-daemon >> "$S/daemon.log" 2>&1 &
         sleep 3
     else
         sleep 2
