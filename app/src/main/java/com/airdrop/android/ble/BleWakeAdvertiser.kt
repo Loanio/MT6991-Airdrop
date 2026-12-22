@@ -38,9 +38,6 @@ object BleWakeAdvertiser {
 
     private const val SWEEP_MS = 5_000L
 
-    // Keep a BLE identity stable across a complete channel scan before trying legacy peers.
-    private const val REFRESH_MS = 75_000L
-
     private const val SWITCH_RETRY_MS = 200L
 
     private const val MAX_SWITCH_RETRIES = 5
@@ -408,7 +405,7 @@ object BleWakeAdvertiser {
         val h = handler ?: return
         h.removeCallbacks(refresh)
         if (running && holds.isNotEmpty() && shouldRotateBleWake(profile, peerAvailable)) {
-            h.postDelayed(refresh, REFRESH_MS)
+            h.postDelayed(refresh, bleWakeRefreshDelay(showingLegacyV1))
         }
     }
 

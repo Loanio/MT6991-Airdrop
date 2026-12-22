@@ -26,3 +26,10 @@ internal fun bleWakeProfile(holds: Set<String>): BleWakeProfile = when {
  */
 internal fun shouldRotateBleWake(profile: BleWakeProfile?, peerAvailable: Boolean): Boolean =
     profile == BleWakeProfile.DISCOVERY && !peerAvailable
+
+/** Keeps the modern advertisement active between short legacy windows.
+ *
+ * @param legacy Whether the legacy advertisement is currently active.
+ * @return Time in milliseconds before switching versions.
+ */
+internal fun bleWakeRefreshDelay(legacy: Boolean): Long = if (legacy) 3_000L else 75_000L

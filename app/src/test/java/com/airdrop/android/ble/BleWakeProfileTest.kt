@@ -4,6 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BleWakeProfileTest {
+    @Test fun keepsModernAdvertisingActiveBetweenLegacyWindows() {
+        assertEquals(75_000L, bleWakeRefreshDelay(false))
+        assertEquals(3_000L, bleWakeRefreshDelay(true))
+    }
+
     @Test fun rotatesOnlyWhileSearchingWithoutAReceiver() {
         assertEquals(true, shouldRotateBleWake(BleWakeProfile.DISCOVERY, false))
         assertEquals(false, shouldRotateBleWake(BleWakeProfile.DISCOVERY, true))
