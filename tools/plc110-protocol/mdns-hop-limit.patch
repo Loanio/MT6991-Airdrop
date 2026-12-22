@@ -1,0 +1,43 @@
+diff --git a/crates/owly-airdrop/src/driver/mdns.rs b/crates/owly-airdrop/src/driver/mdns.rs
+--- a/crates/owly-airdrop/src/driver/mdns.rs
++++ b/crates/owly-airdrop/src/driver/mdns.rs
+@@ -31,6 +31,13 @@
+ pub struct Browse {
+     pub events: mpsc::Receiver<mdns::BrowseEvent>,
+     _stop: oneshot::Sender<()>,
++}
++
++/// Set IPv6 hop limits for multicast announcements and unicast replies.
++/// RFC 6762 section 11 recommends 255 for all mDNS responses.
++fn set_mdns_hop_limits(socket: &Socket) -> io::Result<()> {
++    socket.set_multicast_hops_v6(255)?;
++    socket.set_unicast_hops_v6(255)
+ }
+ 
+ impl Mdns {
+@@ -83,7 +90,7 @@
+         socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, MDNS_PORT)).into())?;
+         socket.join_multicast_v6(&MDNS_GROUP, self.scope_id)?;
+         socket.set_multicast_if_v6(self.scope_id)?;
+-        socket.set_multicast_hops_v6(255)?;
++        set_mdns_hop_limits(&socket)?;
+         socket.set_multicast_loop_v6(false)?;
+         socket.set_nonblocking(true)?;
+         UdpSocket::from_std(socket.into())
+@@ -178,3 +185,16 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{set_mdns_hop_limits, Domain, Protocol, Socket, Type};
++
++    #[test]
++    fn mdns_sets_unicast_and_multicast_hops() {
++        let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP)).unwrap();
++        set_mdns_hop_limits(&socket).unwrap();
++        assert_eq!(socket.unicast_hops_v6().unwrap(), 255);
++        assert_eq!(socket.multicast_hops_v6().unwrap(), 255);
++    }
++}

@@ -42,6 +42,10 @@ git -C "$work/owly" apply --check "$here/awdl-service-responses.patch"
 git -C "$work/owly" apply "$here/awdl-service-responses.patch"
 git -C "$work/owly" apply --check "$here/awdl-service-discovery.patch"
 git -C "$work/owly" apply "$here/awdl-service-discovery.patch"
+git -C "$work/owly" apply --check "$here/mdns-hop-limit.patch"
+git -C "$work/owly" apply "$here/mdns-hop-limit.patch"
+git -C "$work/owly" apply --check "$here/mdns-shared-socket.patch"
+git -C "$work/owly" apply "$here/mdns-shared-socket.patch"
 cp -R "$here/daemon" "$work/owly/crates/plc110-daemon"
 cp "$here/Cargo.lock" "$work/owly/Cargo.lock"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tool/aarch64-linux-android35-clang"
@@ -49,7 +53,7 @@ export CC_aarch64_linux_android="$tool/aarch64-linux-android35-clang"
 export AR_aarch64_linux_android="$tool/llvm-ar"
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-awdl --lib --features plc110-directed-mdns
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-radio --lib monitor_tests
-cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-airdrop --lib
+cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-airdrop --lib --features mdns
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p plc110-daemon
 cargo build --manifest-path "$work/owly/Cargo.toml" --locked --release --target aarch64-linux-android -p plc110-daemon
 cp "$work/owly/target/aarch64-linux-android/release/plc110-daemon" "$output/plc110-owly"

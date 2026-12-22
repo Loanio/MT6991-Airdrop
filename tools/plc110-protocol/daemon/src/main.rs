@@ -322,7 +322,7 @@ fn check_cellular_transport() -> bool {
 struct Session {
     channel: u8,
     native: Native,
-    _registration: Registration,
+    registration: Registration,
     peers: watch::Receiver<Vec<PeerInfo>>,
     receiver: JoinHandle<()>,
     forwarding: JoinHandle<()>,
@@ -394,7 +394,7 @@ impl Session {
         }.await;
         match opened {
             Ok((registration, receiver, forwarding)) => Ok(Session {
-                channel, native, _registration: registration, peers: peer_rx, receiver, forwarding, browse: None, internal,
+                channel, native, registration: registration, peers: peer_rx, receiver, forwarding, browse: None, internal,
             }),
             Err(error) => { native.stop(); Err(error) }
         }
@@ -402,25 +402,22 @@ impl Session {
 
     async fn set_browse(&mut self, active: bool) {
         if active && self.browse.is_none() {
-            match Mdns::new(self.native.index).browse().await {
-                Ok(mut browse) => {
-                    let internal = self.internal.clone();
-                    self.browse = Some(tokio::spawn(async move {
-                        while let Some(event) = browse.events.recv().await {
-                            let update = match event {
-                                BrowseEvent::Found(found) => {
-                                    let Some(mac) = MacAddr::from_link_local(found.addr) else { continue; };
-                                    if mac.is_multicast() || found.port == 0 { continue; }
-                                    Internal::ServiceFound(found.instance, mac, found.port, found.flags)
-                                }
-                                BrowseEvent::Lost(instance) => Internal::ServiceLost(instance),
-                            };
-                            if internal.send(update).await.is_err() { break; }
+            // Reuse the responder's socket to receive unicast queries and replies.
+            let mut browse = self.registration.browse();
+            let internal = self.internal.clone();
+            self.browse = Some(tokio::spawn(async move {
+                while let Some(event) = browse.events.recv().await {
+                    let update = match event {
+                        BrowseEvent::Found(found) => {
+                            let Some(mac) = MacAddr::from_link_local(found.addr) else { continue; };
+                            if mac.is_multicast() || found.port == 0 { continue; }
+                            Internal::ServiceFound(found.instance, mac, found.port, found.flags)
                         }
-                    }));
+                        BrowseEvent::Lost(instance) => Internal::ServiceLost(instance),
+                    };
+                    if internal.send(update).await.is_err() { break; }
                 }
-                Err(error) => eprintln!("PLC110 mDNS browse: {error}"),
-            }
+            }));
         } else if !active {
             if let Some(task) = self.browse.take() { task.abort(); }
         }
@@ -431,7 +428,7 @@ impl Session {
         if let Some(task) = self.browse.take() { task.abort(); }
         self.receiver.abort();
         self.forwarding.abort();
-        drop(self._registration);
+        drop(self.registration);
         self.native.stop();
         let _ = script("down", None, None);
     }

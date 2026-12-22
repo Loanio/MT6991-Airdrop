@@ -1,0 +1,181 @@
+diff --git a/crates/owly-airdrop/src/driver/mdns.rs b/crates/owly-airdrop/src/driver/mdns.rs
+--- a/crates/owly-airdrop/src/driver/mdns.rs
++++ b/crates/owly-airdrop/src/driver/mdns.rs
+@@ -4,11 +4,12 @@
+ 
+ use std::io;
+ use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
++use std::sync::Arc;
+ use std::time::Instant;
+ 
+ use socket2::{Domain, Protocol, Socket, Type};
+ use tokio::net::UdpSocket;
+-use tokio::sync::{mpsc, oneshot};
++use tokio::sync::{broadcast, mpsc, oneshot};
+ use tokio::time::sleep;
+ 
+ use crate::proto::mdns::{
+@@ -25,6 +26,22 @@
+ /// A registered service, withdrawn when dropped.
+ pub struct Registration {
+     _stop: oneshot::Sender<()>,
++    mdns: Mdns,
++    socket: Arc<UdpSocket>,
++    packets: broadcast::Sender<Message>,
++}
++
++impl Registration {
++    /// Browse through the registration's socket so unicast queries reach the responder.
++    pub fn browse(&self) -> Browse {
++        let (events, rx) = mpsc::channel(64);
++        let (stop, stopped) = oneshot::channel();
++        let this = self.mdns.clone();
++        let socket = self.socket.clone();
++        let packets = self.packets.subscribe();
++        tokio::spawn(async move { this.browse_shared(socket, packets, events, stopped).await });
++        Browse { events: rx, _stop: stop }
++    }
+ }
+ 
+ /// A running browse, which stops when dropped.
+@@ -59,11 +76,14 @@
+     /// Publishes a receiver's service until the registration is dropped
+     /// (MDNS-1).
+     pub async fn register(&self, service: Service) -> io::Result<Registration> {
+-        let socket = self.socket()?;
++        let socket = Arc::new(self.socket()?);
+         let (stop, stopped) = oneshot::channel::<()>();
++        let (packets, _) = broadcast::channel(64);
+         let this = self.clone();
+-        tokio::spawn(async move { this.respond(socket, service, stopped).await });
+-        Ok(Registration { _stop: stop })
++        let receive_socket = socket.clone();
++        let received = packets.clone();
++        tokio::spawn(async move { this.respond(receive_socket, service, stopped, received).await });
++        Ok(Registration { _stop: stop, mdns: self.clone(), socket, packets })
+     }
+ 
+     /// Browses `_airdrop._tcp` until the browse is dropped (MDNS-6).
+@@ -113,9 +133,10 @@
+ 
+     async fn respond(
+         self,
+-        socket: UdpSocket,
++        socket: Arc<UdpSocket>,
+         service: Service,
+         mut stopped: oneshot::Receiver<()>,
++        packets: broadcast::Sender<Message>,
+     ) {
+         let group = self.group();
+         let announcement = service.announcement();
+@@ -135,6 +156,9 @@
+                     let Ok((n, from)) = received else { continue };
+                     let Some(from) = self.on_this_link(from) else { continue };
+                     let Ok(query) = Message::decode(&buf[..n]) else { continue };
++                    if packets.receiver_count() > 0 {
++                        let _ = packets.send(query.clone());
++                    }
+                     let Some(reply) = service.answer(&query, from.port() != MDNS_PORT) else { continue };
+                     let to = if reply.unicast { from } else { group };
+                     // RFC 6762 §6: a short random delay for shared records
+@@ -145,6 +169,40 @@
+         }
+         // Withdraw the records (RFC 6762 §10.1).
+         let _ = socket.send_to(&service.goodbye(), group).await;
++    }
++
++    /// Browse using the responder's socket and its decoded incoming messages.
++    async fn browse_shared(
++        self,
++        socket: Arc<UdpSocket>,
++        mut packets: broadcast::Receiver<Message>,
++        events: mpsc::Sender<mdns::BrowseEvent>,
++        mut stopped: oneshot::Receiver<()>,
++    ) {
++        let group = self.group();
++        let mut browser = Browser::new(Instant::now());
++        loop {
++            let wait = browser.next_timer().saturating_duration_since(Instant::now());
++            tokio::select! {
++                _ = &mut stopped => return,
++                () = events.closed() => return,
++                () = sleep(wait) => {
++                    if let Some(query) = browser.on_timer(Instant::now()) {
++                        let _ = socket.send_to(&query, group).await;
++                    }
++                }
++                received = packets.recv() => match received {
++                    Ok(message) => browser.handle(&message, Instant::now()),
++                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
++                    Err(broadcast::error::RecvError::Closed) => return,
++                },
++            }
++            while let Some(event) = browser.poll_event() {
++                if events.send(event).await.is_err() {
++                    return;
++                }
++            }
++        }
+     }
+ 
+     async fn browse_loop(
+@@ -188,7 +246,13 @@
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{set_mdns_hop_limits, Domain, Protocol, Socket, Type};
++    use super::{set_mdns_hop_limits, Domain, Mdns, Protocol, Registration, Socket, Type};
++    use crate::proto::mdns::{BrowseEvent, Message, Name, Question, Service, rtype};
++    use std::net::Ipv6Addr;
++    use std::sync::Arc;
++    use std::time::Duration;
++    use tokio::net::UdpSocket;
++    use tokio::sync::{broadcast, oneshot};
+ 
+     #[test]
+     fn mdns_sets_unicast_and_multicast_hops() {
+@@ -197,4 +261,43 @@
+         assert_eq!(socket.unicast_hops_v6().unwrap(), 255);
+         assert_eq!(socket.multicast_hops_v6().unwrap(), 255);
+     }
+-}
++
++    #[tokio::test]
++    async fn registered_browse_receives_unicast_and_keeps_responder_available() {
++        let socket = Arc::new(UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap());
++        let address = socket.local_addr().unwrap();
++        let peer = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
++        let service = Service {
++            instance: "peer".into(), host: "peer".into(), port: 8770,
++            addr: "fe80::1".parse().unwrap(), flags: 1, certificate_hash: None,
++        };
++        let (stop, stopped) = oneshot::channel();
++        let (packets, _) = broadcast::channel(64);
++        let mdns = Mdns::new(0);
++        let registration = Registration {
++            _stop: stop, mdns: mdns.clone(), socket: socket.clone(), packets: packets.clone(),
++        };
++        let local_service = service.clone();
++        let task = tokio::spawn(async move { mdns.respond(socket, local_service, stopped, packets).await });
++        let mut browse = registration.browse();
++
++        let query = Message {
++            questions: vec![Question { name: Name::service(), qtype: rtype::PTR, unicast: true }],
++            ..Message::default()
++        };
++        peer.send_to(&query.encode(), address).await.unwrap();
++        let mut buf = [0; 2048];
++        let (len, from) = tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut buf))
++            .await.unwrap().unwrap();
++        assert_eq!(from, address);
++        assert!(Message::decode(&buf[..len]).unwrap().response);
++
++        peer.send_to(&service.announcement(), address).await.unwrap();
++        let event = tokio::time::timeout(Duration::from_secs(3), browse.events.recv())
++            .await.unwrap().unwrap();
++        assert!(matches!(event, BrowseEvent::Found(found) if found.instance == "peer" && found.port == 8770));
++        drop(browse);
++        drop(registration);
++        task.await.unwrap();
++    }
++}
