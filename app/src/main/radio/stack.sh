@@ -132,9 +132,28 @@ try_up() {
     # Wonder master. Recreating the shim can leave the master without ops.
     loaded mtk_wonder_dev || load_shim || return $?
 
+    # The project Wonder module accepts the identity at load time.
+    plc110_mac=
+    if [ "${PLC110_SESSION:-0}" = 1 ] && [ "$(getprop ro.product.model)" = PLC110 ]; then
+        case "${PLC110_AWDL_ADDRESS:-}" in
+            [0-9a-f][26ae]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+            *) log "invalid PLC110 AWDL address"; return 11 ;;
+        esac
+        plc110_mac=$PLC110_AWDL_ADDRESS
+        if loaded wonder && [ "$(cat /sys/module/wonder/parameters/plc110_awdl_mac 2>/dev/null)" != "$plc110_mac" ]; then
+            # Only the project module is removed, after its interfaces were closed.
+            rmmod wonder 2>>"$LOG" || { log "could not unload project Wonder module"; return 11; }
+        fi
+    fi
+
     if ! loaded wonder; then
         prepare_memory
-        insmod "$KO/wonder.ko" 2>>"$LOG" || {
+        if [ -n "$plc110_mac" ]; then
+            insmod "$KO/wonder.ko" "plc110_awdl_mac=$plc110_mac" 2>>"$LOG"
+        else
+            insmod "$KO/wonder.ko" 2>>"$LOG"
+        fi
+        [ "$?" = 0 ] || {
             log "wonder load failed"
             echo "wonder failed"
             return 5
@@ -154,18 +173,6 @@ try_up() {
             log "wonder0 add failed"
             echo "wonder0 add failed"
             return 6
-        }
-    fi
-
-    # The monitor address is passed to WonderTap during start. Keep it stable
-    # across channel scans so peers retain the same AWDL link-local address.
-    if [ "${PLC110_SESSION:-0}" = 1 ] && [ "$(getprop ro.product.model)" = PLC110 ]; then
-        case "${PLC110_AWDL_ADDRESS:-}" in
-            [0-9a-f][26ae]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
-            *) log "invalid PLC110 AWDL address"; return 11 ;;
-        esac
-        ip link set dev wonder0 address "$PLC110_AWDL_ADDRESS" 2>>"$LOG" || {
-            log "could not set PLC110 AWDL address"; return 11;
         }
     fi
 
@@ -260,6 +267,7 @@ do_up() {
             rc=$?
         fi
         log "attempt $attempt failed (rc=$rc)"
+        [ "$rc" != 11 ] || return "$rc"
         attempt=$((attempt + 1))
         [ "$attempt" -le 3 ] && { sleep 3; do_down >/dev/null 2>&1; sleep 2; }
     done
@@ -296,3 +304,4 @@ case "${1:-status}" in
         ;;
     *) echo 'Usage: stack.sh up|down|status'; exit 2 ;;
 esac
+

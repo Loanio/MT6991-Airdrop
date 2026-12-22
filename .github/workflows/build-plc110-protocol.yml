@@ -11,9 +11,11 @@ on:
       - ".github/workflows/build-plc110-protocol.yml"
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -41,6 +43,46 @@ jobs:
             printf '%s' "$PLC110_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/plc110-debug.keystore"
             echo "PLC110_KEYSTORE_PATH=$RUNNER_TEMP/plc110-debug.keystore" >> "$GITHUB_ENV"
           fi
+      - name: Obtain the matching cloud Wonder module
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=
+          kernel_paths=(kernel/patches kernel/mtk_wonder_dev .github/workflows/build-plc110-kmods.yml .github/workflows/build-plc110-kmods-a15.yml .github/actions/build-kernel .github/abi/ace5ultra-vendor.symvers)
+          for attempt in $(seq 1 480); do
+            result=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods-a15.yml --limit 50 --json databaseId,headSha,status,conclusion 2>/dev/null || true)
+            if [ -n "$result" ]; then
+              current=$(jq -c --arg sha "$GITHUB_SHA" '[.[] | select(.headSha == $sha)][0] // empty' <<< "$result")
+              if [ -n "$current" ]; then
+                state=$(jq -r '.status' <<< "$current")
+                if [ "$state" = completed ]; then
+                  [ "$(jq -r '.conclusion' <<< "$current")" = success ] || { echo "Matching kernel build failed"; exit 1; }
+                  run_id=$(jq -r '.databaseId' <<< "$current")
+                  break
+                fi
+              elif [ "$attempt" -ge 5 ]; then
+                while read -r candidate sha; do
+                  [ -n "$candidate" ] || continue
+                  git fetch --quiet --depth=1 origin "$sha" || continue
+                  if git diff --quiet "$sha" "$GITHUB_SHA" -- "${kernel_paths[@]}"; then
+                    run_id=$candidate
+                    break
+                  fi
+                done < <(jq -r '.[] | select(.status == "completed" and .conclusion == "success") | [.databaseId, .headSha] | @tsv' <<< "$result")
+                [ -z "$run_id" ] || break
+              fi
+            fi
+            sleep 30
+          done
+          [ -n "$run_id" ] || { echo "Matching kernel build did not finish"; exit 1; }
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name airdrop-ace5ultra-kmods --dir "$RUNNER_TEMP/kmods"
+          unzip -p "$RUNNER_TEMP/kmods/airdrop-ace5ultra-kmods.zip" module-artifacts/wonder.ko > "$RUNNER_TEMP/plc110-wonder.ko"
+          test -s "$RUNNER_TEMP/plc110-wonder.ko"
+          echo "PLC110_WONDER_KO=$RUNNER_TEMP/plc110-wonder.ko" >> "$GITHUB_ENV"
+      - name: Test package validation
+        run: python3 -m unittest discover -s tools/plc110-protocol/tests -v
       - name: Check PLC110 session script syntax
         run: |
           bash -n app/src/main/radio/plc110-session.sh
@@ -69,3 +111,4 @@ jobs:
             ${{ runner.temp }}/plc110/
           if-no-files-found: error
           retention-days: 14
+

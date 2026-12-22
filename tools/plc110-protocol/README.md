@@ -38,3 +38,6 @@ A selected receiver whose last successful discovery is at least three seconds ol
 Unicast retry copies are scheduled one AWDL slot apart without blocking the radio receive loop. Pending retries are bounded and cancelled when the radio session stops. The radio log separates original writes, retry writes, and skipped retries.
 
 BLE wake advertising uses a high-rate discovery profile while browsing, a low-power profile during transfers, and a balanced profile while waiting. On supported controllers, discovery alternates payload versions every 1.5 seconds within the same advertising set. The legacy advertiser remains available as a fallback. An active receiver keeps the current advertisement stable.
+
+
+The PLC110 Wonder module receives the persistent AWDL address through its read-only module parameter at load time. The APK build waits for the matching cloud kernel build and packages its Wonder module.

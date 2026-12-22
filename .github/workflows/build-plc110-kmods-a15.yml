@@ -583,6 +583,7 @@ jobs:
               raise SystemExit("Wonder provider device name was not isolated")
           path.write_text(source)
           PY
+          python3 "$GITHUB_WORKSPACE/airdrop/kernel/patches/plc110_awdl_identity.py" "$WONDER_SRC"
           git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
           test -s "$WLAN_SRC/Module.symvers"
           awk -F '\t' '$2 == "dhd_wonder_priv" { found=1 } END { exit !found }' "$WLAN_SRC/Module.symvers"
@@ -590,6 +591,7 @@ jobs:
           WONDER_KO="$(find "$WONDER_SRC" "$OUT" -type f -name wonder.ko -print -quit)"
           test -s "$WONDER_KO"
           cp "$WONDER_KO" "$ART/wonder.ko"
+          modinfo -p "$ART/wonder.ko" | grep -q '^plc110_awdl_mac:'
           if ! readelf -sW "$ART/wonder.ko" | awk '$7 == "UND" && $8 == "dhd_wonder_priv" { found=1 } END { exit !found }'; then
             echo "::error::wonder.ko must import the exported dhd_wonder_priv provider"
             exit 1
@@ -650,4 +652,5 @@ jobs:
         run: |
           echo "::error::owly_coex.ko CRCs do not match the Ace 5 Ultra kernel Module.symvers; its source or a matching build is required."
           exit 1
+
 

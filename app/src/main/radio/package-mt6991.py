@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import os
 import re
@@ -88,8 +90,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.39-mt6991",
-        "versionCode=139",
+        "version=1.0.40-mt6991",
+        "versionCode=140",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -154,13 +156,25 @@ def strip_hash_comments(data: bytes) -> bytes:
     return ("\n".join(out).rstrip("\n") + "\n").encode()
 
 
+def validate_wonder_module(data: bytes) -> bytes:
+    """Validate the AArch64 Wonder module and its PLC110 identity parameter."""
+    if len(data) < 20 or data[:6] != b"\x7fELF\x02\x01" or unpack_from("<H", data, 18)[0] != 183:
+        raise ValueError("Expected an AArch64 ELF Wonder module")
+    if b"plc110_awdl_mac" not in data:
+        raise ValueError("Wonder module lacks the PLC110 AWDL identity parameter")
+    return data
+
+
 def main() -> None:
     source = Path(__file__).resolve().parent
     # radio-install.sh / radio-remove.sh are generated into the APK by Gradle (syncRadioScripts).
     asset = source.parent / "assets" / "radio-mt6991.zip"
     staged = asset.with_suffix(".zip.new")
+    wonder = validate_wonder_module(Path(os.environ["PLC110_WONDER_KO"]).read_bytes())
     try:
         with ZipFile(asset) as old, ZipFile(staged, "w") as new:
+            if "kernel/wonder.ko" not in old.namelist():
+                raise ValueError("Radio package lacks the Wonder module")
             daemon = allow_plc110_wlan_build(restore_wifi_policy(old.read("owly")))
             for entry in old.infolist():
                 if entry.filename in {
@@ -176,6 +190,8 @@ def main() -> None:
                 data = old.read(entry)
                 if entry.filename == "owly":
                     data = daemon
+                elif entry.filename == "kernel/wonder.ko":
+                    data = wonder
                 elif entry.filename == "bin/speed-vcmd":
                     data = (source / "speed-vcmd.bin").read_bytes()
                 elif entry.filename == "service.sh":
@@ -223,3 +239,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
