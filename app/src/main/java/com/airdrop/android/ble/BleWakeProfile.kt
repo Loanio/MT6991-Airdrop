@@ -7,7 +7,11 @@ internal enum class BleWakeProfile {
     TRANSFER,
 }
 
-/** Selects a profile from the active reasons for advertising.
+/** Time between version changes while discovering receivers. */
+internal const val BLE_WAKE_ROTATION_MS = 1_500L
+
+/**
+ * Selects the advertising profile for active reasons.
  *
  * @param holds Active advertising reasons.
  * @return The profile to apply while these reasons remain active.
@@ -18,21 +22,32 @@ internal fun bleWakeProfile(holds: Set<String>): BleWakeProfile = when {
     else -> BleWakeProfile.IDLE
 }
 
-/** Rotates to the legacy advertisement only during discovery with no visible receiver.
+/**
+ * Keeps version alternation active during discovery and quiet during transfers.
  *
  * @param profile The current advertising profile.
- * @param peerAvailable Whether a receiver has been discovered.
- * @return Whether a delayed legacy fallback can be scheduled.
+ * @return Whether the version should be alternated.
  */
-internal fun shouldRotateBleWake(profile: BleWakeProfile?, peerAvailable: Boolean): Boolean =
-    profile == BleWakeProfile.DISCOVERY && !peerAvailable
+internal fun shouldRotateBleWake(profile: BleWakeProfile?): Boolean =
+    profile == BleWakeProfile.DISCOVERY
 
 /**
- * Selects the time between advertisement versions.
+ * Creates the Apple manufacturer data for an AirDrop wake advertisement.
  *
- * @param legacy Whether the legacy advertisement is currently active.
- * @param inPlace Whether the controller supports updating an advertising set in place.
- * @return Time in milliseconds before switching versions.
+ * @param tag Three session bytes for version 3, or null for version 1.
+ * @return The 20-byte manufacturer payload.
  */
-internal fun bleWakeRefreshDelay(legacy: Boolean, inPlace: Boolean): Long =
-    if (inPlace) 1_500L else if (legacy) 3_000L else 75_000L
+internal fun bleWakePayload(tag: ByteArray?): ByteArray {
+    require(tag == null || tag.size == 3)
+    val data = ByteArray(20)
+    data[0] = 0x05
+    data[1] = 0x12
+    if (tag == null) {
+        data[10] = 0x01
+    } else {
+        data[2] = 0x40
+        tag.copyInto(data, destinationOffset = 3)
+        data[10] = 0x03
+    }
+    return data
+}
