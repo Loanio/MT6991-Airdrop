@@ -5,6 +5,7 @@ on:
     branches: ["codex/plc110-tx-peer-20261219", main]
     paths:
       - "tools/plc110-protocol/**"
+      - ".github/ksu-module/**"
       - "app/src/main/**"
       - "app/src/test/**"
       - "app/build.gradle.kts"
@@ -78,9 +79,29 @@ jobs:
           done
           [ -n "$run_id" ] || { echo "Matching kernel build did not finish"; exit 1; }
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name airdrop-ace5ultra-kmods --dir "$RUNNER_TEMP/kmods"
-          unzip -p "$RUNNER_TEMP/kmods/airdrop-ace5ultra-kmods.zip" module-artifacts/wonder.ko > "$RUNNER_TEMP/plc110-wonder.ko"
-          test -s "$RUNNER_TEMP/plc110-wonder.ko"
-          echo "PLC110_WONDER_KO=$RUNNER_TEMP/plc110-wonder.ko" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/kmods/raw" "$RUNNER_TEMP/kmods/stripped"
+          unzip -q "$RUNNER_TEMP/kmods/airdrop-ace5ultra-kmods.zip" -d "$RUNNER_TEMP/kmods/raw"
+          strip="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          for name in cfg80211 mac80211 wlan_drv_gen4m_6991_6653-wondertap wonder mtk_wonder_dev; do
+            "$strip" --strip-debug -o "$RUNNER_TEMP/kmods/stripped/$name.ko" \
+              "$RUNNER_TEMP/kmods/raw/module-artifacts/$name.ko"
+          done
+          echo "PLC110_WONDER_KO=$RUNNER_TEMP/kmods/stripped/wonder.ko" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: false
+      - name: Package matching KernelSU preinit module
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s .github/ksu-module/tests -v
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+            -o "$RUNNER_TEMP/plc110-bind-gzip" .github/ksu-module/preinit/bind-gzip.go
+          python3 .github/ksu-module/package_plc110_ksu.py \
+            --template .github/ksu-module --modules "$RUNNER_TEMP/kmods/stripped" \
+            --helper "$RUNNER_TEMP/plc110-bind-gzip" --radio app/src/main/assets/radio-mt6991.zip \
+            --output "$RUNNER_TEMP/plc110-ksu-v148.zip"
       - name: Test package validation
         run: python3 -m unittest discover -s tools/plc110-protocol/tests -v
       - name: Check PLC110 session script syntax
@@ -110,6 +131,7 @@ jobs:
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             ${{ runner.temp }}/plc110/
+            ${{ runner.temp }}/plc110-ksu-v148.zip
           if-no-files-found: error
           retention-days: 14
 

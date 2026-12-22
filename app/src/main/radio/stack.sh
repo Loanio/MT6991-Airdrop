@@ -45,6 +45,14 @@ remove_awdl() {
 }
 
 load_shim() {
+    # New provider modules import the WLAN descriptor directly.
+    if grep -a -q "depends=$VENDOR" "$KO/mtk_wonder_dev.ko" 2>/dev/null; then
+        insmod "$KO/mtk_wonder_dev.ko" 2>>"$LOG" || {
+            log "direct Wonder provider load failed"; return 4;
+        }
+        log "direct Wonder provider loaded"
+        return 0
+    fi
     [ "$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)" != 0 ] &&
         echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null
     sym=$(awk -v m="[$VENDOR]" '$3=="dhd_wonder_priv" && $4==m {print $1; exit}' /proc/kallsyms 2>/dev/null)
