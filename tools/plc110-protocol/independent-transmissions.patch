@@ -1,0 +1,144 @@
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -373,6 +373,38 @@
+         s
+     }
+ 
++    /// Builds an independent link frame for the same IPv6 packets.
++    ///
++    /// Each copy gets new MAC and AWDL sequence numbers so a receiver can
++    /// accept it even if an earlier frame was discarded after link reception.
++    ///
++    /// @param original The data frame to copy.
++    /// @return A newly sequenced frame, or None for an unsupported frame.
++    pub fn repeat_data(&mut self, original: &Frame) -> Option<Frame> {
++        let Received::Data { header, amsdu, body } = frame::parse(&original.bytes).ok()? else {
++            return None;
++        };
++        if original.to.is_multicast() || header.src != self.cfg.addr || header.dst != original.to {
++            return None;
++        }
++        let msdus = frame::msdus(&header, amsdu, body).ok()?;
++        if msdus.is_empty() || msdus.iter().any(|m|
++            m.src != self.cfg.addr || m.dst != original.to || m.ethertype != 0x86dd)
++        {
++            return None;
++        }
++        let seq = self.next_seq();
++        let awdl_seq = self.awdl_seq;
++        self.awdl_seq = self.awdl_seq.wrapping_add(msdus.len() as u16);
++        let bytes = if amsdu {
++            let packets: Vec<&[u8]> = msdus.iter().map(|m| m.payload).collect();
++            frame::amsdu_frame(self.cfg.addr, original.to, seq, awdl_seq, &packets)
++        } else {
++            frame::data_frame(self.cfg.addr, original.to, seq, awdl_seq, msdus[0].payload)
++        };
++        Some(Frame { bytes, to: original.to, rate: original.rate, no_ack: original.no_ack })
++    }
++
+     fn fixed(&self) -> bool {
+         self.cfg.radio.presence == Presence::Fixed
+     }
+@@ -1052,3 +1084,44 @@
+         assert_eq!(node.unicast.len(), UNICAST_QUEUE);
+     }
+ }
++
++
++#[cfg(test)]
++mod repeat_data_tests {
++    use super::*;
++
++    /// Verifies independent copies retain their packets and advance both sequences.
++    #[test]
++    fn repeats_single_and_aggregated_data() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let peer = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut node = Node::new(Config::new(local, "PLC110", RadioConstraints {
++            channel: Channel(6), presence: Presence::Fixed,
++        }), Time(0));
++        let packet = [0x60; 40];
++        let other = [0x60; 48];
++        let single = Frame { bytes: frame::data_frame(local, peer, 20, 30, &packet),
++            to: peer, rate: TxRate::BASIC, no_ack: true };
++        let first = node.repeat_data(&single).unwrap();
++        let second = node.repeat_data(&single).unwrap();
++        assert_ne!(&first.bytes[22..24], &second.bytes[22..24]);
++        assert_ne!(&first.bytes[36..38], &second.bytes[36..38]);
++        for copy in [&first, &second] {
++            let Received::Data { header, amsdu, body } = frame::parse(&copy.bytes).unwrap() else { panic!("data required") };
++            assert!(!amsdu);
++            assert_eq!(frame::msdus(&header, amsdu, body).unwrap()[0].payload, &packet);
++            assert_eq!(copy.bytes[1] & 0x08, 0);
++        }
++        let aggregate = Frame { bytes: frame::amsdu_frame(local, peer, 21, 31, &[&packet, &other]),
++            ..single.clone() };
++        let copy = node.repeat_data(&aggregate).unwrap();
++        let Received::Data { header, amsdu, body } = frame::parse(&copy.bytes).unwrap() else { panic!("data required") };
++        assert!(amsdu);
++        let packets = frame::msdus(&header, amsdu, body).unwrap();
++        assert_eq!(packets[0].payload, &packet);
++        assert_eq!(packets[1].payload, &other);
++        let mut invalid = single;
++        invalid.bytes.truncate(2);
++        assert!(node.repeat_data(&invalid).is_none());
++    }
++}
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -51,18 +51,16 @@
+     remaining: u8,
+ }
+ 
+-/// Builds a retry without changing the original sequence number.
++/// Selects a unicast data frame for independent transmission.
+ ///
+ /// @param frame The original frame.
+-/// @return The retry, or None for frames that should not be copied.
++/// @return The frame to copy, or None for frames that should not be copied.
+ fn copy_frame(frame: &Frame) -> Option<Frame> {
+-    if frame.to.is_multicast() || frame.is_action() || frame.bytes.len() < 24
++    if !frame.no_ack || frame.to.is_multicast() || frame.is_action() || frame.bytes.len() < 24
+         || frame.bytes[0] & 0x0c != 0x08 {
+         return None;
+     }
+-    let mut copy = frame.clone();
+-    copy.bytes[1] |= 0x08;
+-    Some(copy)
++    Some(frame.clone())
+ }
+ 
+ /// Computes the delay imposed by the peer's slot and the injection schedule.
+@@ -376,7 +374,11 @@
+             transmission_wait(now, copy.ready, self.next_unicast, node.send_wait(copy.frame.to, now)) == Some(0));
+         if let Some(index) = ready_copy {
+             let mut copy = self.copies.remove(index).expect("copy exists");
+-            match self.air.send(copy.frame.clone()) {
++            let Some(frame) = self.node.repeat_data(&copy.frame) else {
++                self.tx.dropped += 1;
++                return;
++            };
++            match self.air.send(frame) {
+                 Ok(()) => {
+                     self.tx.copies += 1;
+                     if copy.remaining > 1 {
+@@ -559,14 +561,16 @@
+     use super::*;
+ 
+     #[test]
+-    fn copies_preserve_sequence_and_only_repeat_unicast_data() {
++    fn copies_only_repeat_unicast_data_without_acknowledgements() {
+         let mut bytes = alloc::vec![0; 24];
+         bytes[0] = 0x08;
+         let frame = Frame { bytes, to: MacAddr([2, 0, 0, 0, 0, 1]),
+             rate: crate::rate::TxRate::BASIC, no_ack: true };
+         let copy = copy_frame(&frame).unwrap();
+-        assert_eq!(copy.bytes[1], frame.bytes[1] | 0x08);
+-        assert_eq!(&copy.bytes[2..], &frame.bytes[2..]);
++        assert_eq!(copy.bytes, frame.bytes);
++        let mut acknowledged = frame.clone();
++        acknowledged.no_ack = false;
++        assert!(copy_frame(&acknowledged).is_none());
+         let mut multicast = frame.clone();
+         multicast.to = MacAddr::BROADCAST;
+         assert!(copy_frame(&multicast).is_none());

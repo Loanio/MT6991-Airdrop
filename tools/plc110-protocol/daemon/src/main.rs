@@ -81,7 +81,7 @@ fn sender_config(identity: &Identity) -> SendConfig {
     config
 }
 
-/// Configures the PLC110 radio to request acknowledgements for unicast frames.
+/// Configures the PLC110 radio for scheduled unicast copies.
 ///
 /// @param address The local AWDL address.
 /// @param channel The active radio channel.
@@ -89,9 +89,9 @@ fn sender_config(identity: &Identity) -> SendConfig {
 fn radio_config(address: MacAddr, channel: u8) -> Config {
     let radio = RadioConstraints { channel: Channel(channel), presence: Presence::Fixed };
     let mut config = Config::new(address, "PLC110", radio);
-    // The MediaTek injection path reports socket acceptance without delivery.
-    // Request radio acknowledgements so the driver can retry unicast frames.
-    config.no_ack = false;
+    // Fixed-channel hardware retries can outlive the peer's availability slot.
+    // The driver schedules independent copies while the peer is present.
+    config.no_ack = true;
     config.rssi_threshold = None;
     config.neighbour_echo = false;
     config
@@ -1284,11 +1284,11 @@ mod tests {
         server.join().unwrap();
     }
 
-    /// Verifies the PLC110 requests unicast acknowledgements on a fixed channel.
+    /// Verifies the PLC110 uses scheduled copies on a fixed channel.
     #[test]
-    fn plc110_requests_unicast_acknowledgements() {
+    fn plc110_schedules_unicast_copies() {
         let config = super::radio_config("02:00:00:00:00:01".parse().unwrap(), 6);
-        assert!(!config.no_ack);
+        assert!(config.no_ack);
         assert_eq!(config.radio.presence, owly_awdl::Presence::Fixed);
         assert_eq!(config.radio.channel.0, 6);
         assert_eq!(config.rssi_threshold, None);
