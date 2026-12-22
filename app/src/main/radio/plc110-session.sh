@@ -6,6 +6,11 @@ mkdir -p "$S"
 
 case "${1:-}" in
     prepare)
+        # @brief Do not start the project radio while cellular transport is unavailable.
+        if ! timeout 8 sh "$D/bin/plc110-cellular-health.sh"; then
+            echo "PLC110 cellular transport unavailable"
+            exit 78
+        fi
         channel=${PLC110_RADIO_CHANNEL:-}
         case "$channel" in
             6|44|149) ;;

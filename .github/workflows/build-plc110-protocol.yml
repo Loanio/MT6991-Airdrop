@@ -86,6 +86,7 @@ jobs:
       - name: Check PLC110 session script syntax
         run: |
           bash -n app/src/main/radio/plc110-session.sh
+          bash -n app/src/main/radio/plc110-cellular-health.sh
           bash -n app/src/main/radio/stack.sh
           bash -n app/src/main/radio/install.sh
       - name: Build protocol service

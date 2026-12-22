@@ -274,6 +274,51 @@ fn ensure_neighbor(mac: MacAddr, recent: &mut HashMap<MacAddr, (Instant, bool)>)
     verified
 }
 
+/// Stops sessions after sustained cellular transport failures, including during channel scans.
+struct CellularGuard {
+    failures: u8,
+    check: Option<JoinHandle<bool>>,
+    next_check: Instant,
+}
+
+impl Default for CellularGuard {
+    fn default() -> Self {
+        Self { failures: 0, check: None, next_check: Instant::now() + Duration::from_secs(10) }
+    }
+}
+
+impl CellularGuard {
+    /// Record a transport check and report whether the failure threshold was reached.
+    fn observe(&mut self, ready: bool) -> bool {
+        self.failures = if ready { 0 } else { self.failures.saturating_add(1) };
+        self.failures >= 3
+    }
+
+    /// Poll a bounded background check without blocking protocol processing.
+    async fn failed(&mut self) -> bool {
+        if self.check.as_ref().is_some_and(|check| check.is_finished()) {
+            let check = self.check.take().expect("completed cellular check");
+            let ready = check.await.unwrap_or(false);
+            self.next_check = Instant::now() + Duration::from_secs(10);
+            if self.observe(ready) {
+                return true;
+            }
+        }
+        if self.check.is_none() && Instant::now() >= self.next_check {
+            self.check = Some(tokio::task::spawn_blocking(check_cellular_transport));
+        }
+        false
+    }
+}
+
+/// Check the transport in a bounded worker without blocking protocol processing.
+fn check_cellular_transport() -> bool {
+    Command::new("timeout")
+        .args(["8", "sh", "/data/adb/o13/bin/plc110-cellular-health.sh"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 struct Session {
     channel: u8,
     native: Native,
@@ -610,6 +655,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut error = String::new();
     let mut retry_after = Instant::now();
     let mut radio_gate = RadioStartGate::default();
+    let mut cellular_guard = CellularGuard::default();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
@@ -844,12 +890,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 let mut switch_to = None;
+                if !wanted {
+                    cellular_guard = CellularGuard::default();
+                }
+                let cellular_failed = session.is_some() && cellular_guard.failed().await;
                 if let Some(s) = session.as_ref() {
-                    if s.native.failed().borrow().is_some() {
+                    if cellular_failed || s.native.failed().borrow().is_some() {
+                        let reason = if cellular_failed { "Cellular transport unavailable" } else { "Radio stopped" };
                         for (_, task) in discovery_in_flight.drain() { task.abort(); }
                         for (mac, task) in sends.drain() {
                             task.abort();
-                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Radio stopped"}));
+                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":reason}));
                         }
                         peers.clear();
                         peer_endpoints.clear();
@@ -861,7 +912,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(s) = session.take() { s.stop(); }
                         neighbors.clear();
                         radio_gate.block();
-                        error = "Radio stopped".into();
+                        error = reason.into();
                         emit(&events, status(false, &error));
                         continue;
                     }
@@ -970,6 +1021,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    use super::CellularGuard;
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
 
     #[test]
@@ -1187,6 +1239,19 @@ mod tests {
         assert!(!neighbor_is_permanent("fe80::548b:9bff:fecd:ef FAILED", host));
         assert!(!neighbor_is_permanent("fe80::548b:9bff:fecd:ef lladdr 56:8b:9b:cd:00:ee PERMANENT", host));
         assert!(!neighbor_is_permanent("fe80::548b:9bff:fecd:ef lladdr 56:8b:9b:cd:00:ef STALE", host));
+    }
+
+    #[test]
+    fn cellular_guard_requires_consecutive_failures() {
+        let mut guard = CellularGuard::default();
+        assert!(!guard.observe(false));
+        assert!(!guard.observe(false));
+        assert!(!guard.observe(true));
+        assert!(!guard.observe(false));
+        assert!(!guard.observe(false));
+        assert!(guard.observe(false));
+        assert!(guard.observe(false));
+        assert!(!guard.observe(true));
     }
 
     #[test]
