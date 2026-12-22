@@ -6,9 +6,9 @@ plc110_cellular_ready() {
     [ "$(getprop init.svc.vendor.ril-daemon-mtk)" = running ] || return 1
     plc110_sim=$(getprop gsm.sim.state)
     case ",$plc110_sim," in
+        *,UNKNOWN,*|*,NOT_READY,*|*,CARD_IO_ERROR,*|*,CARD_RESTRICTED,*|,,) return 1 ;;
         *,READY,*|*,LOADED,*) ;;
-        *,UNKNOWN,*|*,NOT_READY,*|,,) return 1 ;;
-        *,ABSENT,*|*,PIN_REQUIRED,*|*,PUK_REQUIRED,*|*,NETWORK_LOCKED,*|*,CARD_IO_ERROR,*|*,CARD_RESTRICTED,*) return 0 ;;
+        *,ABSENT,*|*,PIN_REQUIRED,*|*,PUK_REQUIRED,*|*,NETWORK_LOCKED,*) return 0 ;;
         *) return 1 ;;
     esac
     case "$(settings get global airplane_mode_on 2>/dev/null)" in

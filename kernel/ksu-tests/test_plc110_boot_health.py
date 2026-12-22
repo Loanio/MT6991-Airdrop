@@ -51,7 +51,8 @@ plc110_cellular_ready
 
     def test_radio_and_sim_initialization(self):
         """Wait for the RIL and for SIM initialization."""
-        for sim in ("", "UNKNOWN,ABSENT", "NOT_READY,ABSENT", "UNRECOGNIZED"):
+        for sim in ("", "UNKNOWN,ABSENT", "NOT_READY,ABSENT", "CARD_IO_ERROR,ABSENT",
+                    "CARD_RESTRICTED,ABSENT", "LOADED,CARD_IO_ERROR", "UNRECOGNIZED"):
             with self.subTest(sim=sim):
                 self.assertFalse(self.check(sim=sim))
         self.assertFalse(self.check(ril="stopped"))
@@ -59,7 +60,7 @@ plc110_cellular_ready
     def test_unavailable_sim_or_airplane_mode(self):
         """Allow boot when registration cannot be checked by design."""
         for sim in ("ABSENT,ABSENT", "PIN_REQUIRED,ABSENT", "PUK_REQUIRED,ABSENT",
-                    "NETWORK_LOCKED,ABSENT", "CARD_IO_ERROR,ABSENT", "CARD_RESTRICTED,ABSENT"):
+                    "NETWORK_LOCKED,ABSENT"):
             with self.subTest(sim=sim):
                 self.assertTrue(self.check(sim=sim, registry=""))
         self.assertTrue(self.check(airplane="1", registry=""))
