@@ -21,6 +21,7 @@ use owly_airdrop::proto::{
 use owly_awdl::{Channel, Config, MacAddr, PeerInfo, Presence, RadioConstraints};
 use owly_radio::native::Native;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -33,6 +34,24 @@ const INBOX: &str = "/storage/emulated/0/Download/Owly";
 const OUTGOING: &str = "/data/user/0/com.owly.android/cache/outgoing";
 const SESSION_SCRIPT: &str = "/data/adb/o13/bin/plc110-session.sh";
 const SOCKET: &[u8] = b"owly-android";
+/// Formats the SHA-256 fingerprint of the certificate used by the AirDrop listener.
+fn certificate_fingerprint(der: &[u8]) -> String {
+    Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect()
+}
+
+/// Derives the stable DNS-SD instance and sender ID from the certificate fingerprint.
+fn service_id(fingerprint: &str) -> String {
+    fingerprint.chars().take(12).collect::<String>().to_ascii_lowercase()
+}
+
+/// Builds a sender configuration tied to the advertised device identity.
+fn sender_config(identity: &Identity) -> SendConfig {
+    let id = service_id(&certificate_fingerprint(identity.certificate_der()));
+    let mut config = SendConfig::new("PLC110", id);
+    config.model_name = "OnePlus Ace 5 Ultra".into();
+    config
+}
+
 /// Returns whether a peer discovery probe can start without overlapping another probe.
 fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool, refused: bool) -> bool {
     !refused && !in_flight
@@ -223,11 +242,14 @@ impl Session {
             config.model_name = "OnePlus Ace 5 Ultra".into();
             let socket = SocketAddrV6::new(addr.link_local(), 8771, 0, index);
             let (receiver, mut events) = Receiver::bind(socket, &identity, Options::new(config, INBOX.into())).await?;
+            let fingerprint = certificate_fingerprint(identity.certificate_der());
+            let id = service_id(&fingerprint);
             let registration = Mdns::new(index).with_burst(Some(Burst {
                 count: 4, interval: Duration::from_millis(100), pause: Duration::from_secs(1),
             })).register(Service {
-                instance: "504c43313130".into(), host: "plc110".into(),
+                instance: id.clone(), host: format!("plc110-{id}"),
                 port: 8771, addr: addr.link_local(), flags: 0x089,
+                certificate_hash: Some(fingerprint),
             }).await?;
             let receiver_task = tokio::spawn(receiver.run());
             let receive_internal = internal.clone();
@@ -412,9 +434,6 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
                    flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
-    let mut config = SendConfig::new("PLC110", "504c43313130");
-    config.model_name = "OnePlus Ace 5 Ultra".into();
-    config.ask_timeout = Duration::from_secs(90);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let progress_events = events.clone();
     let progress_mac = mac.clone();
@@ -433,7 +452,11 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
         Err(io::Error::new(io::ErrorKind::TimedOut, "AWDL peer did not become valid"))
     } else if !ensure_neighbor(address, &mut HashMap::new()) {
         Err(io::Error::other("AWDL neighbor is unavailable"))
-    } else { match Sender::new(config) {
+    } else { match Identity::load_or_generate(Path::new(STATE)).and_then(|identity| {
+        let mut config = sender_config(&identity);
+        config.ask_timeout = Duration::from_secs(90);
+        Sender::with_client_identity(config, Some(&identity))
+    }) {
         Ok(sender) => {
             // The share sheet already discovered this peer. Repeating /Discover here races the
             // background probe and can time out before the transfer reaches /Ask.
@@ -447,7 +470,7 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
     let (state, error) = match result {
         Ok(Outcome::Delivered) => ("delivered", String::new()),
         Ok(Outcome::Declined) => ("declined", String::new()),
-        Ok(other) => ("failed", format!("{other:?}")),
+        Ok(Outcome::Failed(error)) => ("failed", error),
         Err(error) => ("failed", error.to_string()),
     };
     eprintln!("PLC110 send {state}: {error}");
@@ -756,9 +779,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let addr = SocketAddrV6::new(address.link_local(), port, 0, s.native.index);
                             let tx = internal_tx.clone();
                             let task = tokio::spawn(async move {
-                                let mut config = SendConfig::new("PLC110", "504c43313130");
-                                config.model_name = "OnePlus Ace 5 Ultra".into();
-                                match Sender::new(config) {
+                                match Identity::load_or_generate(Path::new(STATE))
+                                    .and_then(|identity| Sender::new(sender_config(&identity))) {
                                     Ok(sender) => match sender.discover(addr).await {
                                         Ok(Some(found)) => {
                                             eprintln!("PLC110 discovered {mac}:{port}");
@@ -829,6 +851,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn derives_identity_from_certificate() {
+        let fingerprint = super::certificate_fingerprint(b"abc");
+        assert_eq!(fingerprint, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD");
+        assert_eq!(super::service_id(&fingerprint), "ba7816bf8f01");
+        let identity = super::Identity::generate().unwrap();
+        let config = super::sender_config(&identity);
+        assert_eq!(config.sender_id, super::service_id(&super::certificate_fingerprint(identity.certificate_der())));
+        assert_eq!(config.model_name, "OnePlus Ace 5 Ultra");
+    }
 
     #[test]
     fn preserves_receiver_capabilities_after_browsing_stops() {

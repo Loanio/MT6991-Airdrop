@@ -193,6 +193,8 @@ async fn sender_emits_native_http_fields() {
     std::fs::write(&source, [0x5a; 64]).unwrap();
 
     let identity = Identity::generate().unwrap();
+    let client_identity = Identity::generate().unwrap();
+    let client_certificate = client_identity.certificate_der().to_vec();
     let config = tls::server_config(&identity).unwrap();
     let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
     let SocketAddr::V6(address) = listener.local_addr().unwrap() else { panic!("IPv6 listener required") };
@@ -211,6 +213,7 @@ async fn sender_emits_native_http_fields() {
         let mut discovery = accept_tls(&listener, config.clone());
         let (head, body) = read_request(&mut discovery);
         check_head(&head, "/Discover", address);
+        assert!(discovery.conn.peer_certificates().is_none());
         assert!(body.starts_with(b"bplist00"));
         for field in ["SenderComputerName", "SenderModelName", "SenderID", "PLC110", "OnePlus Ace 5 Ultra", "504c43313130"] {
             assert!(body.windows(field.len()).any(|bytes| bytes == field.as_bytes()), "missing {field}");
@@ -221,6 +224,8 @@ async fn sender_emits_native_http_fields() {
         let mut transfer = accept_tls(&listener, config);
         let (head, _) = read_request(&mut transfer);
         check_head(&head, "/Ask", address);
+        let certificates = transfer.conn.peer_certificates().expect("transfer presents a client certificate");
+        assert_eq!(certificates[0].as_ref(), client_certificate.as_slice());
         respond(&mut transfer, reply);
         let (head, body) = read_request(&mut transfer);
         check_head(&head, "/Upload", address);
@@ -232,9 +237,10 @@ async fn sender_emits_native_http_fields() {
 
     let mut config = SendConfig::new("PLC110", "504c43313130");
     config.model_name = "OnePlus Ace 5 Ultra".into();
-    let sender = Sender::new(config).unwrap();
+    let discovery = Sender::new(config.clone()).unwrap();
+    let sender = Sender::with_client_identity(config, Some(&client_identity)).unwrap();
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        let discovered = sender.discover(address).await.unwrap().unwrap();
+        let discovered = discovery.discover(address).await.unwrap().unwrap();
         assert_eq!(discovered.computer_name, "Test receiver");
         sender.send(address, &Payload::Files(vec![source]), 0, None).await.unwrap()
     }).await.expect("wire test finishes");

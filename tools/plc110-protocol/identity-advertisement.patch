@@ -1,0 +1,250 @@
+diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
+index 962c633..68f80fa 100644
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -76,9 +76,7 @@ impl Sender {
+         Self::with_client_identity(config, None)
+     }
+ 
+-    /// A sender that presents a client certificate, which Apple senders
+-    /// don't (TLS-3). For tests.
+-    #[doc(hidden)]
++    /// Creates a sender that can present the device identity when the peer requests it.
+     pub fn with_client_identity(config: Config, identity: Option<&Identity>) -> io::Result<Self> {
+         Ok(Sender {
+             config,
+@@ -195,10 +193,11 @@ impl Sender {
+             }
+             tokio::select! {
+                 read = tls.read(&mut buf), if !eof => match read {
+-                    Ok(0) | Err(_) => {
++                    Ok(0) => {
+                         eof = true;
+                         transfer.receive_eof();
+                     }
++                    Err(error) => return Err(io::Error::new(error.kind(), format!("TLS response read: {error}"))),
+                     Ok(n) => transfer.receive(&buf[..n]),
+                 },
+                 () = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => {
+diff --git a/crates/owly-airdrop/src/driver/tls.rs b/crates/owly-airdrop/src/driver/tls.rs
+index 5c03b95..2936b30 100644
+--- a/crates/owly-airdrop/src/driver/tls.rs
++++ b/crates/owly-airdrop/src/driver/tls.rs
+@@ -97,6 +97,11 @@ impl Identity {
+         }
+     }
+ 
++    /// Returns the DER certificate presented by this identity.
++    pub fn certificate_der(&self) -> &[u8] {
++        self.cert.as_ref()
++    }
++
+     fn key(&self) -> PrivateKeyDer<'static> {
+         PrivateKeyDer::Pkcs8(self.key.clone_key())
+     }
+diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/proto/mdns.rs
+index f0cc257..2bd8608 100644
+--- a/crates/owly-airdrop/src/proto/mdns.rs
++++ b/crates/owly-airdrop/src/proto/mdns.rs
+@@ -422,6 +422,8 @@ pub struct Service {
+     /// The interface's link-local address.
+     pub addr: Ipv6Addr,
+     pub flags: u32,
++    /// Uppercase SHA-256 fingerprint of the certificate served by this endpoint.
++    pub certificate_hash: Option<String>,
+ }
+ 
+ impl Service {
+@@ -430,6 +432,11 @@ impl Service {
+     pub fn records(&self) -> Vec<Record> {
+         let instance = Name::instance(&self.instance);
+         let host = Name::host(&self.host);
++        let mut txt = Vec::new();
++        if let Some(hash) = &self.certificate_hash {
++            txt.push(format!("h={hash}").into_bytes());
++        }
++        txt.push(format!("flags={}", self.flags).into_bytes());
+         vec![
+             Record {
+                 name: Name::service(),
+@@ -455,7 +462,7 @@ impl Service {
+                 rtype: rtype::TXT,
+                 cache_flush: true,
+                 ttl: OTHER_TTL,
+-                data: RData::Txt(vec![format!("flags={}", self.flags).into_bytes()]),
++                data: RData::Txt(txt),
+             },
+             Record {
+                 name: host,
+@@ -959,6 +966,7 @@ mod tests {
+             port: 8770,
+             addr: "fe80::1".parse().unwrap(),
+             flags: RECEIVER_FLAGS,
++            certificate_hash: None,
+         }
+     }
+ 
+@@ -969,6 +977,23 @@ mod tests {
+         assert_eq!(Message::decode(&message.encode()).unwrap(), message);
+     }
+ 
++    #[test]
++    fn publishes_certificate_fingerprint_in_all_responses() {
++        let mut service = service();
++        service.certificate_hash = Some("A1B2".into());
++        let expected = RData::Txt(vec![b"h=A1B2".to_vec(), b"flags=137".to_vec()]);
++        assert_eq!(service.records()[2].data, expected);
++        for bytes in [service.announcement(), service.goodbye()] {
++            assert_eq!(Message::decode(&bytes).unwrap().answers[2].data, expected);
++        }
++        let query = Message {
++            questions: vec![Question { name: Name::instance(&service.instance), qtype: rtype::TXT, unicast: false }],
++            ..Message::default()
++        };
++        let reply = service.answer(&query, false).unwrap();
++        assert_eq!(Message::decode(&reply.message).unwrap().answers[0].data, expected);
++    }
++
+     #[test]
+     fn decodes_compressed_names() {
+         // A PTR answer whose target points back at the question's name.
+diff --git a/crates/owly-airdrop/src/proto/sender.rs b/crates/owly-airdrop/src/proto/sender.rs
+index ef8f229..eb85557 100644
+--- a/crates/owly-airdrop/src/proto/sender.rs
++++ b/crates/owly-airdrop/src/proto/sender.rs
+@@ -300,7 +300,7 @@ impl ResponseReader {
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum Outcome {
+     Delivered,
+-    /// The receiver said no, or didn't answer in time (ASK-1).
++    /// The receiver explicitly refused the offer (ASK-1).
+     Declined,
+     Failed(String),
+ }
+@@ -386,7 +386,7 @@ impl Transfer {
+         match self.reader.receive(data) {
+             Ok(Some(response)) => self.response(response),
+             Ok(None) => {}
+-            Err(e) => self.finish(self.failure(e.to_string())),
++            Err(e) => self.finish(Outcome::Failed(e.to_string())),
+         }
+     }
+ 
+@@ -396,14 +396,13 @@ impl Transfer {
+         }
+         match self.reader.receive_eof() {
+             Ok(response) => self.response(response),
+-            Err(e) => self.finish(self.failure(e.to_string())),
++            Err(e) => self.finish(Outcome::Failed(e.to_string())),
+         }
+     }
+ 
+     pub fn timeout(&mut self) {
+         match self.state {
+-            // ASK-2a: an unanswered `/Ask` is a decline.
+-            State::Asking => self.finish(Outcome::Declined),
++            State::Asking => self.finish(Outcome::Failed("/Ask timed out".into())),
+             State::Uploading | State::AwaitingResult => {
+                 self.finish(Outcome::Failed("timed out".into()))
+             }
+@@ -420,15 +419,6 @@ impl Transfer {
+         }
+     }
+ 
+-    /// A failure while asking is a decline, whatever caused it (ASK-1).
+-    fn failure(&self, reason: String) -> Outcome {
+-        if self.state == State::Asking {
+-            Outcome::Declined
+-        } else {
+-            Outcome::Failed(reason)
+-        }
+-    }
+-
+     fn response(&mut self, response: Response) {
+         match self.state {
+             State::Asking if response.status == 200 => {
+@@ -448,7 +438,8 @@ impl Transfer {
+                     )));
+                 }
+             }
+-            State::Asking => self.finish(Outcome::Declined),
++            State::Asking if matches!(response.status, 401 | 403) => self.finish(Outcome::Declined),
++            State::Asking => self.finish(Outcome::Failed(format!("/Ask returned {}", response.status))),
+             // A receiver may answer before the body is all sent, typically
+             // to refuse it.
+             State::Uploading | State::AwaitingResult if response.status == 200 => {
+@@ -552,22 +543,24 @@ mod tests {
+         );
+     }
+ 
+-    // spec: ASK-1
+     #[test]
+-    fn anything_but_200_is_a_decline() {
++    fn distinguishes_refusal_from_transport_failure() {
+         let config = Config::new("Test", "0123456789ab");
+-        for reply in [response(403, b""), response(500, b"")] {
++        for status in [401, 403] {
+             let mut t = Transfer::new(&config, "ID", &file_offer(), Some((Compressor::Gzip, 10)));
+             drain(&mut t);
+-            t.receive(&reply);
++            t.receive(&response(status, b""));
+             assert_eq!(drain(&mut t).last(), Some(&Action::Done(Outcome::Declined)));
+         }
+         let mut t = Transfer::new(&config, "ID", &file_offer(), Some((Compressor::Gzip, 10)));
++        t.receive(&response(500, b""));
++        assert_eq!(drain(&mut t).last(), Some(&Action::Done(Outcome::Failed("/Ask returned 500".into()))));
++        let mut t = Transfer::new(&config, "ID", &file_offer(), Some((Compressor::Gzip, 10)));
+         t.receive_eof();
+-        assert_eq!(drain(&mut t).last(), Some(&Action::Done(Outcome::Declined)));
++        assert!(matches!(drain(&mut t).last(), Some(Action::Done(Outcome::Failed(_)))));
+         let mut t = Transfer::new(&config, "ID", &file_offer(), Some((Compressor::Gzip, 10)));
+         t.timeout();
+-        assert_eq!(drain(&mut t).last(), Some(&Action::Done(Outcome::Declined)));
++        assert_eq!(drain(&mut t).last(), Some(&Action::Done(Outcome::Failed("/Ask timed out".into()))));
+     }
+ 
+     // spec: ASK-2a
+diff --git a/crates/owly-airdrop/tests/loopback.rs b/crates/owly-airdrop/tests/loopback.rs
+index 47bd677..6163529 100644
+--- a/crates/owly-airdrop/tests/loopback.rs
++++ b/crates/owly-airdrop/tests/loopback.rs
+@@ -602,6 +602,7 @@ veth_test! {
+             port: PORT,
+             addr: veth.b.addr,
+             flags: RECEIVER_FLAGS,
++            certificate_hash: None,
+         };
+         let _registration = Mdns::new(veth.b.index).register(service).await.unwrap();
+         let mut browse = Mdns::new(veth.a.index).browse().await.unwrap();
+@@ -645,6 +646,7 @@ veth_test! {
+             port: PORT,
+             addr: veth.b.addr,
+             flags: RECEIVER_FLAGS,
++            certificate_hash: None,
+         };
+         let start = Instant::now();
+         let _registration = Mdns::new(veth.b.index)
+diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
+index 471c2f7..6ce8769 100644
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -621,6 +621,7 @@ async fn run_receiver(
+             port,
+             addr: iface.addr,
+             flags,
++            certificate_hash: None,
+         };
+         Some(
+             Mdns::new(iface.index)
+diff --git a/fuzz/fuzz_targets/mdns.rs b/fuzz/fuzz_targets/mdns.rs
+index 730bde3..f6b8304 100644
+--- a/fuzz/fuzz_targets/mdns.rs
++++ b/fuzz/fuzz_targets/mdns.rs
+@@ -19,6 +19,7 @@ fuzz_target!(|data: &[u8]| {
+         port: 8770,
+         addr: "fe80::1".parse().unwrap(),
+         flags: 0x89,
++        certificate_hash: None,
+     };
+     let _ = service.answer(&message, data.len() % 2 == 0);
+ });
