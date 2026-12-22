@@ -21,6 +21,7 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           bash tools/plc110-protocol/prepare-owly.sh "$work/owly"
           cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-awdl --features driver --lib driver::tests
+          cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-awdl --features driver,plc110-data-probe --lib driver::tests
           cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-awdl --features driver --lib repeat_data_tests
           cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-awdl --features driver,plc110-data-probe --lib airtime_tests
           cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-radio --lib monitor_tests
