@@ -1,0 +1,48 @@
+--- a/crates/owly-awdl/src/tlv.rs
++++ b/crates/owly-awdl/src/tlv.rs
+@@ -445,7 +445,10 @@
+         v.le16(0);
+         v.le16(ht.capabilities);
+         v.u8(ht.ampdu_params);
+-        v.u8(ht.rx_mcs as u8);
++        // The wire format includes at least two MCS bytes.
++        let mask = ht.rx_mcs.to_le_bytes();
++        let width = if ht.rx_mcs > u16::MAX as u32 { 4 } else { 2 };
++        v.extend_from_slice(&mask[..width]);
+         v.le16(0);
+     });
+ }
+@@ -567,6 +570,21 @@
+         assert_eq!(kinds, vec![4, 5, 18, 24, 6, 7, 12, 21]);
+         let psf = Advert::parse(&psf).unwrap();
+         assert_eq!((psf.name, psf.ht), (None, Some(HtCapabilities::ONE_STREAM)));
++    }
++
++    #[test]
++    fn ht_capabilities_preserve_the_mcs_mask_on_the_wire() {
++        for mask in [0xff, 0xffff, 0x8001_00ff] {
++            let ht = HtCapabilities { rx_mcs: mask, ..HtCapabilities::ONE_STREAM };
++            let mut encoded = Vec::new();
++            put_ht_capabilities(&mut encoded, &ht);
++            let value = tlvs(&encoded).next().unwrap().unwrap().value;
++            assert_eq!(value.len(), if mask > u16::MAX as u32 { 11 } else { 9 });
++            assert_eq!(HtCapabilities::parse(value).unwrap(), ht);
++            if mask == 0xff {
++                assert_eq!(value, &[0x00, 0x00, 0xce, 0x11, 0x1b, 0xff, 0x00, 0x00, 0x00]);
++            }
++        }
+     }
+ 
+     #[test]
+@@ -574,9 +592,9 @@
+         let body = own_frame(true);
+         let lens: Vec<usize> = tlvs(&body).map(|t| t.unwrap().value.len()).collect();
+         // sync 33 + sequence 38 + 2, election 21, sequence 38 + 3,
+-        // election v2 40, service 9, HT 8, ARPA 4 + name, data path 15,
++        // election v2 40, service 9, HT 9, ARPA 4 + name, data path 15,
+         // version 2.
+-        assert_eq!(lens, vec![73, 21, 41, 40, 9, 8, 8, 15, 2]);
++        assert_eq!(lens, vec![73, 21, 41, 40, 9, 9, 8, 15, 2]);
+     }
+ 
+     // spec: AWDL-5

@@ -39,5 +39,53 @@ class WonderInstallTests(unittest.TestCase):
         self.assertIn('cp -f "$KSU_MODULE/kernel/mtk_wonder_dev.ko" "$STAGE/kernel/mtk_wonder_dev.ko"', source)
 
 
+class RadioReadyTests(unittest.TestCase):
+    """Check the provider guard without touching the device."""
+
+    def test_running_provider_prerequisites(self):
+        """Require both modules, the running provider, its symbol and the CCCI guard."""
+        script = (ROOT / 'app/src/main/radio/plc110-radio-ready.sh').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            modules = root / 'modules'
+            symbols = root / 'kallsyms'
+            ready = root / 'ready'
+            shim = root / 'shim.ko'
+            wonder = root / 'wonder.ko'
+            script = (script.replace('/proc/modules', str(modules))
+                      .replace('/proc/kallsyms', str(symbols))
+                      .replace('/sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready', str(ready)))
+            path = root / 'ready.sh'
+            path.write_text(script)
+            def status():
+                return subprocess.run(['sh', str(path), str(shim), str(wonder)],
+                                      capture_output=True).returncode
+            self.assertEqual(status(), 78)
+            shim.write_bytes(b'shim')
+            wonder.write_bytes(b'wonder')
+            self.assertEqual(status(), 78)
+            modules.write_text('wlan_drv_gen4m_6991_6653 1 0 - Live 0x0\n')
+            self.assertEqual(status(), 78)
+            ready.write_text('Y\n')
+            self.assertEqual(status(), 78)
+            symbols.write_text('00000000 T dhd_wonder_priv [other_module]\n')
+            self.assertEqual(status(), 78)
+            symbols.write_text('00000000 T dhd_wonder_priv [wlan_drv_gen4m_6991_6653]\n')
+            self.assertEqual(status(), 0)
+            ready.write_text('N\n')
+            self.assertEqual(status(), 78)
+
+    def test_install_and_session_check_before_starting(self):
+        """Reject an unavailable provider before stopping or starting the radio."""
+        installer = INSTALLER.read_text()
+        session = (ROOT / 'app/src/main/radio/plc110-session.sh').read_text()
+        package = (ROOT / 'app/src/main/radio/package-mt6991.py').read_text()
+        self.assertLess(installer.index('sh "$STAGE/bin/plc110-radio-ready.sh"'),
+                        installer.index('STOPPED=1'))
+        self.assertLess(session.index('sh "$D/bin/plc110-radio-ready.sh"'),
+                        session.index('sh "$D/bin/stack.sh" up'))
+        self.assertIn('"plc110-radio-ready.sh"', package)
+
+
 if __name__ == '__main__':
     unittest.main()

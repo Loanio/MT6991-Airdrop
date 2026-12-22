@@ -207,7 +207,18 @@ fn script(action: &str, channel: Option<u8>, address: Option<MacAddr>) -> io::Re
         command.env("PLC110_AWDL_ADDRESS", address.to_string());
     }
     let result = command.status()?;
-    if result.success() { Ok(()) } else { Err(io::Error::other(format!("session {action}: {result}"))) }
+    if result.success() {
+        Ok(())
+    } else if result.code() == Some(78) {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("session {action}: {result}")))
+    } else {
+        Err(io::Error::other(format!("session {action}: {result}")))
+    }
+}
+
+/// Reports whether the radio configuration requires intervention before another attempt.
+fn is_radio_configuration_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::Unsupported)
 }
 
 /// Checks that the requested link-layer address is pinned on the AWDL interface.
@@ -255,7 +266,9 @@ impl Session {
         let identity = Identity::load_or_generate(Path::new(STATE))?;
         let address = awdl_address(identity.certificate_der());
         if let Err(error) = script("prepare", Some(channel), Some(address)) {
-            let _ = script("down", None, None);
+            if !is_radio_configuration_error(&error) {
+                let _ = script("down", None, None);
+            }
             return Err(error.into());
         }
         let result = Self::open(internal, channel, identity, address).await;
@@ -569,6 +582,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut preferred_channel = 6;
     let mut error = String::new();
     let mut retry_after = Instant::now();
+    let mut radio_blocked = false;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
@@ -763,7 +777,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             _ = tick.tick() => {
                 let wanted = Path::new(ENABLED).exists();
-                if wanted && session.is_none() && Instant::now() >= retry_after {
+                if !wanted { radio_blocked = false; }
+                if wanted && !radio_blocked && session.is_none() && Instant::now() >= retry_after {
                     let channel = scan_channel.take().unwrap_or_else(|| {
                         preferred_channel = configured_channel();
                         preferred_channel
@@ -778,7 +793,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Err(e) => {
                             error = e.to_string();
                             eprintln!("PLC110 session: {error}");
-                            retry_after = Instant::now() + Duration::from_secs(15);
+                            radio_blocked = is_radio_configuration_error(e.as_ref());
+                            if !radio_blocked { retry_after = Instant::now() + Duration::from_secs(15); }
                             emit(&events, status(false, &error));
                         }
                     }
@@ -928,6 +944,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn distinguishes_radio_configuration_errors() {
+        let unsupported = std::io::Error::new(std::io::ErrorKind::Unsupported, "missing provider");
+        let transient = std::io::Error::other("temporary failure");
+        assert!(super::is_radio_configuration_error(&unsupported));
+        assert!(!super::is_radio_configuration_error(&transient));
+    }
 
     #[test]
     fn removes_only_the_failed_receiver_endpoint() {

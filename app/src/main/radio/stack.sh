@@ -275,6 +275,7 @@ do_up() {
             rc=$?
         fi
         log "attempt $attempt failed (rc=$rc)"
+        [ "$rc" != 4 ] || return 78
         [ "$rc" != 11 ] || return "$rc"
         attempt=$((attempt + 1))
         [ "$attempt" -le 3 ] && { sleep 3; do_down >/dev/null 2>&1; sleep 2; }

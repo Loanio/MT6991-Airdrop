@@ -90,8 +90,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.45-mt6991",
-        "versionCode=145",
+        "version=1.0.46-mt6991",
+        "versionCode=146",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -179,7 +179,7 @@ def main() -> None:
             for entry in old.infolist():
                 if entry.filename in {
                     "bin/plc110-owly", "bin/plc110-speed-vcmd",
-                    "bin/plc110-service.sh", "bin/plc110-session.sh",
+                    "bin/plc110-service.sh", "bin/plc110-session.sh", "bin/plc110-radio-ready.sh",
                     "licenses/owly-mit.txt",
                 }:
                     continue
@@ -223,7 +223,7 @@ def main() -> None:
                 info = ZipInfo("bin/" + name)
                 info.external_attr = 0o755 << 16
                 new.writestr(info, data, compress_type=ZIP_DEFLATED)
-            for name in ("plc110-service.sh", "plc110-session.sh"):
+            for name in ("plc110-service.sh", "plc110-session.sh", "plc110-radio-ready.sh"):
                 info = ZipInfo("bin/" + name)
                 info.external_attr = 0o755 << 16
                 new.writestr(info, strip_hash_comments((source / name).read_bytes()), compress_type=ZIP_DEFLATED)

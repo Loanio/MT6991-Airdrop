@@ -103,7 +103,8 @@ unzip -oq "$ZIP" -d "$STAGE" || exit 1
 chmod 755 "$STAGE/owly" "$STAGE/service.sh" "$STAGE/bin/"* || exit 1
 if [ "$(getprop ro.product.model)" = PLC110 ]; then
     [ -s "$STAGE/bin/plc110-owly" ] && [ -s "$STAGE/bin/plc110-speed-vcmd" ] &&
-        [ -f "$STAGE/bin/plc110-service.sh" ] && [ -f "$STAGE/bin/plc110-session.sh" ] || exit 1
+        [ -f "$STAGE/bin/plc110-service.sh" ] && [ -f "$STAGE/bin/plc110-session.sh" ] &&
+        [ -f "$STAGE/bin/plc110-radio-ready.sh" ] || exit 1
     cp -f "$STAGE/bin/plc110-owly" "$STAGE/owly" || exit 1
     chmod 755 "$STAGE/owly" "$STAGE/bin/plc110-owly" "$STAGE/bin/plc110-speed-vcmd" || exit 1
     KSU_MODULE=""
@@ -126,6 +127,8 @@ if [ "$(getprop ro.product.model)" = PLC110 ]; then
     plc110_wonder_is_compatible "$STAGE/kernel/wonder.ko" ||
         { echo "PLC110 bundled Wonder module lacks the AWDL identity parameter"; exit 1; }
     cp -f "$KSU_MODULE/kernel/mtk_wonder_dev.ko" "$STAGE/kernel/mtk_wonder_dev.ko" || exit 1
+    # Check the running provider before stopping or replacing the installation.
+    sh "$STAGE/bin/plc110-radio-ready.sh" "$STAGE/kernel/mtk_wonder_dev.ko" "$STAGE/kernel/wonder.ko" || exit 1
     if [ -s "$KSU_MODULE/radio/owly_coex.ko" ]; then
         cp -f "$KSU_MODULE/radio/owly_coex.ko" "$STAGE/owly_coex.ko" || exit 1
         [ ! -d "$STAGE/profiles/6" ] || cp -f "$KSU_MODULE/radio/owly_coex.ko" "$STAGE/profiles/6/owly_coex.ko" || exit 1
