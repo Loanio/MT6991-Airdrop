@@ -154,6 +154,11 @@ fn scan_protected(discovering: bool, displayed: usize, inbound: usize,
     (discovering && displayed > 0) || inbound > 0 || sends > 0 || pending > 0 || receiving > 0
 }
 
+/// Returns whether an idle share sheet should start another social-channel scan.
+fn restart_share_scan(share_scan: bool, idle: bool, remaining: u8) -> bool {
+    share_scan && idle && remaining == 0
+}
+
 /// Limits background channel scans to one per BLE wake interval.
 fn ble_wake_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(90))
@@ -1031,6 +1036,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // Preserve confirmed activity and let existing probes finish.
                     let idle = !protected && s.peers.borrow().is_empty()
                         && services.is_empty() && discovery_in_flight.is_empty();
+                    if restart_share_scan(scan_share, idle, scan_remaining) {
+                        scan_remaining = 3;
+                        scan_since = Some(now);
+                    }
                     if scan_remaining > 0 {
                         if protected {
                             scan_since = Some(now);
@@ -1237,6 +1246,17 @@ mod tests {
         assert_eq!(super::receiver_flags(&services, other, 8770), None);
         services.insert("receiver".into(), (mac, 8770, 0x089));
         assert_eq!(super::receiver_flags(&services, mac, 8770), Some(0x089));
+    }
+
+    #[test]
+    fn repeats_share_scans_only_when_idle() {
+        for share in [false, true] {
+            for idle in [false, true] {
+                for remaining in [0, 1, 3] {
+                    assert_eq!(super::restart_share_scan(share, idle, remaining), share && idle && remaining == 0);
+                }
+            }
+        }
     }
 
     #[test]
