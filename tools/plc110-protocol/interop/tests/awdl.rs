@@ -94,8 +94,9 @@ fn data_frames_are_readable_in_both_directions() {
     assert_eq!(packets[0].payload, packet);
 
     let owly = owly_frame::data_frame(MacAddr(ADDRESS), MacAddr(PEER), 12, 34, &packet);
+    let wrapped = with_radiotap(&owly);
     let opa_frame::Inbound::Ipv6 { src: got_src, dst: got_dst, packet: got } =
-        opa_frame::parse(&with_radiotap(&owly)).unwrap() else { panic!("expected IPv6") };
+        opa_frame::parse(&wrapped).unwrap() else { panic!("expected IPv6") };
     assert_eq!((got_src, got_dst), (src, dst));
     assert_eq!(got, packet);
 }
