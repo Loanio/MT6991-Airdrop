@@ -1,0 +1,22 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -56,7 +56,8 @@
+ /// @param frame The original frame.
+ /// @return The retry, or None for frames that should not be copied.
+ fn copy_frame(frame: &Frame) -> Option<Frame> {
+-    if frame.to.is_multicast() || frame.is_action() || frame.bytes.len() < 24
++    // The radio already retries frames that request an acknowledgement.
++    if !frame.no_ack || frame.to.is_multicast() || frame.is_action() || frame.bytes.len() < 24
+         || frame.bytes[0] & 0x0c != 0x08 {
+         return None;
+     }
+@@ -567,6 +568,9 @@
+         let copy = copy_frame(&frame).unwrap();
+         assert_eq!(copy.bytes[1], frame.bytes[1] | 0x08);
+         assert_eq!(&copy.bytes[2..], &frame.bytes[2..]);
++        let mut acknowledged = frame.clone();
++        acknowledged.no_ack = false;
++        assert!(copy_frame(&acknowledged).is_none());
+         let mut multicast = frame.clone();
+         multicast.to = MacAddr::BROADCAST;
+         assert!(copy_frame(&multicast).is_none());

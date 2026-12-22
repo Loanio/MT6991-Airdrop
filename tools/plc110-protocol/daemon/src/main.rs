@@ -81,6 +81,22 @@ fn sender_config(identity: &Identity) -> SendConfig {
     config
 }
 
+/// Configures the PLC110 radio to request acknowledgements for unicast frames.
+///
+/// @param address The local AWDL address.
+/// @param channel The active radio channel.
+/// @return The radio configuration for the PLC110.
+fn radio_config(address: MacAddr, channel: u8) -> Config {
+    let radio = RadioConstraints { channel: Channel(channel), presence: Presence::Fixed };
+    let mut config = Config::new(address, "PLC110", radio);
+    // The MediaTek injection path reports socket acceptance without delivery.
+    // Request radio acknowledgements so the driver can retry unicast frames.
+    config.no_ack = false;
+    config.rssi_threshold = None;
+    config.neighbour_echo = false;
+    config
+}
+
 /// Creates an anonymous TLS 1.2 sender for discovery and file transfers.
 ///
 /// @param identity The persistent identity used to name the advertised service.
@@ -436,10 +452,7 @@ impl Session {
         if addr != address {
             return Err(io::Error::other(format!("WonderTap address {addr} differs from {address}")).into());
         }
-        let radio = RadioConstraints { channel: Channel(channel), presence: Presence::Fixed };
-        let mut config = Config::new(addr, "PLC110", radio);
-        config.rssi_threshold = None;
-        config.neighbour_echo = false;
+        let mut config = radio_config(addr, channel);
         config.service_update_index = service_index(Path::new(STATE))?;
         let fingerprint = certificate_fingerprint(identity.certificate_der());
         let id = service_id(&fingerprint);
@@ -1269,6 +1282,17 @@ mod tests {
         let seen = Instant::now() - Duration::from_secs(4);
         assert_eq!(sender.send_from_discovery(address, &payload, 0, None, seen).await.unwrap(), Outcome::Declined);
         server.join().unwrap();
+    }
+
+    /// Verifies the PLC110 requests unicast acknowledgements on a fixed channel.
+    #[test]
+    fn plc110_requests_unicast_acknowledgements() {
+        let config = super::radio_config("02:00:00:00:00:01".parse().unwrap(), 6);
+        assert!(!config.no_ack);
+        assert_eq!(config.radio.presence, owly_awdl::Presence::Fixed);
+        assert_eq!(config.radio.channel.0, 6);
+        assert_eq!(config.rssi_threshold, None);
+        assert!(!config.neighbour_echo);
     }
 
     use super::CellularGuard;
