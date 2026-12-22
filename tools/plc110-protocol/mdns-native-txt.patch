@@ -1,0 +1,140 @@
+diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/proto/mdns.rs
+--- a/crates/owly-airdrop/src/proto/mdns.rs
++++ b/crates/owly-airdrop/src/proto/mdns.rs
+@@ -489,6 +489,8 @@
+     pub flags: u32,
+     /// Uppercase SHA-256 fingerprint of the certificate served by this endpoint.
+     pub certificate_hash: Option<String>,
++    /// Optional device model advertised to AirDrop peers.
++    pub model: Option<String>,
+ }
+ 
+ impl Service {
+@@ -501,6 +503,10 @@
+         if let Some(hash) = &self.certificate_hash {
+             txt.push(format!("h={hash}").into_bytes());
+         }
++        if let Some(model) = &self.model {
++            txt.push(format!("model={model}").into_bytes());
++        }
++        txt.push(format!("fl={}", self.flags).into_bytes());
+         txt.push(format!("flags={}", self.flags).into_bytes());
+         vec![
+             Record {
+@@ -875,16 +881,14 @@
+                     let Some(label) = r.name.instance_label() else {
+                         continue;
+                     };
+-                    let flags = strings
+-                        .iter()
+-                        .find_map(|s| {
+-                            std::str::from_utf8(s)
+-                                .ok()?
+-                                .strip_prefix("flags=")?
+-                                .parse()
+-                                .ok()
++                    // Some peers use the older `fl` spelling. Prefer the
++                    // current spelling when both are present.
++                    let value = |prefix: &str| {
++                        strings.iter().find_map(|s| {
++                            std::str::from_utf8(s).ok()?.strip_prefix(prefix)?.parse().ok()
+                         })
+-                        .unwrap_or(0);
++                    };
++                    let flags = value("flags=").or_else(|| value("fl=")).unwrap_or(0);
+                     if let Some(i) = self.instance(label) {
+                         i.txt = Some(Cached {
+                             value: flags,
+@@ -986,7 +990,7 @@
+         ]);
+         let service = Service {
+             instance: "123456abcdef".into(), host: "plc110".into(), port: 8771,
+-            addr: "fe80::1".parse().unwrap(), flags: 0x089, certificate_hash: Some("ABCD".into()),
++            addr: "fe80::1".parse().unwrap(), flags: 0x089, certificate_hash: Some("ABCD".into()), model: None,
+         };
+         let records = service.records();
+         let responses = service.awdl_responses();
+@@ -1102,6 +1106,7 @@
+             addr: "fe80::1".parse().unwrap(),
+             flags: RECEIVER_FLAGS,
+             certificate_hash: None,
++            model: None,
+         }
+     }
+ 
+@@ -1116,7 +1121,11 @@
+     fn publishes_certificate_fingerprint_in_all_responses() {
+         let mut service = service();
+         service.certificate_hash = Some("A1B2".into());
+-        let expected = RData::Txt(vec![b"h=A1B2".to_vec(), b"flags=137".to_vec()]);
++        service.model = Some("OnePlus Ace 5 Ultra".into());
++        let expected = RData::Txt(vec![
++            b"h=A1B2".to_vec(), b"model=OnePlus Ace 5 Ultra".to_vec(),
++            b"fl=137".to_vec(), b"flags=137".to_vec(),
++        ]);
+         assert_eq!(service.records()[2].data, expected);
+         for bytes in [service.announcement(), service.goodbye()] {
+             assert_eq!(Message::decode(&bytes).unwrap().answers[2].data, expected);
+@@ -1165,7 +1174,7 @@
+         assert!(
+             matches!(&records[1].data, RData::Srv { port: 8770, target, .. } if target.to_string() == "owly-3fa9c01b22de.local.")
+         );
+-        assert_eq!(records[2].data, RData::Txt(vec![b"flags=137".to_vec()]));
++        assert_eq!(records[2].data, RData::Txt(vec![b"fl=137".to_vec(), b"flags=137".to_vec()]));
+         assert_eq!(records[3].data, RData::Aaaa("fe80::1".parse().unwrap()));
+         assert_ne!(
+             RECEIVER_FLAGS & (SUPPORTS_PIPELINING | SUPPORTS_MIXED_TYPES),
+@@ -1241,6 +1250,23 @@
+         assert_eq!(b.poll_event(), None);
+         b.on_timer(start + Duration::from_secs(2));
+         assert_eq!(b.poll_event(), Some(BrowseEvent::Lost(s.instance)));
++    }
++
++    #[test]
++    fn browser_accepts_legacy_flags_and_prefers_current_spelling() {
++        let now = Instant::now();
++        for (strings, expected) in [
++            (vec![b"fl=137".to_vec()], 137),
++            (vec![b"fl=137".to_vec(), b"flags=42".to_vec()], 42),
++            (vec![b"flags=invalid".to_vec(), b"fl=137".to_vec()], 137),
++            (vec![b"fl=invalid".to_vec()], 0),
++        ] {
++            let mut records = service().records();
++            records[2].data = RData::Txt(strings);
++            let mut browser = Browser::new(now);
++            browser.handle(&Message { response: true, answers: records, ..Message::default() }, now);
++            assert!(matches!(browser.poll_event(), Some(BrowseEvent::Found(peer)) if peer.flags == expected));
++        }
+     }
+ 
+     // spec: NET-2, SEC-11
+diff --git a/crates/owly-airdrop/tests/loopback.rs b/crates/owly-airdrop/tests/loopback.rs
+--- a/crates/owly-airdrop/tests/loopback.rs
++++ b/crates/owly-airdrop/tests/loopback.rs
+@@ -603,6 +603,7 @@
+             addr: veth.b.addr,
+             flags: RECEIVER_FLAGS,
+             certificate_hash: None,
++            model: None,
+         };
+         let _registration = Mdns::new(veth.b.index).register(service).await.unwrap();
+         let mut browse = Mdns::new(veth.a.index).browse().await.unwrap();
+@@ -647,6 +648,7 @@
+             addr: veth.b.addr,
+             flags: RECEIVER_FLAGS,
+             certificate_hash: None,
++            model: None,
+         };
+         let start = Instant::now();
+         let _registration = Mdns::new(veth.b.index)
+diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -622,6 +622,7 @@
+             addr: iface.addr,
+             flags,
+             certificate_hash: None,
++            model: None,
+         };
+         Some(
+             Mdns::new(iface.index)

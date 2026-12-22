@@ -368,6 +368,7 @@ impl Session {
             instance: id.clone(), host: format!("plc110-{id}"),
             port: 8771, addr: addr.link_local(), flags: 0x089,
             certificate_hash: Some(fingerprint),
+            model: Some("OnePlus Ace 5 Ultra".into()),
         };
         config.service_responses = service.awdl_responses();
         let (peers, peer_rx) = watch::channel(Vec::new());
