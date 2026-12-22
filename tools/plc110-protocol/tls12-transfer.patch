@@ -1,0 +1,22 @@
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -84,6 +84,19 @@
+ impl Sender {
+     pub fn new(config: Config) -> io::Result<Self> {
+         Self::with_client_identity(config, None)
++    }
++
++    /// Creates an anonymous sender whose TLS 1.2 handshake is confirmed by the server.
++    ///
++    /// TLS 1.2 confirms the server handshake before sending application data.
++    /// An observed PLC110 transfer reached client-side TLS completion while
++    /// the Mac remained in its server-side handshake.
++    ///
++    /// @param config The sender identity and transfer timeouts.
++    /// @return The sender or a TLS configuration error.
++    pub fn for_transfer(config: Config) -> io::Result<Self> {
++        let tls = tls::client_config_with_versions(None, &[&tls::rustls::version::TLS12])?;
++        Ok(Sender { config, connector: TlsConnector::from(tls) })
+     }
+ 
+     /// Creates a sender that can present the device identity when the peer requests it.

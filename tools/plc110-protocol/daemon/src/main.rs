@@ -88,7 +88,7 @@ fn sender_config(identity: &Identity) -> SendConfig {
 fn outbound_sender(identity: &Identity) -> io::Result<Sender> {
     let mut config = sender_config(identity);
     config.ask_timeout = Duration::from_secs(90);
-    Sender::new(config)
+    Sender::for_transfer(config)
 }
 
 /// Returns whether a peer discovery probe can start after the retry and refusal cooldowns.
@@ -1068,9 +1068,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    /// Verifies that an outbound offer does not present the device certificate.
+    /// Verifies the TLS version and anonymous identity of an outbound offer.
     #[tokio::test]
-    async fn outbound_offer_uses_anonymous_tls() {
+    async fn outbound_offer_uses_anonymous_tls12() {
         use std::io::{Read, Write};
         use std::net::{SocketAddr, TcpListener};
         use std::time::Duration;
@@ -1094,14 +1094,15 @@ mod tests {
             let size = stream.read(&mut request).unwrap();
             assert!(request[..size].starts_with(b"POST /Ask "));
             let has_certificate = stream.conn.peer_certificates().is_some();
+            let version = stream.conn.protocol_version();
             stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
             stream.flush().unwrap();
-            has_certificate
+            (has_certificate, version)
         });
         let sender = super::outbound_sender(&identity).unwrap();
         let payload = Payload::Urls(vec!["https://example.com".into()]);
         assert_eq!(sender.send(address, &payload, 0, None).await.unwrap(), Outcome::Declined);
-        assert!(!server.join().unwrap());
+        assert_eq!(server.join().unwrap(), (false, Some(rustls::ProtocolVersion::TLSv1_2)));
     }
 
     use super::CellularGuard;
