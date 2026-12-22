@@ -1,0 +1,16 @@
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -203,10 +203,9 @@
+         let mut archive = archive.map(|(file, _)| tokio::fs::File::from_std(file));
+ 
+         if discovered_at.is_some_and(|at| discovery_needs_refresh(at, SeenAt::now())) {
+-            // Discovery has its own anonymous TLS connection. The transfer
+-            // connection below presents the persistent client identity.
+-            let discovery = Sender::new(self.config.clone())?;
+-            if discovery.discover(addr).await?.is_none() {
++            // Refresh using the same TLS policy as the transfer. The offer
++            // still opens a separate connection after discovery completes.
++            if self.discover(addr).await?.is_none() {
+                 return Err(io::Error::new(io::ErrorKind::NotConnected, "Receiver no longer answers discovery"));
+             }
+             eprintln!("PLC110 protocol receiver discovery refreshed");

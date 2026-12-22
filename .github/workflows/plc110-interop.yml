@@ -22,5 +22,12 @@ jobs:
           bash tools/plc110-protocol/prepare-owly.sh "$work/owly"
           cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-awdl --features driver --lib driver::tests
           cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-radio --lib monitor_tests
+      - name: Test PLC110 protocol service
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          bash tools/plc110-protocol/prepare-owly.sh "$work/owly"
+          cp -R tools/plc110-protocol/daemon "$work/owly/crates/plc110-daemon"
+          cargo test --manifest-path "$work/owly/crates/plc110-daemon/Cargo.toml"
       - name: Test both directions against OPAirDrop
         run: bash tools/plc110-protocol/test-interop.sh

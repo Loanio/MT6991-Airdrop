@@ -656,7 +656,7 @@ fn update_endpoint_flags(endpoints: &mut HashMap<String, PeerEndpoint>, mac: Mac
 
 /// Sends the selected payload using the receiver's advertised capabilities.
 async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
-                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
+                   discovered_at: Instant, flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -681,10 +681,9 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
         outbound_sender(&identity)
     }) {
         Ok(sender) => {
-            // The selected endpoint was already confirmed by discovery. Open the
-            // transfer connection directly while the discovery session is held.
+            // Refresh stale discovery after preparing the archive, before the offer.
             eprintln!("PLC110 transfer opening connection to {addr}");
-            sender.send(addr, &payload, flags, Some(tx.clone())).await
+            sender.send_from_discovery(addr, &payload, flags, Some(tx.clone()), discovered_at).await
         }
         Err(error) => Err(error),
     }};
@@ -815,7 +814,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 continue;
                             }
                         };
-                        let Some(endpoint) = peer_endpoints.get(mac).copied().filter(|_| peers.get(mac).is_some_and(|(_, seen)| endpoint_current(*seen, Instant::now()))) else {
+                        let Some((endpoint, discovered_at)) = peer_endpoints.get(mac).copied()
+                            .zip(peers.get(mac).map(|(_, seen)| *seen))
+                            .filter(|(_, seen)| endpoint_current(*seen, Instant::now())) else {
                             eprintln!("PLC110 send rejected mac={mac}: receiver unavailable (known_peer={} port={:?})",
                                 peers.contains_key(mac), peer_endpoints.get(mac));
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
@@ -834,7 +835,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
                         let flags = endpoint.flags.unwrap_or(0);
                         let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
-                            radio_peers, flags, payload, events.clone(), internal_tx.clone()));
+                            radio_peers, discovered_at, flags, payload, events.clone(), internal_tx.clone()));
                         sends.insert(mac.to_string(), task);
                     },
                     _ => {}
@@ -1220,6 +1221,54 @@ mod tests {
         let payload = Payload::Urls(vec!["https://example.com".into()]);
         assert_eq!(sender.send(address, &payload, 0, None).await.unwrap(), Outcome::Declined);
         assert_eq!(server.join().unwrap(), (false, Some(rustls::ProtocolVersion::TLSv1_2)));
+    }
+
+    /// Verifies a stale discovery is refreshed with TLS 1.2 before a separate offer.
+    #[tokio::test]
+    async fn refreshes_stale_discovery_before_a_separate_offer() {
+        use std::io::{Read, Write};
+        use std::net::{SocketAddr, TcpListener};
+        use std::time::{Duration, Instant};
+        use owly_airdrop::driver::{sender::Payload, tls};
+        use owly_airdrop::proto::{messages::DiscoverResponse, plist, sender::Outcome};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let identity = tls::Identity::generate().unwrap();
+        let server_config = tls::server_config(&identity).unwrap();
+        let listener = TcpListener::bind("[::1]:0").unwrap();
+        let address = match listener.local_addr().unwrap() {
+            SocketAddr::V6(address) => address,
+            _ => panic!("expected an IPv6 listener"),
+        };
+        let server = std::thread::spawn(move || {
+            for expected in [b"POST /Discover ".as_slice(), b"POST /Ask ".as_slice()] {
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let connection = rustls::ServerConnection::new(server_config.clone()).unwrap();
+                let mut stream = rustls::StreamOwned::new(connection, socket);
+                let mut request = [0u8; 4096];
+                let size = stream.read(&mut request).unwrap();
+                assert!(request[..size].starts_with(expected));
+                assert_eq!(stream.conn.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_2));
+                assert!(stream.conn.peer_certificates().is_none());
+                if expected == b"POST /Discover " {
+                    let body = plist::to_bytes(&DiscoverResponse {
+                        receiver_computer_name: Some("Test Mac".into()),
+                        ..Default::default()
+                    }.to_plist());
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+                    stream.write_all(&body).unwrap();
+                } else {
+                    stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+                }
+                stream.flush().unwrap();
+            }
+        });
+        let sender = super::outbound_sender(&identity).unwrap();
+        let payload = Payload::Urls(vec!["https://example.com".into()]);
+        let seen = Instant::now() - Duration::from_secs(4);
+        assert_eq!(sender.send_from_discovery(address, &payload, 0, None, seen).await.unwrap(), Outcome::Declined);
+        server.join().unwrap();
     }
 
     use super::CellularGuard;
