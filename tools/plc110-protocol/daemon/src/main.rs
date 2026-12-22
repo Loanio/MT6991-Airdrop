@@ -162,6 +162,14 @@ fn scan_protected(discovering: bool, displayed: usize, inbound: usize,
     (discovering && displayed > 0) || inbound > 0 || sends > 0 || pending > 0 || receiving > 0
 }
 
+/// Returns whether a probe result belongs to the active radio interface.
+///
+/// @param index The interface index used by the probe.
+/// @param current The active interface index, if any.
+fn probe_current(index: u32, current: Option<u32>) -> bool {
+    current == Some(index)
+}
+
 /// Returns whether a share sheet can start another scan after the previous one.
 fn restart_share_scan(share_scan: bool, available: bool, remaining: u8) -> bool {
     share_scan && available && remaining == 0
@@ -489,11 +497,11 @@ impl Session {
 
 enum Internal {
     Receive(ReceiverEvent),
-    Found(String, u16, String, String),
+    Found(u32, String, u16, String, String),
     ServiceFound(String, MacAddr, u16, u32),
     ServiceLost(String),
-    DiscoveryRefused(MacAddr, u16),
-    DiscoveryFailed(MacAddr, u16),
+    DiscoveryRefused(u32, MacAddr, u16),
+    DiscoveryFailed(u32, MacAddr, u16),
     Finished(String),
 }
 
@@ -858,7 +866,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     receiving.remove(&id);
                     emit(&events, json!({"ev":"failed","id":id,"reason":reason}));
                 }
-                Some(Internal::Found(mac, port, name, model)) => {
+                Some(Internal::Found(index, mac, port, name, model)) if probe_current(index, session.as_ref().map(|s| s.native.index)) => {
                     if let Ok(address) = mac.parse::<MacAddr>() { ensure_neighbor(address, &mut neighbors); }
                     remember_endpoint(&mut peer_endpoints, &services, &mac, port);
                     peers.insert(mac.clone(), (json!({"mac":mac,"name":name,"model":model}), Instant::now()));
@@ -873,7 +881,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         refused.remove(&(mac, port));
                     }
                 }
-                Some(Internal::DiscoveryRefused(mac, port)) => {
+                Some(Internal::DiscoveryRefused(index, mac, port)) if probe_current(index, session.as_ref().map(|s| s.native.index)) => {
                     // A listener may open later in the same session. Back off before probing again.
                     if !services.values().any(|&(peer, service_port, _)| peer == mac && service_port == port) {
                         refused.insert((mac, port), Instant::now());
@@ -884,7 +892,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         send_peers(&events, &peers, discovering);
                     }
                 }
-                Some(Internal::DiscoveryFailed(mac, port)) => {
+                Some(Internal::DiscoveryFailed(index, mac, port)) if probe_current(index, session.as_ref().map(|s| s.native.index)) => {
                     if !sends.contains_key(&mac.to_string())
                         && forget_endpoint(&mut peers, &mut peer_endpoints, mac, port)
                     {
@@ -999,7 +1007,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 continue;
                             }
                             attempted.insert(key, now);
-                            let addr = SocketAddrV6::new(address.link_local(), port, 0, s.native.index);
+                            let probe_index = s.native.index;
+                            let addr = SocketAddrV6::new(address.link_local(), port, 0, probe_index);
                             let tx = internal_tx.clone();
                             let task = tokio::spawn(async move {
                                 match Identity::load_or_generate(Path::new(STATE))
@@ -1008,6 +1017,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         Ok(Some(found)) => {
                                             eprintln!("PLC110 discovered {mac}:{port}");
                                             let _ = tx.send(Internal::Found(
+                                                probe_index,
                                                 mac,
                                                 port,
                                                 found.computer_name,
@@ -1018,10 +1028,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             eprintln!("PLC110 discovery {mac}:{port}: {other:?}");
                                             match discovery_failure(&other) {
                                                 Some(DiscoveryFailure::Refused) => {
-                                                    let _ = tx.send(Internal::DiscoveryRefused(address, port)).await;
+                                                    let _ = tx.send(Internal::DiscoveryRefused(probe_index, address, port)).await;
                                                 }
                                                 Some(DiscoveryFailure::NotAirDrop) => {
-                                                    let _ = tx.send(Internal::DiscoveryFailed(address, port)).await;
+                                                    let _ = tx.send(Internal::DiscoveryFailed(probe_index, address, port)).await;
                                                 }
                                                 // The last successful discovery expires after 45 seconds.
                                                 Some(DiscoveryFailure::Transient) | None => {}
@@ -1068,6 +1078,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     scan_channel = Some(channel);
                     scan_since = None;
+                    // Endpoints and service records belong to the old interface.
+                    peers.clear();
+                    peer_endpoints.clear();
+                    services.clear();
+                    inbound.clear();
+                    refused.clear();
                     attempted.clear();
                     neighbors.clear();
                     retry_after = Instant::now();
@@ -1084,6 +1100,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// Rejects discovery replies from a stopped or replaced interface.
+    #[test]
+    fn probe_results_require_the_current_interface() {
+        assert!(super::probe_current(119, Some(119)));
+        assert!(!super::probe_current(119, Some(120)));
+        assert!(!super::probe_current(119, None));
+    }
+
     /// Verifies that discovery completes a TLS 1.2 handshake before sending its request.
     #[tokio::test]
     async fn discovery_uses_anonymous_tls12() {
