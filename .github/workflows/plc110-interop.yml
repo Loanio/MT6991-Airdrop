@@ -15,5 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Test discovery connection reuse
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          bash tools/plc110-protocol/prepare-owly.sh "$work/owly"
+          cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-airdrop --lib discovery_connection_tests
       - name: Test both directions against OPAirDrop
         run: bash tools/plc110-protocol/test-interop.sh
