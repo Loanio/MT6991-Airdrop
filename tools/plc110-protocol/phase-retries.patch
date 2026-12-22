@@ -109,7 +109,7 @@
 +        let node = Node::new(Config::new(local, "PLC110", crate::RadioConstraints {
 +            channel: crate::Channel(6), presence: crate::Presence::Fixed,
 +        }), Time(0));
-+        let mut frame = Frame { bytes: vec![0; 32], to: MacAddr([2, 0, 0, 0, 0, 2]),
++        let mut frame = Frame { bytes: alloc::vec![0; 32], to: MacAddr([2, 0, 0, 0, 0, 2]),
 +            rate: crate::rate::TxRate::BASIC, no_ack: true };
 +        assert_eq!(copy_delay(&node, &frame, Time(1)), COPY_INTERVAL_US);
 +        frame.bytes.resize(321, 0);
