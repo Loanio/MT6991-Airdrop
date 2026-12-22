@@ -313,26 +313,6 @@ jobs:
           WONDER_DLKM_SYMVERS="$OUT/target/product/canoe/dlkm/lib/modules/Module.symvers"
           mkdir -p "$(dirname "$WONDER_DLKM_SYMVERS")"
           if [ ! -s "$WONDER_DLKM_SYMVERS" ]; then : > "$WONDER_DLKM_SYMVERS"; fi
-          WONDER_BUILD_RC=0
-          make -s -C "$COMMON" O="$OUT" ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- M="$WONDER_SRC" ROOT_DIR="$PLATFORM" COMMON_OUT_DIR="$OUT" modules > "$ART/wonder-build.log" 2>&1 || WONDER_BUILD_RC=$?
-          if [ -s "$ART/wonder-build.log" ]; then tail -n 120 "$ART/wonder-build.log"; fi
-          if [ "$WONDER_BUILD_RC" -ne 0 ]; then
-            echo "::error::Wonder module build failed with exit code $WONDER_BUILD_RC; see wonder-build.log"
-            exit "$WONDER_BUILD_RC"
-          fi
-          WONDER_KO="$(find "$WONDER_SRC" "$OUT" -type f -name wonder.ko -print -quit)"
-          if [ -z "$WONDER_KO" ] || [ ! -s "$WONDER_KO" ]; then
-            echo "::error::Wonder Kbuild returned success without producing wonder.ko"
-            exit 1
-          fi
-          cp "$WONDER_KO" "$ART/wonder.ko"
-          WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$ART/mac80211.symvers")"
-          WONDER_ACTUAL_CRC="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}')"
-          if [ -z "$WONDER_EXPECTED_CRC" ] || [ "$WONDER_ACTUAL_CRC" != "$WONDER_EXPECTED_CRC" ]; then
-            echo "::error::wonder.ko ieee80211_alloc_hw_nm CRC does not match the packaged mac80211 module: wonder=$WONDER_ACTUAL_CRC kernel=$WONDER_EXPECTED_CRC"
-            exit 1
-          fi
-          printf 'WonderTap mac80211 CRC: ieee80211_alloc_hw_nm %s\n' "$WONDER_EXPECTED_CRC" | tee -a "$ART/wlan-build-info.txt"
           unzip -Z1 "$SRC/app/src/main/assets/radio-mt6991.zip" > "$ART/zip-list.txt"
           COEX_PATH="$(grep -E '(^|/)owly_coex\.ko$' "$ART/zip-list.txt" | head -n1 || true)"
           if [ -n "$COEX_PATH" ]; then unzip -p "$SRC/app/src/main/assets/radio-mt6991.zip" "$COEX_PATH" > "$ART/owly_coex-original.ko"; fi
@@ -586,6 +566,23 @@ jobs:
             exit 1
           fi
           printf 'Wonder direct provider import: dhd_wonder_priv %s\n' "$WONDER_CRC" | tee -a "$ART/wlan-build-info.txt"
+          WONDER_EXPECTED_CRC="$(awk -F '\t' '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}' "$ART/mac80211.symvers")"
+          WONDER_ACTUAL_CRC="$(modprobe --show-modversions "$ART/wonder.ko" | awk '$2 == "ieee80211_alloc_hw_nm" {print $1; exit}')"
+          if [ -z "$WONDER_EXPECTED_CRC" ] || [ "$WONDER_ACTUAL_CRC" != "$WONDER_EXPECTED_CRC" ]; then
+            echo "::error::Wonder mac80211 CRC mismatch: wonder=$WONDER_ACTUAL_CRC kernel=$WONDER_EXPECTED_CRC"
+            exit 1
+          fi
+          modprobe --show-modversions "$ART/wonder.ko" > "$ART/wonder-abi-imports.txt"
+          while read -r crc symbol; do
+            [ -n "$symbol" ] || continue
+            rows="$(awk -v sym="$symbol" '$2 == sym {print $1}' "$ART/all.symvers" "$ART/ace5ultra-vendor.symvers" "$ART/ccci-stock-extra.symvers" "$WLAN_SRC/Module.symvers" | sort -u)"
+            if [ -z "$rows" ] || ! grep -Fxq "$crc" <<< "$rows"; then
+              echo "::error::Wonder symbol ABI mismatch: $symbol ($crc)"
+              exit 1
+            fi
+          done < "$ART/wonder-abi-imports.txt"
+          rm -f "$ART/wonder-abi-imports.txt"
+          printf '\n[wonder.ko]\nAll imported symbol CRCs match the built MediaTek and kernel providers.\n' >> "$ART/abi-report.txt"
           rm -f "$ART/wonder-imports.txt"
           sha256sum "$ART/wonder.ko" > "$ART/wonder-SHA256SUMS"
 

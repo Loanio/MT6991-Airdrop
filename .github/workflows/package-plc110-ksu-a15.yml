@@ -6,6 +6,12 @@ on:
     paths:
       - ".github/ksu-module/**"
       - "kernel/ksu-tests/**"
+      - "kernel/patches/**"
+      - "kernel/mtk_wonder_dev/**"
+      - ".github/workflows/build-plc110-kmods.yml"
+      - ".github/workflows/build-plc110-kmods-a15.yml"
+      - ".github/actions/build-kernel/**"
+      - ".github/abi/ace5ultra-vendor.symvers"
       - ".github/workflows/package-plc110-ksu-a15.yml"
   workflow_run:
     workflows: ["Build Ace 5 Ultra Android 15 modules and ABI"]
