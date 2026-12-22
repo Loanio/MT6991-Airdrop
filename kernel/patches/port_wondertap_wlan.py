@@ -343,9 +343,12 @@ static const struct kernel_param_ops plc110_won_count_ops = {
 static atomic64_t plc110_won_rx_mgmt = ATOMIC64_INIT(0);
 static atomic64_t plc110_won_rx_data = ATOMIC64_INIT(0);
 static atomic64_t plc110_won_rx_translated = ATOMIC64_INIT(0);
+/** @brief Count raw data frames routed directly to the Wonder BSS. */
+static atomic64_t plc110_won_rx_routed = ATOMIC64_INIT(0);
 module_param_cb(plc110_won_rx_mgmt, &plc110_won_count_ops, &plc110_won_rx_mgmt, 0444);
 module_param_cb(plc110_won_rx_data, &plc110_won_count_ops, &plc110_won_rx_data, 0444);
 module_param_cb(plc110_won_rx_translated, &plc110_won_count_ops, &plc110_won_rx_translated, 0444);
+module_param_cb(plc110_won_rx_routed, &plc110_won_count_ops, &plc110_won_rx_routed, 0444);
 
 /**
  * @brief Count raw AWDL frames and translated frames while Wonder is active.
@@ -389,6 +392,18 @@ static void plc110_won_count_rx(struct ADAPTER *adapter, struct SW_RFB *rfb,
             "\tplc110_won_count_rx(prAdapter, prSwRfb, " + flag + ");\n"
             "#endif\n"
         ) + source[pos:]
+    # The queue manager can deliver raw data directly through this handler,
+    # bypassing nicRxProcessDataPacket. Count that path separately.
+    handler = re.search(r"\b(?:u_int8_t|uint8_t)\s+nicRxHandleWonPkt\s*\([^;{}]*\)\s*\{", source, re.S)
+    if handler is None:
+        raise SystemExit("Cannot locate Wonder RX routing handler")
+    end = source.index("\n}", handler.end())
+    body = source[handler.end():end]
+    anchor = "\tGLUE_SET_PKT_BSS_IDX(prSwRfb->pvPacket, ucBssIndex);"
+    if body.count(anchor) != 1:
+        raise SystemExit("Unexpected Wonder RX routing layout")
+    body = body.replace(anchor, "\tatomic64_inc(&plc110_won_rx_routed);\n" + anchor, 1)
+    source = source[:handler.end()] + body + source[end:]
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 

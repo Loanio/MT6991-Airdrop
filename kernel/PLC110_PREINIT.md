@@ -13,3 +13,5 @@ Disable the module through KernelSU's module manager or `ksud module disable mt6
 After reboot, verify boot completion, the baseband property, the WLAN interface and the absence of project bind mounts. If the module is disabled, the stock WLAN provider should remain available.
 
 The PLC110 protocol service starts when its own `plc110-enabled` marker is present. The boot entry does not depend on the vendor sharing setting.
+
+The WLAN RX diagnostic exposes `plc110_won_rx_routed` at the direct Wonder data routing handler. The regular `plc110_won_rx_data` counter can miss frames routed before the standard data handler. The counters can overlap and should be read separately.
