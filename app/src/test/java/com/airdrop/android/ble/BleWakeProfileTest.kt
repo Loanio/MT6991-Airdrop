@@ -8,16 +8,15 @@ import org.junit.Test
 
 /** Tests AirDrop wake payloads and advertising phases. */
 class BleWakeProfileTest {
-    /** Discovery alternates versions while transfer and idle keep a single payload. */
+    /** Discovery and transfers retain the same rotating advertisement. */
     @Test fun selectsProfilesAndRotation() {
         assertEquals(BleWakeProfile.IDLE, bleWakeProfile(emptySet()))
         assertEquals(BleWakeProfile.IDLE, bleWakeProfile(setOf("receiver-active")))
         assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("receiver-active", "share-sheet")))
         assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("wake")))
-        assertEquals(BleWakeProfile.TRANSFER, bleWakeProfile(setOf("share-sheet", "send:peer")))
-        assertEquals(BleWakeProfile.TRANSFER, bleWakeProfile(setOf("receiver-active", "transfer:42")))
+        assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("share-sheet", "send:peer")))
+        assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("receiver-active", "transfer:42")))
         assertTrue(shouldRotateBleWake(BleWakeProfile.DISCOVERY))
-        assertFalse(shouldRotateBleWake(BleWakeProfile.TRANSFER))
         assertFalse(shouldRotateBleWake(BleWakeProfile.IDLE))
         assertFalse(shouldRotateBleWake(null))
         assertEquals(1_500L, BLE_WAKE_ROTATION_MS)

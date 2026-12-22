@@ -4,10 +4,9 @@ package com.airdrop.android.ble
 internal enum class BleWakeProfile {
     IDLE,
     DISCOVERY,
-    TRANSFER,
 }
 
-/** Time between version changes while discovering receivers. */
+/** Time between version changes while AirDrop is active. */
 internal const val BLE_WAKE_ROTATION_MS = 1_500L
 
 /**
@@ -17,13 +16,12 @@ internal const val BLE_WAKE_ROTATION_MS = 1_500L
  * @return The profile to apply while these reasons remain active.
  */
 internal fun bleWakeProfile(holds: Set<String>): BleWakeProfile = when {
-    holds.any { it.startsWith("send:") || it.startsWith("transfer:") } -> BleWakeProfile.TRANSFER
     holds.any { it != "receiver-active" } -> BleWakeProfile.DISCOVERY
     else -> BleWakeProfile.IDLE
 }
 
 /**
- * Keeps version alternation active during discovery and quiet during transfers.
+ * Keeps version alternation active while discovering or transferring.
  *
  * @param profile The current advertising profile.
  * @return Whether the version should be alternated.

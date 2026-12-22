@@ -245,7 +245,6 @@ object BleWakeAdvertiser {
     private fun settingsFor(profile: BleWakeProfile): AdvertiseSettings {
         val (mode, power) = when (profile) {
             BleWakeProfile.DISCOVERY -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY to AdvertiseSettings.ADVERTISE_TX_POWER_HIGH
-            BleWakeProfile.TRANSFER -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER to AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW
             BleWakeProfile.IDLE -> AdvertiseSettings.ADVERTISE_MODE_BALANCED to AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM
         }
         return AdvertiseSettings.Builder()
