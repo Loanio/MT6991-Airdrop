@@ -1,0 +1,37 @@
+--- a/crates/owly-awdl/src/frame.rs
++++ b/crates/owly-awdl/src/frame.rs
+@@ -307,15 +307,12 @@
+     out.extend_from_slice(payload);
+ }
+ 
+-/// AWDL-13: a data frame carrying one IPv6 packet.
++/// AWDL-13: a QoS data frame carrying one IPv6 packet on TID 0.
+ pub fn data_frame(src: MacAddr, dst: MacAddr, seq: u16, awdl_seq: u16, packet: &[u8]) -> Vec<u8> {
+-    let mut out = Vec::with_capacity(HEADER_LEN + DATA_HEADER_LEN + packet.len());
+-    if cfg!(feature = "plc110-data-probe") {
+-        put_header(&mut out, fc::QOS_DATA, dst, src, seq);
+-        out.le16(0);
+-    } else {
+-        put_header(&mut out, fc::DATA, dst, src, seq);
+-    }
++    let mut out = Vec::with_capacity(HEADER_LEN + 2 + DATA_HEADER_LEN + packet.len());
++    put_header(&mut out, fc::QOS_DATA, dst, src, seq);
++    // Normal ACK policy, TID 0, and no A-MSDU.
++    out.le16(0);
+     put_msdu(&mut out, awdl_seq, packet);
+     out
+ }
+@@ -394,11 +391,12 @@
+         let frame = data_frame(A, B, 0x123, 7, &packet);
+         #[rustfmt::skip]
+         let golden = vec![
+-            0x08, 0x00, 0x00, 0x00,                         // data, duration 0
++            0x88, 0x00, 0x00, 0x00,                         // QoS data, duration 0
+             0x86, 0x08, 0x04, 0x8a, 0x2b, 0xf4,             // receiver
+             0x02, 0x00, 0x00, 0x00, 0x00, 0x01,             // transmitter
+             0x00, 0x25, 0x00, 0xff, 0x94, 0x73,             // AWDL's BSSID
+             0x30, 0x12,                                     // sequence 0x123
++            0x00, 0x00,                                     // QoS control, TID 0
+             0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2, 0x08, 0x00, // LLC/SNAP, AWDL
+             0x03, 0x04, 0x07, 0x00, 0x00, 0x00, 0x86, 0xdd, // head, seq, pad, IPv6
+             0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3b, 0x40, // the packet
