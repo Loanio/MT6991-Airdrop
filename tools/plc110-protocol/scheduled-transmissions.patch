@@ -251,7 +251,7 @@
  
      #[test]
 +    fn copies_preserve_sequence_and_only_repeat_unicast_data() {
-+        let mut bytes = vec![0; 24];
++        let mut bytes = alloc::vec![0; 24];
 +        bytes[0] = 0x08;
 +        let frame = Frame { bytes, to: MacAddr([2, 0, 0, 0, 0, 1]),
 +            rate: crate::rate::TxRate::BASIC, no_ack: true };
