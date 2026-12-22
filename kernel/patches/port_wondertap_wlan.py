@@ -124,6 +124,64 @@ def disable_wonder_fixed_rate(path: Path) -> None:
         "utf-8", errors="surrogateescape"))
 
 
+
+def defer_wonder_bss_initialization(path: Path) -> None:
+    """Initialize the Wonder BSS only after the requested MAC and BSSID are available."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+
+    def replace_once(text: str, old: str, new: str) -> str:
+        """Replace one known vendor fragment, rejecting unexpected source layouts."""
+        if text.count(old) != 1:
+            raise SystemExit("Unexpected Wonder BSS initialization layout: " + old[:70])
+        return text.replace(old, new, 1)
+
+    source = replace_once(
+        source,
+        "static uint8_t wonFsmInit(struct ADAPTER *prAdapter, uint8_t aucMacAddr[]);",
+        "static uint8_t wonFsmInit(struct ADAPTER *prAdapter, uint8_t aucMacAddr[],\n"
+        "\tconst uint8_t aucBssid[]);",
+    )
+    source = replace_once(
+        source,
+        "static uint8_t wonFsmInit(\n\tstruct ADAPTER *prAdapter,\n\tuint8_t aucMacAddr[])\n{",
+        "static uint8_t wonFsmInit(\n\tstruct ADAPTER *prAdapter,\n\tuint8_t aucMacAddr[],\n"
+        "\tconst uint8_t aucBssid[])\n{",
+    )
+    source = replace_once(
+        source,
+        "\tCOPY_MAC_ADDR(prWonBssInfo->aucOwnMacAddr,\n\t\t      aucMacAddr);",
+        "\tCOPY_MAC_ADDR(prWonBssInfo->aucOwnMacAddr,\n\t\t      aucMacAddr);\n"
+        "\t/* Firmware activation must use the configured AWDL BSSID. */\n"
+        "\tCOPY_MAC_ADDR(prWonBssInfo->aucBSSID, aucBssid);",
+    )
+    source = replace_once(
+        source,
+        "\tif (!IS_BSS_INDEX_WON(prAdapter,\n\t\tprNetDevPriv->ucBssIdx)) {",
+        "\tif (prNetDevPriv->ucBssIdx >= MAX_BSSID_NUM ||\n"
+        "\t    !IS_BSS_INDEX_WON(prAdapter, prNetDevPriv->ucBssIdx)) {",
+    )
+    source = replace_once(
+        source,
+        "\t\tprNetDevPriv->ucBssIdx =\n\t\t\twonFsmInit(prAdapter, aucMacAddr);",
+        "\t\tprNetDevPriv->ucBssIdx =\n\t\t\twonFsmInit(prAdapter, aucMacAddr, params->bssid);\n"
+        "\t\tif (prNetDevPriv->ucBssIdx >= MAX_BSSID_NUM)\n"
+        "\t\t\treturn WONDERTAP_STATUS_FAIL;",
+    )
+    source = replace_once(
+        source,
+        "\tprNetDevPriv->ucBssIdx = wonFsmInit(prAdapter, aucIntfMac);\n"
+        "\tif (prNetDevPriv->ucBssIdx == MAX_BSSID_NUM)\n"
+        '\t\tDBGLOG(WON, ERROR, "wonFsmInit failed.\\n");\n'
+        "\t/* Currently wpasupplicant can't support create interface. */\n"
+        "\t/* so initial the corresponding data structure here. */\n"
+        "\twlanBindBssIdxToNetInterface(\n"
+        "\t\tprGlueInfo,\n\t\tprNetDevPriv->ucBssIdx,\n"
+        "\t\t(void *) prWONInfo->aprRoleHandler);",
+        "\t/* The WonderTap init callback supplies the final MAC and BSSID. */",
+    )
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
 def keep_wonder_bss_on_peer_add(path: Path) -> None:
     """Keep the initialized Wonder BSS when adding an individual peer."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1481,6 +1539,7 @@ def main() -> None:
     disable_wonder_peer_add(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
+    defer_wonder_bss_initialization(base_root / "os/linux/gl_wondertap.c")
     map_wonder_sta_connection(base_root / "nic/nic_uni_cmd_event.c")
     route_wonder_action_frames(base_root / "nic/nic_rx.c")
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
