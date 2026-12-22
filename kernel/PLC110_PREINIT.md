@@ -11,3 +11,5 @@ The vendor sets vendor.all.modules.ready during early-init, before insmod_sh has
 Disable the module through KernelSU's module manager or `ksud module disable mt6991_z_airdrop_wondertap` and check `ksud module preinit status` before rebooting. KernelSU copies enabled preinit resources to metadata for the next boot. Moving the module directory alone can leave the cached preinit action active for one more boot. The boot-pending marker provides an additional fallback when the preceding boot was unconfirmed. Keep the original CCCI provider unchanged.
 
 After reboot, verify boot completion, the baseband property, the WLAN interface and the absence of project bind mounts. If the module is disabled, the stock WLAN provider should remain available.
+
+The PLC110 protocol service starts when its own `plc110-enabled` marker is present. The boot entry does not depend on the vendor sharing setting.

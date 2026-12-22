@@ -103,17 +103,8 @@ if [ "$BOUND" = 1 ]; then
     echo "AirDrop radio modules are overlaid"
 fi
 
-if [ "$(settings get system oshare_state 2>/dev/null)" != 1 ]; then
-    echo "AirDrop is disabled; radio stack will start when enabled in the app"
-    exit 0
-fi
-
+# @brief The PLC110 project marker controls startup independently of vendor sharing settings.
 mkdir -p "$STATE"
-watchdog_pid=$(cat "$STATE/watch.pid" 2>/dev/null)
-if [ -n "$watchdog_pid" ] && [ -r "/proc/$watchdog_pid/cmdline" ] &&
-    tr '\000' ' ' < "/proc/$watchdog_pid/cmdline" 2>/dev/null | grep -Fq "$RADIO/bin/owly-watch.sh"; then
-    touch "$STATE/restart-request"
-fi
 if [ -f "$RADIO/service.sh" ]; then
     setsid sh "$RADIO/service.sh" </dev/null >> "$STATE/ksu-service.log" 2>&1 &
     echo "AirDrop application service launched"

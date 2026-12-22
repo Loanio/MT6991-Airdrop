@@ -92,6 +92,12 @@ class Plc110RadioSafetyTest(unittest.TestCase):
         failure = source[source.index('log "attempt $attempt failed'):source.index('do_down()')]
         self.assertLess(failure.index('return "$rc"'), failure.index('attempt=$((attempt + 1))'))
 
+    def test_boot_uses_project_enable_marker(self):
+        """Start the PLC110 service without depending on vendor sharing settings."""
+        source = (ROOT / ".github/ksu-module/service.sh").read_text()
+        self.assertNotIn("oshare_state", source)
+        self.assertLess(source.index("plc110-enabled"), source.index('setsid sh "$RADIO/service.sh"'))
+
     def test_installer_keeps_global_configuration_for_plc110(self):
         """Guard both global configuration writes and boot entry replacement."""
         source = (RADIO / "install.sh").read_text()
