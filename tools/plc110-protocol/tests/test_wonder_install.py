@@ -51,8 +51,17 @@ class RadioReadyTests(unittest.TestCase):
             symbols = root / 'kallsyms'
             shim = root / 'shim.ko'
             wonder = root / 'wonder.ko'
-            script = (script.replace('/proc/modules', str(modules))
-                      .replace('/proc/kallsyms', str(symbols)))
+            ksu = root / 'ksu'
+            module = ksu / 'mt6991_z_airdrop_wondertap'
+            (module / 'kernel').mkdir(parents=True)
+            (module / 'kernel/mtk_wonder_dev.ko').write_bytes(b'shim')
+            (module / 'kernel/wonder.ko').write_bytes(b'wonder')
+            (module / 'kernel.release').write_text('6.6.89')
+            script = (script.replace('/data/adb/modules', str(ksu))
+                      .replace('/proc/modules', str(modules))
+                      .replace('/proc/kallsyms', str(symbols))
+                      .replace('/sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready',
+                               str(root / 'ccci-marker')))
             path = root / 'ready.sh'
             path.write_text(script)
             def status():
