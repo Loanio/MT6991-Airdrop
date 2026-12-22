@@ -177,11 +177,11 @@ static const char *target_temp_path(const char *target) {
     return 0;
 }
 /**
- * @brief Bind a compressed project provider over its vendor module.
+ * @brief Bind a compressed project provider and load CCCI during early boot.
  *
  * @param argc Argument count.
  * @param argv Source gzip and target module paths.
- * @return Zero after a successful bind.
+ * @return Zero after a successful bind and any required CCCI load.
  */
 int main(int argc, char **argv) {
     if (argc != 3)
@@ -189,14 +189,9 @@ int main(int argc, char **argv) {
     const char *temp_path = target_temp_path(argv[2]);
     if (!temp_path)
         stop("bind-gzip: unsupported WLAN provider target\n");
-    /* The bound CCCI module may be loaded later by the vendor init sequence. */
     int is_ccci = text_equal(argv[2], "/vendor_dlkm/lib/modules/ccci_md_all.ko");
-    if (!is_ccci && !ccci_ready()) {
-        slong marker = sc4(56, AT_FDCWD, (slong)"/dev/airdrop-ccci-bound", O_RDONLY, 0);
-        if (marker < 0)
-            stop("bind-gzip: CCCI callback fix is not ready or bound\n");
-        sc1(57, marker);
-    }
+    if (!is_ccci && !ccci_ready())
+        stop("bind-gzip: CCCI callback fix is not ready\n");
     slong target = sc4(56, AT_FDCWD, (slong)argv[2], O_RDONLY, 0);
     if (target < 0)
         stop("bind-gzip: WLAN target path is unavailable\n");
@@ -246,11 +241,17 @@ int main(int argc, char **argv) {
         stop("bind-gzip: WLAN bind mount failed\n");
     }
     if (is_ccci) {
-        slong marker = sc4(56, AT_FDCWD, (slong)"/dev/airdrop-ccci-bound",
-                           O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (marker < 0 || sc1(57, marker) < 0)
-            stop("bind-gzip: could not mark CCCI provider bound\n");
-        write_text(1, "bind-gzip: CCCI provider bound\n");
+        /* ARM64 finit_module loads the bound provider before vendor init continues. */
+        slong module_fd = sc4(56, AT_FDCWD, (slong)argv[2], O_RDONLY, 0);
+        if (module_fd < 0)
+            stop("bind-gzip: could not open bound CCCI provider\n");
+        slong loaded = sc3(273, module_fd, (slong)"", 0);
+        sc1(57, module_fd);
+        if (loaded < 0 && loaded != -17)
+            stop("bind-gzip: could not load bound CCCI provider\n");
+        if (!ccci_ready())
+            stop("bind-gzip: loaded CCCI provider is not ready\n");
+        write_text(1, "bind-gzip: CCCI provider loaded\n");
     } else {
         write_text(1, "bind-gzip: A15 WLAN provider bound after CCCI readiness check\n");
     }
