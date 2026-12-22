@@ -88,6 +88,24 @@ fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool, r
         && refused_at.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(15))
 }
 
+/// Classifies a failed discovery without discarding a recently verified peer on packet loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiscoveryFailure {
+    Refused,
+    NotAirDrop,
+    Transient,
+}
+
+/// Distinguishes explicit rejection from a transport failure that can be retried later.
+fn discovery_failure<T>(result: &io::Result<Option<T>>) -> Option<DiscoveryFailure> {
+    match result {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(DiscoveryFailure::NotAirDrop),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => Some(DiscoveryFailure::Refused),
+        Err(_) => Some(DiscoveryFailure::Transient),
+    }
+}
+
 /// Selects a preferred AWDL social channel from the connected Wi-Fi band.
 fn channel_for_wifi_frequency(frequency: Option<u32>) -> u8 {
     match frequency {
@@ -957,13 +975,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 found.model_name.unwrap_or_default(),
                                             )).await;
                                         }
-                                        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                                            eprintln!("PLC110 discovery {mac}:{port}: {error}");
-                                            let _ = tx.send(Internal::DiscoveryRefused(address, port)).await;
-                                        }
                                         other => {
                                             eprintln!("PLC110 discovery {mac}:{port}: {other:?}");
-                                            let _ = tx.send(Internal::DiscoveryFailed(address, port)).await;
+                                            match discovery_failure(&other) {
+                                                Some(DiscoveryFailure::Refused) => {
+                                                    let _ = tx.send(Internal::DiscoveryRefused(address, port)).await;
+                                                }
+                                                Some(DiscoveryFailure::NotAirDrop) => {
+                                                    let _ = tx.send(Internal::DiscoveryFailed(address, port)).await;
+                                                }
+                                                // The last successful discovery expires after 45 seconds.
+                                                Some(DiscoveryFailure::Transient) | None => {}
+                                            }
                                         }
                                     },
                                     Err(error) => eprintln!("PLC110 discovery {mac}:{port}: {error}"),
@@ -1021,6 +1044,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::CellularGuard;
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn distinguishes_transient_discovery_from_explicit_rejection() {
+        use super::{discovery_failure, DiscoveryFailure};
+        use std::io::{Error, ErrorKind};
+
+        assert_eq!(discovery_failure(&Ok(Some(()))), None);
+        assert_eq!(discovery_failure::<()>(&Ok(None)), Some(DiscoveryFailure::NotAirDrop));
+        for kind in [ErrorKind::TimedOut, ErrorKind::ConnectionReset, ErrorKind::UnexpectedEof] {
+            assert_eq!(discovery_failure::<()>(&Err(Error::from(kind))), Some(DiscoveryFailure::Transient));
+        }
+        assert_eq!(
+            discovery_failure::<()>(&Err(Error::from(ErrorKind::ConnectionRefused))),
+            Some(DiscoveryFailure::Refused)
+        );
+    }
 
     #[test]
     fn radio_failure_waits_for_an_airdrop_toggle() {
