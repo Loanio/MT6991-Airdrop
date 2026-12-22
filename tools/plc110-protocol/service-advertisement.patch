@@ -87,3 +87,13 @@
      }
  
      // spec: AWDL-4
+--- a/crates/owly-radio/src/capture.rs
++++ b/crates/owly-radio/src/capture.rs
+@@ -301,6 +301,7 @@
+             next_tu: 64,
+             aw_counter: 0,
+             psf_interval_tu: 110,
++            service_update_index: 1,
+             sequence: &seq,
+             election: &e,
+             ht: None,
