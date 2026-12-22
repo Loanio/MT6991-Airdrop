@@ -36,12 +36,14 @@ git -C "$work/owly" apply --check "$here/refresh-discovery.patch"
 git -C "$work/owly" apply "$here/refresh-discovery.patch"
 git -C "$work/owly" apply --check "$here/paced-transmissions.patch"
 git -C "$work/owly" apply "$here/paced-transmissions.patch"
+git -C "$work/owly" apply --check "$here/directed-mdns.patch"
+git -C "$work/owly" apply "$here/directed-mdns.patch"
 cp -R "$here/daemon" "$work/owly/crates/plc110-daemon"
 cp "$here/Cargo.lock" "$work/owly/Cargo.lock"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tool/aarch64-linux-android35-clang"
 export CC_aarch64_linux_android="$tool/aarch64-linux-android35-clang"
 export AR_aarch64_linux_android="$tool/llvm-ar"
-cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-awdl --lib
+cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-awdl --lib --features plc110-directed-mdns
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-radio --lib monitor_tests
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p owly-airdrop --lib
 cargo test --manifest-path "$work/owly/Cargo.toml" --locked -p plc110-daemon
