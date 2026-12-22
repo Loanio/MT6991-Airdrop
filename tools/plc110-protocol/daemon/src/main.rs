@@ -81,6 +81,16 @@ fn sender_config(identity: &Identity) -> SendConfig {
     config
 }
 
+/// Creates an outbound sender without presenting a TLS client certificate.
+///
+/// @param identity The persistent identity used to name the advertised service.
+/// @return The sender or a TLS configuration error.
+fn outbound_sender(identity: &Identity) -> io::Result<Sender> {
+    let mut config = sender_config(identity);
+    config.ask_timeout = Duration::from_secs(90);
+    Sender::new(config)
+}
+
 /// Returns whether a peer discovery probe can start after the retry and refusal cooldowns.
 fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool, refused_at: Option<Instant>) -> bool {
     !in_flight
@@ -628,9 +638,7 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
     } else if !ensure_neighbor(address, &mut HashMap::new()) {
         Err(io::Error::other("AWDL neighbor is unavailable"))
     } else { match Identity::load_or_generate(Path::new(STATE)).and_then(|identity| {
-        let mut config = sender_config(&identity);
-        config.ask_timeout = Duration::from_secs(90);
-        Sender::with_client_identity(config, Some(&identity))
+        outbound_sender(&identity)
     }) {
         Ok(sender) => {
             // Refresh an old discovery after preparing the archive. The driver uses a
@@ -1060,6 +1068,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// Verifies that an outbound offer does not present the device certificate.
+    #[tokio::test]
+    async fn outbound_offer_uses_anonymous_tls() {
+        use std::io::{Read, Write};
+        use std::net::{SocketAddr, TcpListener};
+        use std::time::Duration;
+        use owly_airdrop::driver::{sender::Payload, tls};
+        use owly_airdrop::proto::sender::Outcome;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let identity = tls::Identity::generate().unwrap();
+        let server_config = tls::server_config(&identity).unwrap();
+        let listener = TcpListener::bind("[::1]:0").unwrap();
+        let address = match listener.local_addr().unwrap() {
+            SocketAddr::V6(address) => address,
+            _ => panic!("expected an IPv6 listener"),
+        };
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let connection = rustls::ServerConnection::new(server_config).unwrap();
+            let mut stream = rustls::StreamOwned::new(connection, socket);
+            let mut request = [0u8; 4096];
+            let size = stream.read(&mut request).unwrap();
+            assert!(request[..size].starts_with(b"POST /Ask "));
+            let has_certificate = stream.conn.peer_certificates().is_some();
+            stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+            stream.flush().unwrap();
+            has_certificate
+        });
+        let sender = super::outbound_sender(&identity).unwrap();
+        let payload = Payload::Urls(vec!["https://example.com".into()]);
+        assert_eq!(sender.send(address, &payload, 0, None).await.unwrap(), Outcome::Declined);
+        assert!(!server.join().unwrap());
+    }
+
     use super::CellularGuard;
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
 
