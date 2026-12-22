@@ -56,3 +56,5 @@ PLC110 sessions require the direct WLAN provider. They leave global kernel point
 A failed or stopped PLC110 radio session remains stopped until AirDrop is disabled and enabled again. The service reports the failure to the app and keeps the logs for diagnosis.
 
 PLC110 also queues bounded link-layer unicast copies of IPv6 multicast DNS packets for known AWDL peers. The original multicast frame remains available for new peers. The IPv6 destination and UDP payload are unchanged. Cloud tests cover peer selection, packet validation and queue limits. This follows the directed multicast approach described by [OPAirDrop](https://github.com/cyan-lamp/OPAirDrop/blob/main/CHANGELOG.md) and still requires PLC110 hardware validation.
+
+Master indication frames carry complete AWDL Service Response descriptors derived from the same PTR, SRV, TXT and AAAA records as the mDNS registration. The descriptor budget is bounded, and cloud tests cover encoding, framing and invalid inputs. Apple capture metadata confirms the presence of these TLVs. Their payload interoperability still requires device validation.

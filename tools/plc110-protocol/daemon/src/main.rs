@@ -317,6 +317,14 @@ impl Session {
         config.rssi_threshold = None;
         config.neighbour_echo = false;
         config.service_update_index = service_index(Path::new(STATE))?;
+        let fingerprint = certificate_fingerprint(identity.certificate_der());
+        let id = service_id(&fingerprint);
+        let service = Service {
+            instance: id.clone(), host: format!("plc110-{id}"),
+            port: 8771, addr: addr.link_local(), flags: 0x089,
+            certificate_hash: Some(fingerprint),
+        };
+        config.service_responses = service.awdl_responses();
         let (peers, peer_rx) = watch::channel(Vec::new());
         let native = Native::start("wondertap0", "awdl0", config, peers)?;
         let index = native.index;
@@ -327,15 +335,9 @@ impl Session {
             config.model_name = "OnePlus Ace 5 Ultra".into();
             let socket = SocketAddrV6::new(addr.link_local(), 8771, 0, index);
             let (receiver, mut events) = Receiver::bind(socket, &identity, Options::new(config, INBOX.into())).await?;
-            let fingerprint = certificate_fingerprint(identity.certificate_der());
-            let id = service_id(&fingerprint);
             let registration = Mdns::new(index).with_burst(Some(Burst {
                 count: 4, interval: Duration::from_millis(100), pause: Duration::from_secs(1),
-            })).register(Service {
-                instance: id.clone(), host: format!("plc110-{id}"),
-                port: 8771, addr: addr.link_local(), flags: 0x089,
-                certificate_hash: Some(fingerprint),
-            }).await?;
+            })).register(service).await?;
             let receiver_task = tokio::spawn(receiver.run());
             let receive_internal = internal.clone();
             let forwarding = tokio::spawn(async move {

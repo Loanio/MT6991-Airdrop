@@ -1,0 +1,244 @@
+diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -100,6 +100,8 @@
+     pub radio: RadioConstraints,
+     /// The service update index advertised in AWDL presence frames.
+     pub service_update_index: u16,
++    /// Complete Service Response TLV values to include in master indication frames.
++    pub service_responses: Vec<Vec<u8>>,
+     /// The data rate towards peers that receive it (see [`TxRate::for_peer`]).
+     pub rate: TxRate,
+     /// Send unicast data once, without waiting for an ACK. On by default
+@@ -133,6 +135,7 @@
+             name: name.into(),
+             radio,
+             service_update_index: 1,
++            service_responses: Vec::new(),
+             rate: TxRate::BASIC,
+             no_ack,
+             accept_addba: false,
+@@ -772,6 +775,7 @@
+             aw_counter: self.clock.current_aw(now),
+             psf_interval_tu: PSF_INTERVAL_TU,
+             service_update_index: self.cfg.service_update_index,
++            service_responses: &self.cfg.service_responses,
+             sequence: &self.sequence,
+             election: &self.election,
+             ht: Some(HT),
+diff --git a/crates/owly-awdl/src/tlv.rs b/crates/owly-awdl/src/tlv.rs
+--- a/crates/owly-awdl/src/tlv.rs
++++ b/crates/owly-awdl/src/tlv.rs
+@@ -351,6 +351,8 @@
+     pub psf_interval_tu: u16,
+     /// The nonzero service update index for this advertising session.
+     pub service_update_index: u16,
++    /// Unfragmented service response descriptors to advertise in MIFs.
++    pub service_responses: &'a [Vec<u8>],
+     pub sequence: &'a Sequence,
+     pub election: &'a crate::election::Election,
+     pub ht: Option<HtCapabilities>,
+@@ -492,6 +494,18 @@
+     });
+ }
+ 
++/// Adds complete service responses, bounded to keep the action frame within the radio limit.
++fn put_service_responses(out: &mut Vec<u8>, responses: &[Vec<u8>]) {
++    const MAX_RESPONSE_BYTES: usize = 1024;
++    let mut remaining = MAX_RESPONSE_BYTES;
++    for response in responses {
++        let Some(size) = response.len().checked_add(3) else { break };
++        if size > remaining || response.is_empty() { break; }
++        tlv(out, kind::SERVICE_RESPONSE, |value| value.extend_from_slice(response));
++        remaining -= size;
++    }
++}
++
+ /// A PSF's or MIF's TLVs, in legacy's order. Both carry the HT
+ /// capabilities, as an iPhone's do; only MIFs carry the host name.
+ pub fn put_all(out: &mut Vec<u8>, own: &Own, mif: bool) {
+@@ -508,6 +522,9 @@
+     }
+     put_data_path_state(out, own);
+     put_version(out, own.devclass);
++    if mif {
++        put_service_responses(out, own.service_responses);
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -517,6 +534,10 @@
+     use alloc::vec;
+ 
+     fn own_frame(mif: bool) -> Vec<u8> {
++        own_frame_with_responses(mif, &[])
++    }
++
++    fn own_frame_with_responses(mif: bool, responses: &[Vec<u8>]) -> Vec<u8> {
+         let mac = MacAddr([2, 0, 0, 0, 0, 1]);
+         let seq = Sequence::fixed(Channel(44));
+         let mut e = Election::own(mac);
+@@ -535,6 +556,7 @@
+             aw_counter: 401,
+             psf_interval_tu: 110,
+             service_update_index: 0x1234,
++            service_responses: responses,
+             sequence: &seq,
+             election: &e,
+             ht: Some(HtCapabilities::ONE_STREAM),
+@@ -542,6 +564,24 @@
+         let mut out = Vec::new();
+         put_all(&mut out, &own, mif);
+         out
++    }
++
++    #[test]
++    fn service_responses_are_bounded_and_framed() {
++        let mut out = Vec::new();
++        put_service_responses(&mut out, &[vec![1, 2], vec![3], vec![0; 1024], vec![4]]);
++        let values: Vec<_> = tlvs(&out).map(|entry| entry.unwrap()).collect();
++        assert_eq!(values.len(), 2);
++        assert_eq!((values[0].kind, values[0].value), (kind::SERVICE_RESPONSE, &[1, 2][..]));
++        assert_eq!((values[1].kind, values[1].value), (kind::SERVICE_RESPONSE, &[3][..]));
++        let mut empty = Vec::new();
++        put_service_responses(&mut empty, &[vec![]]);
++        assert!(empty.is_empty());
++        let responses = vec![vec![1, 2]];
++        for (mif, expected) in [(false, 0), (true, 1)] {
++            let frame = own_frame_with_responses(mif, &responses);
++            assert_eq!(tlvs(&frame).filter(|entry| entry.as_ref().unwrap().kind == kind::SERVICE_RESPONSE).count(), expected);
++        }
+     }
+ 
+     #[test]
+diff --git a/crates/owly-radio/src/capture.rs b/crates/owly-radio/src/capture.rs
+--- a/crates/owly-radio/src/capture.rs
++++ b/crates/owly-radio/src/capture.rs
+@@ -302,6 +302,7 @@
+             aw_counter: 0,
+             psf_interval_tu: 110,
+             service_update_index: 1,
++            service_responses: &[],
+             sequence: &seq,
+             election: &e,
+             ht: None,
+diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/proto/mdns.rs
+--- a/crates/owly-airdrop/src/proto/mdns.rs
++++ b/crates/owly-airdrop/src/proto/mdns.rs
+@@ -269,6 +269,49 @@
+         out.extend_from_slice(label.as_bytes());
+     }
+     out.push(0);
++}
++
++/// Encodes one unfragmented AWDL Service Response descriptor for a DNS-SD record.
++fn service_response(record: &Record) -> Option<Vec<u8>> {
++    fn name_bytes(name: &Name) -> Option<Vec<u8>> {
++        if name.0.iter().any(|label| label.is_empty() || label.len() > 63) {
++            return None;
++        }
++        let mut bytes = Vec::new();
++        encode_name(name, &mut bytes);
++        (bytes.len() <= 255).then_some(bytes)
++    }
++
++    let mut key = name_bytes(&record.name)?;
++    key.push(u8::try_from(record.rtype).ok()?);
++    let mut value = Vec::new();
++    match (&record.data, record.rtype) {
++        (RData::Ptr(name), rtype::PTR) => value.extend_from_slice(&name_bytes(name)?),
++        (RData::Srv { priority, weight, port, target }, rtype::SRV) => {
++            value.extend_from_slice(&priority.to_be_bytes());
++            value.extend_from_slice(&weight.to_be_bytes());
++            value.extend_from_slice(&port.to_be_bytes());
++            value.extend_from_slice(&name_bytes(target)?);
++        }
++        (RData::Txt(strings), rtype::TXT) => {
++            if strings.is_empty() { value.push(0); }
++            for string in strings {
++                value.push(u8::try_from(string.len()).ok()?);
++                value.extend_from_slice(string);
++            }
++        }
++        (RData::Aaaa(addr), rtype::AAAA) => value.extend_from_slice(&addr.octets()),
++        _ => return None,
++    }
++    let key_len = u16::try_from(key.len()).ok()?;
++    let value_len = u16::try_from(value.len()).ok()?;
++    let mut response = Vec::with_capacity(6 + key.len() + value.len());
++    response.extend_from_slice(&key_len.to_le_bytes());
++    response.extend_from_slice(&key);
++    response.extend_from_slice(&value_len.to_le_bytes());
++    response.extend_from_slice(&0u16.to_le_bytes()); // Complete value starts at offset zero.
++    response.extend_from_slice(&value);
++    Some(response)
+ }
+ 
+ struct Reader<'a> {
+@@ -474,6 +517,11 @@
+         ]
+     }
+ 
++    /// Encodes the same DNS-SD records as AWDL Service Response descriptors.
++    pub fn awdl_responses(&self) -> Vec<Vec<u8>> {
++        self.records().iter().filter_map(service_response).collect()
++    }
++
+     /// An unsolicited response with every record (RFC 6762 §8.3).
+     pub fn announcement(&self) -> Vec<u8> {
+         Message {
+@@ -900,6 +948,54 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn encodes_complete_awdl_service_responses() {
++        let record = Record {
++            name: Name::new(&["a", "local"]),
++            rtype: rtype::PTR,
++            cache_flush: false,
++            ttl: OTHER_TTL,
++            data: RData::Ptr(Name::new(&["b", "local"])),
++        };
++        assert_eq!(service_response(&record).unwrap(), [
++            10, 0, 1, b'a', 5, b'l', b'o', b'c', b'a', b'l', 0, 12,
++            9, 0, 0, 0, 1, b'b', 5, b'l', b'o', b'c', b'a', b'l', 0,
++        ]);
++        let service = Service {
++            instance: "123456abcdef".into(), host: "plc110".into(), port: 8771,
++            addr: "fe80::1".parse().unwrap(), flags: 0x089, certificate_hash: Some("ABCD".into()),
++        };
++        let records = service.records();
++        let responses = service.awdl_responses();
++        assert_eq!(responses.len(), records.len());
++        for (response, record) in responses.iter().zip(records) {
++            let key_len = u16::from_le_bytes([response[0], response[1]]) as usize;
++            assert_eq!(response[1 + key_len], record.rtype as u8);
++            let value_at = 2 + key_len;
++            let value_len = u16::from_le_bytes([response[value_at], response[value_at + 1]]) as usize;
++            assert_eq!(&response[value_at + 2..value_at + 4], &[0, 0]);
++            assert_eq!(response.len(), value_at + 4 + value_len);
++        }
++    }
++
++    #[test]
++    fn rejects_invalid_awdl_service_responses() {
++        let mut record = Record {
++            name: Name::new(&["local"]), rtype: rtype::TXT, cache_flush: true, ttl: OTHER_TTL,
++            data: RData::Txt(vec![vec![0; 256]]),
++        };
++        assert!(service_response(&record).is_none());
++        record.data = RData::Txt(Vec::new());
++        assert!(service_response(&record).is_some());
++        record.name = Name::new(&[&"x".repeat(64)]);
++        assert!(service_response(&record).is_none());
++        record.name = Name::new(&["local"]);
++        record.rtype = rtype::PTR;
++        assert!(service_response(&record).is_none());
++        record.rtype = 256;
++        assert!(service_response(&record).is_none());
++    }
+ 
+     /// The bursts owly-radio asks for: sharing the AP's channel, and fixed
+     /// to one.
