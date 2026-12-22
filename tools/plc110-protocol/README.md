@@ -58,3 +58,7 @@ A failed or stopped PLC110 radio session remains stopped until AirDrop is disabl
 PLC110 also queues bounded link-layer unicast copies of IPv6 multicast DNS packets for known AWDL peers. The original multicast frame remains available for new peers. The IPv6 destination and UDP payload are unchanged. Cloud tests cover peer selection, packet validation and queue limits. This follows the directed multicast approach described by [OPAirDrop](https://github.com/cyan-lamp/OPAirDrop/blob/main/CHANGELOG.md) and still requires PLC110 hardware validation.
 
 Master indication frames carry complete AWDL Service Response descriptors derived from the same PTR, SRV, TXT and AAAA records as the mDNS registration. The descriptor budget is bounded, and cloud tests cover encoding, framing and invalid inputs. Apple capture metadata confirms the presence of these TLVs. Their payload interoperability still requires device validation.
+
+Received complete AirDrop SRV descriptors can supply the peer TCP port before mDNS resolves. The radio retains the endpoint and reports changes to the daemon. Malformed and fragmented descriptors are ignored. A resolved mDNS endpoint remains authoritative.
+
+The AWDL DNS suffix encoding is checked against the public [service response fixtures](https://github.com/Pendia/Apple-AirDrop-AWDL-/tree/main/test_bins). Only complete SRV descriptors are used for endpoint discovery.

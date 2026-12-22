@@ -869,8 +869,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     for peer in s.peers.borrow().iter() { ensure_neighbor(peer.mac, &mut neighbors); }
                     for &(mac, _, _) in services.values() { ensure_neighbor(mac, &mut neighbors); }
                     if discovering {
-                        let mut candidates: HashMap<MacAddr, u16> = s.peers.borrow().iter().map(|p| (p.mac, 8770)).collect();
-                        for &mac in inbound.keys() { candidates.insert(mac, 8770); }
+                        let mut candidates: HashMap<MacAddr, u16> = s.peers.borrow().iter()
+                            .map(|p| (p.mac, p.airdrop_port.unwrap_or(8770))).collect();
+                        for &mac in inbound.keys() { candidates.entry(mac).or_insert(8770); }
                         for &(mac, port, _) in services.values() { candidates.insert(mac, port); }
                         attempted.retain(|(mac, port), _| candidates.get(mac) == Some(port));
                         refused.retain(|(mac, port), _| candidates.get(mac) == Some(port));
@@ -1171,7 +1172,7 @@ mod tests {
         let mac: MacAddr = "56:8b:9b:cd:00:ef".parse().unwrap();
         let (tx, rx) = watch::channel(Vec::new());
         let waiting = tokio::spawn(super::wait_for_peer(rx, mac));
-        tx.send(vec![PeerInfo { mac, name: String::new(), devclass: 0, rssi: None }]).unwrap();
+        tx.send(vec![PeerInfo { mac, name: String::new(), devclass: 0, rssi: None, airdrop_port: None }]).unwrap();
         assert!(waiting.await.unwrap());
 
         let (tx, rx) = watch::channel(Vec::new());

@@ -1,0 +1,273 @@
+diff --git a/crates/owly-awdl/src/tlv.rs b/crates/owly-awdl/src/tlv.rs
+--- a/crates/owly-awdl/src/tlv.rs
++++ b/crates/owly-awdl/src/tlv.rs
+@@ -286,6 +286,58 @@
+     Ok((b.u8(0)?, b.u8(1)?))
+ }
+ 
++/// Reads labels and the fixed suffix used by AWDL's DNS names.
++fn service_name(mut bytes: &[u8]) -> Option<Vec<&str>> {
++    let mut labels = Vec::new();
++    while let Some((&length, rest)) = bytes.split_first() {
++        if length == 0 {
++            return rest.is_empty().then_some(labels);
++        }
++        if length == 0xc0 {
++            let (&suffix, tail) = rest.split_first()?;
++            if !tail.is_empty() { return None; }
++            match suffix {
++                0x00 => {}
++                0x07 => labels.extend_from_slice(&["_airdrop", "_tcp", "local"]),
++                0x0a => labels.extend_from_slice(&["_tcp", "local"]),
++                0x0c => labels.push("local"),
++                _ => return None,
++            }
++            return Some(labels);
++        }
++        if length > 63 { return None; }
++        let label = rest.get(..length as usize)?;
++        labels.push(core::str::from_utf8(label).ok()?);
++        bytes = &rest[length as usize..];
++        if labels.len() > 127 { return None; }
++    }
++    None
++}
++
++/// Extracts the port from a complete AirDrop SRV service response.
++fn airdrop_service_port(value: &[u8]) -> Option<u16> {
++    let key_len = u16::from_le_bytes(value.get(..2)?.try_into().ok()?) as usize;
++    let key = value.get(2..2 + key_len)?;
++    let (&kind, name) = key.split_last()?;
++    if kind != 33 { return None; }
++    let labels = service_name(name)?;
++    if labels.len() != 4 || labels[0].is_empty()
++        || !labels[1].eq_ignore_ascii_case("_airdrop")
++        || !labels[2].eq_ignore_ascii_case("_tcp")
++        || !labels[3].eq_ignore_ascii_case("local")
++    {
++        return None;
++    }
++    let tail = value.get(2 + key_len..)?;
++    let size = u16::from_le_bytes(tail.get(..2)?.try_into().ok()?) as usize;
++    let offset = u16::from_le_bytes(tail.get(2..4)?.try_into().ok()?);
++    let data = tail.get(4..)?;
++    if offset != 0 || data.len() != size || data.len() < 7 { return None; }
++    service_name(&data[6..])?;
++    let port = u16::from_be_bytes([data[4], data[5]]);
++    (port != 0).then_some(port)
++}
++
+ /// What one action frame's TLVs say, decoded whole before anything acts on
+ /// them, so a malformed TLV late in the frame can't half-update a peer.
+ #[derive(Debug, Clone, Default, PartialEq, Eq)]
+@@ -300,6 +352,10 @@
+     pub version: Option<(u8, u8)>,
+     pub ht: Option<HtCapabilities>,
+     pub data_path: Option<DataPathState>,
++    /// Port advertised by a complete AirDrop service response, when present.
++    pub airdrop_port: Option<u16>,
++    /// Whether the frame carried any service response descriptors.
++    pub has_service_responses: bool,
+ }
+ 
+ impl Advert {
+@@ -326,9 +382,14 @@
+                 kind::VERSION => a.version = Some(parse_version(value)?),
+                 kind::HT_CAPABILITIES => a.ht = Some(HtCapabilities::parse(value)?),
+                 kind::DATA_PATH_STATE => a.data_path = Some(DataPathState::parse(value)?),
++                kind::SERVICE_RESPONSE => {
++                    a.has_service_responses = true;
++                    if let Some(port) = airdrop_service_port(value) {
++                        a.airdrop_port = Some(port);
++                    }
++                }
+                 // The sync tree's layout isn't known (docs/open-questions.md,
+-                // item 11) and the election doesn't need it; the rest carry
+-                // nothing a node acts on.
++                // item 11). Other TLVs are skipped by their declared length.
+                 _ => {}
+             }
+         }
+@@ -566,6 +627,42 @@
+         out
+     }
+ 
++    /// Builds a complete SRV descriptor with the AWDL AirDrop suffix.
++    fn airdrop_srv(port: u16) -> Vec<u8> {
++        let mut v = vec![7, 0, 3, b'p', b'h', b'o', 0xc0, 0x07, 33, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0];
++        v[17..19].copy_from_slice(&port.to_be_bytes());
++        v.extend_from_slice(&[2, b'p', b'1', 0xc0, 0x0c]);
++        v
++    }
++
++    #[test]
++    fn reads_only_complete_airdrop_srv_responses() {
++        let valid = airdrop_srv(12345);
++        assert_eq!(airdrop_service_port(&valid), Some(12345));
++        assert_eq!(airdrop_service_port(&airdrop_srv(0)), None);
++        for n in 0..valid.len() {
++            assert_eq!(airdrop_service_port(&valid[..n]), None);
++        }
++        let mut fragmented = valid.clone();
++        fragmented[11] = 1;
++        assert_eq!(airdrop_service_port(&fragmented), None);
++        let mut other = valid.clone();
++        other[6] = 0x01;
++        assert_eq!(airdrop_service_port(&other), None);
++        other = valid.clone();
++        other[8] = 16;
++        assert_eq!(airdrop_service_port(&other), None);
++        other = valid.clone();
++        other[19] = 0xff;
++        assert_eq!(airdrop_service_port(&other), None);
++
++        let mut frame = Vec::new();
++        tlv(&mut frame, kind::SERVICE_RESPONSE, |v| v.extend_from_slice(&valid));
++        let advert = Advert::parse(&frame).unwrap();
++        assert!(advert.has_service_responses);
++        assert_eq!(advert.airdrop_port, Some(12345));
++    }
++
+     #[test]
+     fn service_responses_are_bounded_and_framed() {
+         let mut out = Vec::new();
+diff --git a/crates/owly-awdl/src/peer.rs b/crates/owly-awdl/src/peer.rs
+--- a/crates/owly-awdl/src/peer.rs
++++ b/crates/owly-awdl/src/peer.rs
+@@ -17,6 +17,8 @@
+     pub devclass: u8,
+     /// Of the last action frame heard from it, in dBm.
+     pub rssi: Option<i8>,
++    /// The AirDrop TCP port from a complete AWDL service response.
++    pub airdrop_port: Option<u16>,
+     /// When it was last heard, by action or data frame.
+     pub last_seen: Time,
+     pub election: Election,
+@@ -43,6 +45,8 @@
+     pub name: String,
+     pub devclass: u8,
+     pub rssi: Option<i8>,
++    /// The AirDrop TCP port from a complete AWDL service response.
++    pub airdrop_port: Option<u16>,
+ }
+ 
+ impl Peer {
+@@ -53,6 +57,7 @@
+             version: 0,
+             devclass: 0,
+             rssi: None,
++            airdrop_port: None,
+             last_seen: now,
+             election: Election::own(mac),
+             sequence: None,
+@@ -71,12 +76,13 @@
+             name: self.name.clone(),
+             devclass: self.devclass,
+             rssi: self.rssi,
++            airdrop_port: self.airdrop_port,
+         }
+     }
+ 
+     /// Takes in what one of its action frames said, except its sync
+     /// parameters, which the node reads against its own clock. Returns
+-    /// whether it has just turned valid.
++    /// whether the peer became valid or its AirDrop endpoint changed.
+     pub(crate) fn absorb(&mut self, a: &Advert, mif: bool) -> bool {
+         if let Some(name) = &a.name {
+             self.name.clone_from(name);
+@@ -109,9 +115,40 @@
+                 self.v2 = true;
+             }
+         }
++        let old_port = self.airdrop_port;
++        if mif && a.has_service_responses {
++            self.airdrop_port = a.airdrop_port;
++        } else if a.airdrop_port.is_some() {
++            self.airdrop_port = a.airdrop_port;
++        }
+         self.mif |= mif;
+         let was = self.valid;
+         self.valid = self.mif && self.version != 0 && self.devclass != 0;
+-        self.valid && !was
++        self.valid && (!was || self.airdrop_port != old_port)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reports_airdrop_endpoint_changes() {
++        let mut peer = Peer::new(MacAddr([2, 0, 0, 0, 0, 1]), Time(1));
++        let mut advert = Advert {
++            version: Some((0x34, 2)),
++            airdrop_port: Some(8771),
++            has_service_responses: true,
++            ..Advert::default()
++        };
++        assert!(peer.absorb(&advert, true));
++        assert_eq!(peer.info().airdrop_port, Some(8771));
++        assert!(!peer.absorb(&advert, true));
++        advert.airdrop_port = Some(8772);
++        assert!(peer.absorb(&advert, true));
++        advert.airdrop_port = None;
++        assert!(!peer.absorb(&advert, false));
++        assert!(peer.absorb(&advert, true));
++        assert_eq!(peer.info().airdrop_port, None);
++    }
++}
+diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -47,8 +47,8 @@
+     /// Call back with [`Input::Timer`] at this time, replacing any timer
+     /// asked for before. Every input's actions end with one.
+     ArmTimer(Time),
+-    /// A peer turned valid: give it a neighbour entry (NET-2), before the
+-    /// packets that follow.
++    /// A peer became valid or changed its advertised endpoint. Give a new
++    /// peer a neighbour entry (NET-2) before the packets that follow.
+     PeerUp(PeerInfo),
+     /// A valid peer went quiet and was dropped.
+     PeerDown(MacAddr),
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -237,8 +237,12 @@
+                 Action::Transmit { at, frame } => self.transmit(at, frame),
+                 Action::ArmTimer(t) => self.timer = t,
+                 Action::PeerUp(p) => {
+-                    tracing::info!("add peer {} ({})", p.mac, p.name);
+-                    self.netif.peer_up(p.mac);
++                    // An existing peer may have advertised a new service endpoint.
++                    let known = self.peers.borrow().iter().any(|peer| peer.mac == p.mac);
++                    if !known {
++                        tracing::info!("add peer {} ({})", p.mac, p.name);
++                        self.netif.peer_up(p.mac);
++                    }
+                     self.publish_peers();
+                 }
+                 Action::PeerDown(m) => {
+diff --git a/crates/owly-radio/src/fake.rs b/crates/owly-radio/src/fake.rs
+--- a/crates/owly-radio/src/fake.rs
++++ b/crates/owly-radio/src/fake.rs
+@@ -100,6 +100,7 @@
+                 name: String::new(),
+                 devclass: 0,
+                 rssi: None,
++                airdrop_port: None,
+             })
+             .collect()
+     }
+diff --git a/crates/owly-radio/tests/injection.rs b/crates/owly-radio/tests/injection.rs
+--- a/crates/owly-radio/tests/injection.rs
++++ b/crates/owly-radio/tests/injection.rs
+@@ -455,6 +455,7 @@
+                 name: "iPhone".into(),
+                 devclass: 2,
+                 rssi: None,
++                airdrop_port: None,
+             };
+             peers.send_replace(vec![phone]);
+             let (fail, failed) = watch::channel(None);
