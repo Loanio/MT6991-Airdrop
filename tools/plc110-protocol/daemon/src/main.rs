@@ -78,8 +78,18 @@ fn next_scan_channel(current: u8, preferred: u8) -> u8 {
     order[(index + 1) % order.len()]
 }
 
-/// Minimum uninterrupted listening time on each social channel.
+/// Minimum uninterrupted listening time on a secondary social channel.
 const SCAN_DWELL: Duration = Duration::from_secs(20);
+
+/// Keeps the preferred channel available across a BLE discovery window.
+fn scan_dwell(channel: u8, preferred: u8) -> Duration {
+    if channel == preferred { Duration::from_secs(60) } else { SCAN_DWELL }
+}
+
+/// Reports whether a radio or displayed peer must be preserved during a scan.
+fn scan_peer_present(radio_peers: usize, displayed_peers: usize, discovering: bool) -> bool {
+    radio_peers > 0 || (discovering && displayed_peers > 0)
+}
 
 /// Limits background channel scans to one per BLE wake interval.
 fn ble_wake_due(last: Option<Instant>, now: Instant) -> bool {
@@ -844,13 +854,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     // Preserve active requests, transfers, probes and live peers during a scan.
                     let now = Instant::now();
-                    let idle = (discovering || s.peers.borrow().is_empty()) && (!discovering || peers.is_empty())
+                    let idle = !scan_peer_present(s.peers.borrow().len(), peers.len(), discovering)
                         && services.is_empty() && inbound.is_empty() && discovery_in_flight.is_empty()
                         && sends.is_empty() && pending.is_empty() && receiving.is_empty();
                     if scan_remaining > 0 {
                         if !idle {
                             scan_since = Some(now);
-                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= SCAN_DWELL) {
+                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= scan_dwell(s.channel, preferred_channel)) {
                             let next = if scan_remaining == 1 { preferred_channel }
                                 else { next_scan_channel(s.channel, preferred_channel) };
                             scan_remaining -= 1;
@@ -966,6 +976,22 @@ mod tests {
         assert!(ble_wake_due(None, now));
         assert!(!ble_wake_due(Some(now), now + Duration::from_secs(89)));
         assert!(ble_wake_due(Some(now), now + Duration::from_secs(90)));
+    }
+
+    #[test]
+    fn preserves_radio_peers_during_share_discovery() {
+        assert!(super::scan_peer_present(1, 0, true));
+        assert!(super::scan_peer_present(1, 0, false));
+        assert!(super::scan_peer_present(0, 1, true));
+        assert!(!super::scan_peer_present(0, 1, false));
+        assert!(!super::scan_peer_present(0, 0, true));
+    }
+
+    #[test]
+    fn listens_longer_on_the_preferred_channel() {
+        assert_eq!(super::scan_dwell(44, 44), std::time::Duration::from_secs(60));
+        assert_eq!(super::scan_dwell(6, 44), std::time::Duration::from_secs(20));
+        assert_eq!(super::scan_dwell(149, 149), std::time::Duration::from_secs(60));
     }
 
     #[test]
