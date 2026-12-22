@@ -12,19 +12,25 @@ HEALTH = ROOT / ".github/ksu-module/plc110-boot-health.sh"
 class Plc110BootHealthTest(unittest.TestCase):
     """Check boot confirmation with different SIM and radio states."""
 
-    def check(self, sim="LOADED,ABSENT", ril="running", airplane="0", registry=None, timeout_ok="1"):
+    def check(self, sim="LOADED,ABSENT", ril="running", airplane="0", registry=None, timeout_ok="1",
+              md_state="", fusion="0", ccci="running", modem="running"):
         """Run the real health check with controlled system command results."""
         if registry is None:
             registry = "    mServiceState={mVoiceRegState=0(IN_SERVICE), mDataRegState=3(POWER_OFF)}"
-        env = dict(os.environ, SIM=sim, RIL=ril, AIRPLANE=airplane, REGISTRY=registry, TIMEOUT_OK=timeout_ok)
+        env = dict(os.environ, SIM=sim, RIL=ril, AIRPLANE=airplane, REGISTRY=registry, TIMEOUT_OK=timeout_ok,
+                   MD_STATE=md_state, FUSION=fusion, CCCI=ccci, MODEM=modem)
         script = r'''
 getprop() {
     case "$1" in
         init.svc.vendor.ril-daemon-mtk) printf '%s\n' "$RIL" ;;
+        vendor.ril.md_status_from_ccci) printf '%s\n' "$MD_STATE" ;;
+        init.svc.ccci_mdinit) printf '%s\n' "$CCCI" ;;
+        init.svc.mtk-modem-daemon-0) printf '%s\n' "$MODEM" ;;
         gsm.sim.state) printf '%s\n' "$SIM" ;;
         *) return 1 ;;
     esac
 }
+pidof() { [ "$1" = mtkfusionrild ] && [ "$FUSION" = 1 ]; }
 settings() { printf '%s\n' "$AIRPLANE"; }
 timeout() {
     [ "$1" = 5 ] && [ "$TIMEOUT_OK" = 1 ] || return 1
@@ -79,6 +85,16 @@ exit "$status"
         """Accept a current voice or data registration for an unlocked SIM."""
         self.assertTrue(self.check())
         self.assertTrue(self.check(sim="ABSENT,READY", registry="mServiceState={mDataRegState=0(IN_SERVICE)}"))
+
+    def test_plc110_fusion_ril(self):
+        """Confirm the PLC110 RIL layout and reject incomplete initialization."""
+        valid = dict(ril="", md_state="ready", fusion="1")
+        self.assertTrue(self.check(**valid))
+        for override in ({"fusion": "0"}, {"md_state": ""}, {"md_state": "not_ready"},
+                         {"ccci": ""}, {"modem": "stopped"}):
+            with self.subTest(override=override):
+                self.assertFalse(self.check(**(valid | override)))
+        self.assertFalse(self.check(md_state="not_ready"))
 
     def test_unregistered_sim(self):
         """Keep the fallback when a ready SIM has no current service."""

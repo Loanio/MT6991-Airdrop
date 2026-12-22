@@ -1,9 +1,24 @@
 #!/system/bin/sh
 
+# @brief Check the RIL service or the PLC110 MediaTek RIL process and CCCI state.
+# @return Zero when the radio interface is ready.
+plc110_ril_ready() {
+    md_state=$(getprop vendor.ril.md_status_from_ccci)
+    case "$md_state" in
+        ''|ready) ;;
+        *) return 1 ;;
+    esac
+    [ "$(getprop init.svc.vendor.ril-daemon-mtk)" != running ] || return 0
+    [ "$md_state" = ready ] &&
+        [ "$(getprop init.svc.ccci_mdinit)" = running ] &&
+        [ "$(getprop init.svc.mtk-modem-daemon-0)" = running ] &&
+        pidof mtkfusionrild >/dev/null 2>&1
+}
+
 # @brief Check the cellular services needed to confirm the PLC110 WLAN boot.
 # @return Zero when the RIL is running and an available SIM has service.
 plc110_cellular_ready() {
-    [ "$(getprop init.svc.vendor.ril-daemon-mtk)" = running ] || return 1
+    plc110_ril_ready || return 1
     plc110_sim=$(getprop gsm.sim.state)
     case ",$plc110_sim," in
         *,UNKNOWN,*|*,NOT_READY,*|*,CARD_IO_ERROR,*|*,CARD_RESTRICTED,*|,,) return 1 ;;

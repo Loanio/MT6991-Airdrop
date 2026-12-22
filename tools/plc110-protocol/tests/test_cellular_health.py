@@ -26,12 +26,14 @@ class CellularHealthTest(unittest.TestCase):
             "getprop": """#!/bin/sh
 case "$1" in
     init.svc.vendor.ril-daemon-mtk) echo "$RIL" ;;
+    vendor.ril.md_status_from_ccci) echo "$MD_STATE" ;;
     init.svc.ccci_mdinit) echo "$CCCI" ;;
     init.svc.mtk-modem-daemon-0) echo "$MODEM" ;;
     gsm.version.baseband) echo "$BASEBAND" ;;
     gsm.sim.state) echo "$SIM" ;;
 esac
 """,
+            "pidof": '#!/bin/sh\n[ "$1" = mtkfusionrild ] && [ "$FUSION" = 1 ]\n',
             "settings": '#!/bin/sh\necho "$AIRPLANE"\n',
             "timeout": '#!/bin/sh\n[ "$TIMEOUT_FAIL" != 1 ] || exit 124\nshift\nexec "$@"\n',
         }
@@ -40,7 +42,7 @@ esac
             path.write_text(content)
             path.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
-                        RIL="running", CCCI="running", MODEM="running",
+                        RIL="running", CCCI="running", MODEM="running", MD_STATE="", FUSION="0",
                         BASEBAND="M_V3_P10,M_V3_P10", SIM="LOADED,ABSENT",
                         AIRPLANE="0", TIMEOUT_FAIL="0")
 
@@ -65,6 +67,19 @@ esac
         ):
             with self.subTest(properties=properties):
                 self.assertEqual(self.health(**properties).returncode == 0, expected)
+
+    def test_plc110_fusion_ril(self):
+        """Accept the observed PLC110 service layout only while CCCI and RIL are ready."""
+        valid = dict(RIL="", MD_STATE="ready", FUSION="1")
+        for override, expected in (
+            ({}, True), ({"FUSION": "0"}, False), ({"MD_STATE": ""}, False),
+            ({"MD_STATE": "not_ready"}, False), ({"CCCI": ""}, False),
+            ({"MODEM": "stopped"}, False), ({"BASEBAND": ""}, False),
+            ({"SIM": "LOADED,CARD_IO_ERROR"}, False),
+        ):
+            with self.subTest(override=override):
+                self.assertEqual(self.health(**(valid | override)).returncode == 0, expected)
+        self.assertNotEqual(self.health(MD_STATE="not_ready").returncode, 0)
 
     def test_packaged_health_script(self):
         """Comment removal preserves the behavior of the packaged script."""
