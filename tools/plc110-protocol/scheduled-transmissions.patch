@@ -1,0 +1,497 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -36,6 +36,45 @@
+ /// How soon to try again once the radio's queue was full.
+ const RETRY_PAUSE: Duration = Duration::from_micros(500);
+ const STATS_EVERY: Duration = Duration::from_secs(10);
++/// Separates data injections when the PLC110 sends multiple copies.
++const UNICAST_GAP_US: u64 = 2_000;
++/// Time between copies, in microseconds.
++const COPY_INTERVAL_US: u64 = 16_384;
++/// Maximum number of frames waiting for another copy.
++const MAX_PENDING_COPIES: usize = 128;
++
++/// A data frame waiting for another transmission in a peer's available slot.
++struct PendingCopy {
++    ready: Time,
++    created: Time,
++    frame: Frame,
++    remaining: u8,
++}
++
++/// Builds a retry without changing the original sequence number.
++///
++/// @param frame The original frame.
++/// @return The retry, or None for frames that should not be copied.
++fn copy_frame(frame: &Frame) -> Option<Frame> {
++    if frame.to.is_multicast() || frame.is_action() || frame.bytes.len() < 24
++        || frame.bytes[0] & 0x0c != 0x08 {
++        return None;
++    }
++    let mut copy = frame.clone();
++    copy.bytes[1] |= 0x08;
++    Some(copy)
++}
++
++/// Computes the delay imposed by the peer's slot and the injection schedule.
++///
++/// @param now The current time.
++/// @param ready The earliest time for this frame.
++/// @param next The next permitted data injection time.
++/// @param slot_wait The peer's slot delay, or None if it has left.
++/// @return The delay in microseconds, or None if the peer has left.
++fn transmission_wait(now: Time, ready: Time, next: Time, slot_wait: Option<u64>) -> Option<u64> {
++    slot_wait.map(|slot| slot.max(ready.0.saturating_sub(now.0)).max(next.0.saturating_sub(now.0)))
++}
+ 
+ /// A frame heard on the air.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -137,6 +176,10 @@
+                 peers,
+                 stopped,
+                 unicast: VecDeque::new(),
++                copies: VecDeque::new(),
++                copy_count: std::env::var("PLC110_TX_COPIES").ok()
++                    .and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4),
++                next_unicast: Time(0),
+                 multicast: VecDeque::new(),
+                 full: false,
+                 overlap: None,
+@@ -200,6 +243,10 @@
+     /// Frames given up on: action frames at once, others when their peer
+     /// went or their time ran out.
+     dropped: u64,
++    /// Copies handed to the radio.
++    copies: u64,
++    /// Copies skipped because the pending queue was full.
++    copies_skipped: u64,
+ }
+ 
+ struct Driver<A, N> {
+@@ -211,6 +258,12 @@
+     stopped: watch::Receiver<bool>,
+     /// Data frames the radio had no room for, with when the node sent them.
+     unicast: VecDeque<(Time, Frame)>,
++    /// Copies waiting for a peer's slot and the pacing deadline.
++    copies: VecDeque<PendingCopy>,
++    /// Total transmissions requested for each unicast data frame.
++    copy_count: u8,
++    /// Earliest time for the next unicast injection.
++    next_unicast: Time,
+     multicast: VecDeque<(Time, Frame)>,
+     /// The radio's queue was full at the last try.
+     full: bool,
+@@ -286,21 +339,86 @@
+             }
+             return;
+         }
+-        let queue = if frame.to.is_multicast() {
+-            &mut self.multicast
+-        } else {
+-            &mut self.unicast
+-        };
+-        if !queue.is_empty() {
+-            // In order behind those already waiting.
+-            queue.push_back((at, frame));
++        if !frame.to.is_multicast() {
++            // All data injections pass through the slot and pacing checks.
++            self.unicast.push_back((at, frame));
++            return;
++        }
++        if !self.multicast.is_empty() {
++            self.multicast.push_back((at, frame));
+             return;
+         }
+         if let Err(frame) = self.air.send(frame) {
+             self.full = true;
+             self.tx.again += 1;
+-            queue.push_back((at, frame));
+-        }
++            self.multicast.push_back((at, frame));
++        }
++    }
++
++    /// Sends at most one unicast frame when its slot and pacing allow it.
++    fn flush_unicast(&mut self, now: Time) {
++        let node = &self.node;
++        let mut dropped = 0;
++        self.unicast.retain(|(at, frame)| {
++            let keep = now.since(*at) <= UNICAST_HOLD_US && node.send_wait(frame.to, now).is_some();
++            if !keep { dropped += 1; }
++            keep
++        });
++        self.copies.retain(|copy| {
++            let keep = now.since(copy.created) <= UNICAST_HOLD_US && node.send_wait(copy.frame.to, now).is_some();
++            if !keep { dropped += 1; }
++            keep
++        });
++        self.tx.dropped += dropped;
++        if self.full || now < self.next_unicast { return; }
++
++        let ready_copy = self.copies.iter().position(|copy|
++            transmission_wait(now, copy.ready, self.next_unicast, node.send_wait(copy.frame.to, now)) == Some(0));
++        if let Some(index) = ready_copy {
++            let mut copy = self.copies.remove(index).expect("copy exists");
++            match self.air.send(copy.frame.clone()) {
++                Ok(()) => {
++                    self.tx.copies += 1;
++                    if copy.remaining > 1 {
++                        copy.remaining -= 1;
++                        copy.ready = now.plus(COPY_INTERVAL_US);
++                        self.copies.push_back(copy);
++                    }
++                }
++                Err(_) => {
++                    self.full = true;
++                    self.tx.again += 1;
++                    self.copies.insert(index, copy);
++                    return;
++                }
++            }
++        } else {
++            let ready = self.unicast.iter().position(|(_, frame)|
++                transmission_wait(now, Time(0), self.next_unicast, node.send_wait(frame.to, now)) == Some(0));
++            let Some(index) = ready else { return; };
++            let (at, frame) = self.unicast.remove(index).expect("frame exists");
++            let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten();
++            match self.air.send(frame) {
++                Ok(()) => {
++                    if let Some(frame) = copy {
++                        if self.copies.len() < MAX_PENDING_COPIES {
++                            self.copies.push_back(PendingCopy {
++                                ready: now.plus(COPY_INTERVAL_US), created: now, frame, remaining: self.copy_count - 1,
++                            });
++                        } else {
++                            self.tx.copies_skipped += 1;
++                        }
++                    }
++                }
++                Err(frame) => {
++                    self.full = true;
++                    self.tx.again += 1;
++                    self.unicast.insert(index, (at, frame));
++                    return;
++                }
++            }
++        }
++        if self.copy_count > 1 { self.next_unicast = now.plus(UNICAST_GAP_US); }
+     }
+ 
+     /// Tries again what the radio had no room for, while it may still go,
+@@ -321,23 +439,7 @@
+                 break;
+             }
+         }
+-        // Unicast waits for its peer's next slot, in order for each peer.
+-        let mut kept = VecDeque::new();
+-        while let Some((at, frame)) = self.unicast.pop_front() {
+-            match self.node.send_wait(frame.to, now) {
+-                None => self.tx.dropped += 1,
+-                Some(_) if now.since(at) > UNICAST_HOLD_US => self.tx.dropped += 1,
+-                Some(0) if !self.full => {
+-                    if let Err(frame) = self.air.send(frame) {
+-                        self.full = true;
+-                        self.tx.again += 1;
+-                        kept.push_back((at, frame));
+-                    }
+-                }
+-                Some(_) => kept.push_back((at, frame)),
+-            }
+-        }
+-        self.unicast = kept;
++        self.flush_unicast(now);
+     }
+ 
+     /// When to try the frames waiting again, if any are.
+@@ -346,12 +448,11 @@
+             return Some(tokio::time::Instant::now() + RETRY_PAUSE);
+         }
+         let now = self.now();
+-        // A peer that's gone (no wait) has its frames dropped at once.
+-        let wait = self
+-            .unicast
+-            .iter()
+-            .map(|(_, f)| self.node.send_wait(f.to, now).unwrap_or(0))
+-            .min()?;
++        let originals = self.unicast.iter().map(|(_, frame)|
++            transmission_wait(now, Time(0), self.next_unicast, self.node.send_wait(frame.to, now)).unwrap_or(0));
++        let copies = self.copies.iter().map(|copy|
++            transmission_wait(now, copy.ready, self.next_unicast, self.node.send_wait(copy.frame.to, now)).unwrap_or(0));
++        let wait = originals.chain(copies).min()?;
+         Some(self.instant(now.plus(wait.max(1))))
+     }
+ 
+@@ -383,13 +484,15 @@
+         let s = self.node.stats();
+         let l = &self.lateness;
+         tracing::info!(
+-            "STATS tx_action {} tx_unicast {} tx_multicast {} tx_amsdu {} | radio full {} gave up {} | rx_action {} rx_data {} rx_malformed {} delivered {} | dropped no_peer {} queue {} expired {} | syn held {} released {} | no_overlap {} | timer late avg {} µs max {} µs",
++            "STATS tx_action {} tx_unicast {} tx_multicast {} tx_amsdu {} | radio full {} gave up {} copies {} skipped {} | rx_action {} rx_data {} rx_malformed {} delivered {} | dropped no_peer {} queue {} expired {} | syn held {} released {} | no_overlap {} | timer late avg {} µs max {} µs",
+             s.tx_action,
+             s.tx_unicast,
+             s.tx_multicast,
+             s.tx_amsdu,
+             self.tx.again,
+             self.tx.dropped,
++            self.tx.copies,
++            self.tx.copies_skipped,
+             s.rx_action,
+             s.rx_data,
+             s.rx_malformed,
+@@ -418,7 +521,6 @@
+             None => d.instant(d.timer),
+         };
+         tokio::select! {
+-            biased;
+             _ = d.stopped.changed() => return Ok(()),
+             r = d.air.recv() => match r {
+                 Ok(rx) => {
+@@ -457,6 +559,34 @@
+     use super::*;
+ 
+     #[test]
++    fn copies_preserve_sequence_and_only_repeat_unicast_data() {
++        let mut bytes = vec![0; 24];
++        bytes[0] = 0x08;
++        let frame = Frame { bytes, to: MacAddr([2, 0, 0, 0, 0, 1]),
++            rate: crate::rate::TxRate::BASIC, no_ack: true };
++        let copy = copy_frame(&frame).unwrap();
++        assert_eq!(copy.bytes[1], frame.bytes[1] | 0x08);
++        assert_eq!(&copy.bytes[2..], &frame.bytes[2..]);
++        let mut multicast = frame.clone();
++        multicast.to = MacAddr::BROADCAST;
++        assert!(copy_frame(&multicast).is_none());
++        let mut short = frame.clone();
++        short.bytes.truncate(2);
++        assert!(copy_frame(&short).is_none());
++        let mut action = frame;
++        action.bytes[0] = 0xd0;
++        assert!(copy_frame(&action).is_none());
++    }
++
++    #[test]
++    fn transmissions_wait_for_slots_and_pacing() {
++        assert_eq!(transmission_wait(Time(10), Time(20), Time(30), Some(5)), Some(20));
++        assert_eq!(transmission_wait(Time(10), Time(20), Time(0), Some(50)), Some(50));
++        assert_eq!(transmission_wait(Time(30), Time(20), Time(0), Some(0)), Some(0));
++        assert_eq!(transmission_wait(Time(30), Time(20), Time(0), None), None);
++    }
++
++    #[test]
+     fn times_map_onto_instants() {
+         let t = Time(1_000_001);
+         let epoch = Instant::now();
+--- a/crates/owly-radio/src/native.rs
++++ b/crates/owly-radio/src/native.rs
+@@ -12,8 +12,6 @@
+ use std::ffi::CString;
+ use std::io;
+ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+-use std::sync::Arc;
+-use std::sync::atomic::{AtomicU64, Ordering};
+ use std::time::{Duration, Instant};
+ 
+ use crate::radio::{MacAddr, PeerInfo};
+@@ -21,7 +19,7 @@
+ use owly_awdl::frame::Frame;
+ use owly_awdl::{Config, Ipv6Packet};
+ use tokio::io::unix::AsyncFd;
+-use tokio::sync::{Semaphore, watch};
++use tokio::sync::watch;
+ 
+ use crate::radiotap;
+ use crate::rtnl::Rtnl;
+@@ -78,7 +76,6 @@
+             cfg,
+             move || {
+                 let monitor = Monitor {
+-                    retries: RetrySender::new(air.try_clone()?),
+                     fd: register(air)?,
+                     buf: vec![0; 16 * 1024],
+                     local: mac,
+@@ -113,77 +110,9 @@
+ /// The monitor interface's packet socket.
+ struct Monitor {
+     fd: AsyncFd<OwnedFd>,
+-    retries: RetrySender,
+     buf: Vec<u8>,
+     local: MacAddr,
+     stats: MonitorStats,
+-}
+-
+-/// One AWDL slot, used to separate copies without blocking the radio loop.
+-const RETRY_INTERVAL: Duration = Duration::from_micros(16_384);
+-/// Maximum number of frames with pending retransmissions.
+-const MAX_PENDING_RETRIES: usize = 128;
+-
+-#[derive(Default)]
+-struct RetryCounts {
+-    accepted: AtomicU64,
+-    failed: AtomicU64,
+-}
+-
+-/// Schedules duplicate unicast frames while the radio loop continues receiving.
+-struct RetrySender {
+-    fd: Arc<OwnedFd>,
+-    slots: Arc<Semaphore>,
+-    stop: watch::Sender<bool>,
+-    counts: Arc<RetryCounts>,
+-}
+-
+-impl RetrySender {
+-    /// Creates a bounded retransmission scheduler for one radio session.
+-    fn new(fd: OwnedFd) -> Self {
+-        let (stop, _) = watch::channel(false);
+-        Self {
+-            fd: Arc::new(fd),
+-            slots: Arc::new(Semaphore::new(MAX_PENDING_RETRIES)),
+-            stop,
+-            counts: Arc::new(RetryCounts::default()),
+-        }
+-    }
+-
+-    /// Queues retries without delaying the original frame or the receive loop.
+-    ///
+-    /// @param bytes The radiotap frame with the retry bit set.
+-    /// @param copies The total number of transmissions, including the original.
+-    /// @return Whether the retries were scheduled.
+-    fn schedule(&self, bytes: Vec<u8>, copies: u8) -> bool {
+-        if copies <= 1 { return true; }
+-        let Ok(permit) = self.slots.clone().try_acquire_owned() else { return false; };
+-        let fd = self.fd.clone();
+-        let counts = self.counts.clone();
+-        let mut stop = self.stop.subscribe();
+-        tokio::spawn(async move {
+-            let _permit = permit;
+-            for _ in 1..copies.min(4) {
+-                if *stop.borrow() { break; }
+-                tokio::select! {
+-                    biased;
+-                    _ = stop.changed() => break,
+-                    _ = tokio::time::sleep(RETRY_INTERVAL) => {}
+-                }
+-                match nix::unistd::write(fd.as_ref(), &bytes) {
+-                    Ok(n) if n == bytes.len() => { counts.accepted.fetch_add(1, Ordering::Relaxed); }
+-                    _ => { counts.failed.fetch_add(1, Ordering::Relaxed); }
+-                }
+-            }
+-        });
+-        true
+-    }
+-}
+-
+-impl Drop for RetrySender {
+-    fn drop(&mut self) {
+-        self.stop.send_replace(true);
+-    }
+ }
+ 
+ /// Classifies frames delivered to the packet socket without inspecting payloads.
+@@ -227,7 +156,6 @@
+     tx: u64,
+     busy: u64,
+     failed: u64,
+-    retry_skipped: u64,
+     last_peer: Option<MacAddr>,
+ }
+ 
+@@ -235,7 +163,7 @@
+     /// Starts a new observation interval.
+     fn new() -> Self {
+         Self { since: Instant::now(), own: 0, action: 0, data: 0, other: 0,
+-            invalid: 0, tx: 0, busy: 0, failed: 0, retry_skipped: 0, last_peer: None }
++            invalid: 0, tx: 0, busy: 0, failed: 0, last_peer: None }
+     }
+ 
+     /// Records a received 802.11 frame.
+@@ -250,12 +178,11 @@
+     }
+ 
+     /// Reports packet-socket observations at most once per interval.
+-    fn report(&mut self, retries: &RetryCounts) {
++    fn report(&mut self) {
+         if self.since.elapsed() < Duration::from_secs(15) { return; }
+-        eprintln!("PLC110 radio socket rx own={} awdl_action={} awdl_data={} other={} invalid={} last_peer={:?}; tx accepted={} busy={} failed={} retry accepted={} failed={} skipped={}",
++        eprintln!("PLC110 radio socket rx own={} awdl_action={} awdl_data={} other={} invalid={} last_peer={:?}; tx accepted={} busy={} failed={}",
+             self.own, self.action, self.data, self.other, self.invalid, self.last_peer,
+-            self.tx, self.busy, self.failed, retries.accepted.swap(0, Ordering::Relaxed),
+-            retries.failed.swap(0, Ordering::Relaxed), self.retry_skipped);
++            self.tx, self.busy, self.failed);
+         *self = Self::new();
+     }
+ }
+@@ -269,14 +196,14 @@
+                 Ok(Ok(n)) => {
+                     if let Some(rx) = radiotap::parse(&self.buf[..n]) {
+                         self.stats.received(classify_frame(rx.frame, self.local));
+-                        self.stats.report(&self.retries.counts);
++                        self.stats.report();
+                         return Ok(Received {
+                             bytes: rx.frame.to_vec(),
+                             rssi: rx.rssi,
+                         });
+                     }
+                     self.stats.invalid += 1;
+-                    self.stats.report(&self.retries.counts);
++                    self.stats.report();
+                 }
+                 Ok(Err(e)) => {
+                     return Err(io::Error::new(
+@@ -289,24 +216,13 @@
+         }
+     }
+ 
+-    fn send(&mut self, mut frame: Frame) -> Result<(), Frame> {
++    fn send(&mut self, frame: Frame) -> Result<(), Frame> {
+         let mut buf = radiotap::tx_header(frame.rate, frame.no_ack);
+         buf.extend_from_slice(&frame.bytes);
+-        self.stats.report(&self.retries.counts);
++        self.stats.report();
+         match nix::unistd::write(self.fd.get_ref(), &buf) {
+             Ok(n) if n == buf.len() => {
+                 self.stats.tx += 1;
+-                let copies = std::env::var("PLC110_TX_COPIES").ok()
+-                    .and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4);
+-                if copies > 1 && frame.bytes.len() >= 24 && frame.bytes[4] & 1 == 0
+-                    && frame.bytes[0] & 0x0c == 0x08 {
+-                    frame.bytes[1] |= 0x08;
+-                    let mut retry = radiotap::tx_header(frame.rate, frame.no_ack);
+-                    retry.extend_from_slice(&frame.bytes);
+-                    if !self.retries.schedule(retry, copies) {
+-                        self.stats.retry_skipped += 1;
+-                    }
+-                }
+                 Ok(())
+             }
+             Ok(n) => {
+@@ -530,30 +446,6 @@
+         assert_eq!(classify_frame(&frame[..10], local), FrameClass::Invalid);
+     }
+ 
+-    #[tokio::test]
+-    async fn schedules_retries_and_stops_them_with_the_session() {
+-        use std::os::fd::OwnedFd;
+-        use std::os::unix::net::UnixDatagram;
+-        use std::time::Duration;
+-
+-        let (tx, rx) = UnixDatagram::pair().unwrap();
+-        rx.set_nonblocking(true).unwrap();
+-        let rx = tokio::net::UnixDatagram::from_std(rx).unwrap();
+-        let retries = super::RetrySender::new(OwnedFd::from(tx));
+-        assert!(retries.schedule(vec![1, 2, 3], 3));
+-        let mut buf = [0; 8];
+-        for _ in 0..2 {
+-            let n = tokio::time::timeout(Duration::from_secs(1), rx.recv(&mut buf)).await.unwrap().unwrap();
+-            assert_eq!(&buf[..n], &[1, 2, 3]);
+-        }
+-        let permit = retries.slots.clone().try_acquire_many_owned(super::MAX_PENDING_RETRIES as u32).unwrap();
+-        assert!(!retries.schedule(vec![4], 2));
+-        drop(permit);
+-        assert!(retries.schedule(vec![5], 2));
+-        drop(retries);
+-        assert!(tokio::time::timeout(Duration::from_millis(60), rx.recv(&mut buf)).await.is_err());
+-    }
+-
+     #[test]
+     fn counts_received_frames() {
+         let peer = MacAddr([6, 1, 2, 3, 4, 5]);
