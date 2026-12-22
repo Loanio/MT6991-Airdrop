@@ -138,3 +138,14 @@ diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
          };
          Some(
              Mdns::new(iface.index)
+diff --git a/crates/owly-airdrop/src/driver/mdns.rs b/crates/owly-airdrop/src/driver/mdns.rs
+--- a/crates/owly-airdrop/src/driver/mdns.rs
++++ b/crates/owly-airdrop/src/driver/mdns.rs
+@@ -270,6 +270,7 @@
+         let service = Service {
+             instance: "peer".into(), host: "peer".into(), port: 8770,
+             addr: "fe80::1".parse().unwrap(), flags: 1, certificate_hash: None,
++            model: None,
+         };
+         let (stop, stopped) = oneshot::channel();
+         let (packets, _) = broadcast::channel(64);
