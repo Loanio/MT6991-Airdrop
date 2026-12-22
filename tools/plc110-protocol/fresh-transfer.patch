@@ -1,16 +1,44 @@
 --- a/crates/owly-airdrop/src/driver/sender.rs
 +++ b/crates/owly-airdrop/src/driver/sender.rs
-@@ -203,10 +203,9 @@
+@@ -70,6 +70,7 @@
+ pub struct Sender {
+     config: Config,
+     connector: TlsConnector,
++    tls12_only: bool,
+ }
+ 
+ /// Adds the destination authority to an HTTP/1.1 request made for this peer.
+@@ -96,7 +97,7 @@
+     /// @return The sender or a TLS configuration error.
+     pub fn with_tls12(config: Config) -> io::Result<Self> {
+         let tls = tls::client_config_with_versions(None, &[&tls::rustls::version::TLS12])?;
+-        Ok(Sender { config, connector: TlsConnector::from(tls) })
++        Ok(Sender { config, connector: TlsConnector::from(tls), tls12_only: true })
+     }
+ 
+     /// Creates a sender that can present the device identity when the peer requests it.
+@@ -104,6 +105,7 @@
+         Ok(Sender {
+             config,
+             connector: TlsConnector::from(tls::client_config(identity)?),
++            tls12_only: false,
+         })
+     }
+ 
+@@ -203,9 +205,13 @@
          let mut archive = archive.map(|(file, _)| tokio::fs::File::from_std(file));
  
          if discovered_at.is_some_and(|at| discovery_needs_refresh(at, SeenAt::now())) {
 -            // Discovery has its own anonymous TLS connection. The transfer
 -            // connection below presents the persistent client identity.
 -            let discovery = Sender::new(self.config.clone())?;
--            if discovery.discover(addr).await?.is_none() {
-+            // Refresh using the same TLS policy as the transfer. The offer
-+            // still opens a separate connection after discovery completes.
-+            if self.discover(addr).await?.is_none() {
++            // Discovery is anonymous and uses the transfer's TLS version policy.
++            // The offer opens a separate connection with the configured identity.
++            let discovery = if self.tls12_only {
++                Self::with_tls12(self.config.clone())?
++            } else {
++                Self::new(self.config.clone())?
++            };
+             if discovery.discover(addr).await?.is_none() {
                  return Err(io::Error::new(io::ErrorKind::NotConnected, "Receiver no longer answers discovery"));
              }
-             eprintln!("PLC110 protocol receiver discovery refreshed");
