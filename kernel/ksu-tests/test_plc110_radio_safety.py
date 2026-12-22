@@ -26,11 +26,15 @@ class Plc110RadioSafetyTest(unittest.TestCase):
         source = source.replace("D=/data/adb/o13", f"D={self.install}")
         source = source.replace("S=/data/adb/owly/plc110-network", f"S={self.root}/network")
         self.session.write_text(source)
+        (self.install / "bin/plc110-cellular-health.sh").write_text('exit "${HEALTH_RC:-0}"\n')
         (self.install / "bin/plc110-radio-ready.sh").write_text('exit "${READY_RC:-0}"\n')
         (self.install / "bin/stack.sh").write_text(
             'printf "stack %s %s %s\\n" "$PLC110_SESSION" "$WONDER_CHANNEL" "$1" >> "$TRACE"\n'
             'exit "${STACK_RC:-0}"\n'
         )
+        timeout = self.root / "commands/timeout"
+        timeout.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+        timeout.chmod(0o755)
         iw = self.root / "commands/iw"
         iw.write_text('#!/bin/sh\nprintf "iw %s\\n" "$*" >> "$TRACE"\n')
         iw.chmod(0o755)
@@ -55,6 +59,11 @@ class Plc110RadioSafetyTest(unittest.TestCase):
     def test_invalid_channel_stops_before_radio(self):
         """Reject unsupported channels before starting the radio."""
         self.assertEqual(self.run_session("11").returncode, 2)
+        self.assertFalse(self.trace.exists())
+
+    def test_failed_cellular_health_stops_before_radio(self):
+        """Stop before radio setup when the cellular health check fails."""
+        self.assertEqual(self.run_session("6", HEALTH_RC="1").returncode, 78)
         self.assertFalse(self.trace.exists())
 
     def test_missing_provider_stops_before_radio(self):
