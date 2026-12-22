@@ -392,8 +392,7 @@ static void plc110_won_count_rx(struct ADAPTER *adapter, struct SW_RFB *rfb,
             "\tplc110_won_count_rx(prAdapter, prSwRfb, " + flag + ");\n"
             "#endif\n"
         ) + source[pos:]
-    # The queue manager can deliver raw data directly through this handler,
-    # bypassing nicRxProcessDataPacket. Count that path separately.
+    # Count successful Wonder routing separately from raw frame classification.
     handler = re.search(r"\b(?:u_int8_t|uint8_t)\s+nicRxHandleWonPkt\s*\([^;{}]*\)\s*\{", source, re.S)
     if handler is None:
         raise SystemExit("Cannot locate Wonder RX routing handler")

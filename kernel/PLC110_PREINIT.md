@@ -14,4 +14,4 @@ After reboot, verify boot completion, the baseband property, the WLAN interface 
 
 The PLC110 protocol service starts when its own `plc110-enabled` marker is present. The boot entry does not depend on the vendor sharing setting.
 
-The WLAN RX diagnostic exposes `plc110_won_rx_routed` at the direct Wonder data routing handler. The regular `plc110_won_rx_data` counter can miss frames routed before the standard data handler. The counters can overlap and should be read separately.
+The WLAN RX diagnostic exposes `plc110_won_rx_routed` at the direct Wonder data routing handler. The regular `plc110_won_rx_data` counter classifies raw AWDL frames at the data handler. The routed counter records successful Wonder BSS routing. The counters can overlap and should be read separately.
