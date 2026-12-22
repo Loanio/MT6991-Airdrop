@@ -1,0 +1,67 @@
+diff --git a/crates/owly-airdrop/src/proto/messages.rs b/crates/owly-airdrop/src/proto/messages.rs
+--- a/crates/owly-airdrop/src/proto/messages.rs
++++ b/crates/owly-airdrop/src/proto/messages.rs
+@@ -104,6 +104,8 @@
+     /// UTF-8 JSON (DISC-3).
+     pub receiver_media_capabilities: Option<Vec<u8>>,
+     pub receiver_record: Option<Vec<u8>>,
++    /// Whether the receiver advertises that it can accept AirDrop.
++    pub airdropable: Option<bool>,
+ }
+ 
+ impl DiscoverResponse {
+@@ -115,6 +117,10 @@
+             receiver_model_name: string(d, "ReceiverModelName")?,
+             receiver_media_capabilities: data(d, "ReceiverMediaCapabilities")?,
+             receiver_record: data(d, "ReceiverRecordData")?,
++            airdropable: match d.get("IsAirDropable") {
++                Some(Value::Bool(value)) => Some(*value),
++                _ => None,
++            },
+         })
+     }
+ 
+@@ -141,6 +147,7 @@
+             "ReceiverRecordData",
+             self.receiver_record.clone().map(Value::Data),
+         );
++        insert_opt(&mut d, "IsAirDropable", self.airdropable.map(Value::Bool));
+         Value::Dict(d)
+     }
+ }
+@@ -351,3 +358,23 @@
+         ]))
+     }
+ }
++
++#[cfg(test)]
++mod discover_tests {
++    use super::{DiscoverResponse, Value};
++
++    #[test]
++    fn preserves_airdropable_in_discovery_responses() {
++        for flag in [None, Some(false), Some(true)] {
++            let response = DiscoverResponse {
++                receiver_computer_name: Some("Receiver".into()),
++                airdropable: flag,
++                ..DiscoverResponse::default()
++            };
++            let value = response.to_plist();
++            let field = value.as_dict().unwrap().get("IsAirDropable");
++            assert_eq!(field, flag.map(Value::Bool).as_ref());
++            assert_eq!(DiscoverResponse::from_plist(&value).unwrap(), response);
++        }
++    }
++}
+diff --git a/crates/owly-airdrop/src/proto/receiver.rs b/crates/owly-airdrop/src/proto/receiver.rs
+--- a/crates/owly-airdrop/src/proto/receiver.rs
++++ b/crates/owly-airdrop/src/proto/receiver.rs
+@@ -505,6 +505,8 @@
+             receiver_model_name: Some(self.config.model_name.clone()),
+             receiver_media_capabilities: Some(self.config.media_capabilities.clone()),
+             receiver_record: None,
++            // Apple senders may stop after discovery if this field is absent.
++            airdropable: Some(true),
+         };
+         let body = plist::to_bytes(&response.to_plist());
+         self.transmit(http::response(

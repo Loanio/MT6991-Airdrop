@@ -86,6 +86,13 @@ fn native_sender(address: SocketAddrV6, accept: bool) {
     let (status, body) = reply(&mut discovery);
     assert_eq!(status, 200);
     assert!(body.starts_with(b"bplist00"));
+    let discovery_plist = owly_airdrop::proto::plist::from_bytes(
+        &body, &owly_airdrop::proto::plist::Limits::default(),
+    ).unwrap();
+    assert_eq!(
+        discovery_plist.as_dict().unwrap().get("IsAirDropable"),
+        Some(&owly_airdrop::proto::plist::Value::Bool(true)),
+    );
     drop(discovery);
 
     let mut transfer = connect(address);
