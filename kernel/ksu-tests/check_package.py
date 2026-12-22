@@ -62,7 +62,7 @@ def check_package(path):
         require(len(bindings) == 1, "Unexpected preinit binding count")
         fields = shlex.split(bindings[0])
         require(len(fields) == 6 + 2 * len(PAYLOADS) and
-                fields[:5] == ["exec", "-t", "20000", "bin/bind-group", "bin/bind-gzip"] and
+                fields[:5] == ["exec", "-t", "30000", "bin/bind-group", "bin/bind-gzip"] and
                 fields[5] == "/metadata/airdrop/" + stage_name,
                 "Unexpected preinit group")
         compressed = {}
@@ -108,3 +108,4 @@ if __name__ == "__main__":
         sys.exit("Usage: check_package.py airdrop-wondertap-ksu.zip")
     check_package(sys.argv[1])
     print("Packaged WLAN providers and staging passed")
+

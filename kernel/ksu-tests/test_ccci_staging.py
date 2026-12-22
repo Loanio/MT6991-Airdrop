@@ -75,7 +75,7 @@ class CcciStagingTests(unittest.TestCase):
         self.assertNotIn("sc3(273,", helper)
         self.assertIn("mark_ccci_bound()", helper)
         self.assertIn("stock CCCI is already loaded; leaving it untouched", helper)
-        self.assertIn("rollback_ccci_bind(argv[2], temp_path)", helper)
+        self.assertIn("rollback_ccci_bind(target_path, temp_path)", helper)
         self.assertNotIn("static int ccci_bound(", helper)
         self.assertNotIn("!ccci_bound()", helper)
         self.assertNotIn("ccci_md_all", wlan)

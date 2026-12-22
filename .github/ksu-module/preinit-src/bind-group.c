@@ -50,23 +50,29 @@ static inline slong sc5(slong n, slong a, slong b, slong c, slong d, slong e)
 }
 
 #include "boot-guard.h"
+#include "provider-target.h"
+
+#define PLC110_AT_FDCWD (-100)
+#define PLC110_MS_BIND 4096
 
 static const char *helper;
 
 /**
- * @brief Run the gzip binding helper with a bounded wait.
+ * @brief Prepare a WLAN provider with a bounded child wait.
  * @param source Compressed module path.
  * @param target Vendor module path.
  * @return Zero on success.
  */
-static int bind_provider(const char *source, const char *target)
+static int prepare_provider(const char *source, const char *target)
 {
+    if (!plc110_wlan_temp_path(target))
+        return -1;
     slong parent = sc2(172, 0, 0); /* getpid */
     slong pid = sc5(220, 17, 0, 0, 0, 0); /* clone with SIGCHLD */
     if (pid < 0)
         return -1;
     if (pid == 0) {
-        char *args[] = {(char *)helper, (char *)source, (char *)target, 0};
+        char *args[] = {(char *)helper, (char *)"--prepare", (char *)source, (char *)target, 0};
         char *env[] = {0};
         sc2(167, 1, 9); /* prctl PR_SET_PDEATHSIG, SIGKILL */
         if (sc2(173, 0, 0) != parent)
@@ -95,6 +101,32 @@ static int bind_provider(const char *source, const char *target)
         }
         sc2(101, (slong)&pause, 0); /* nanosleep */
     }
+}
+
+/**
+ * @brief Bind a previously prepared WLAN provider.
+ * @param source Compressed source path, already consumed during preparation.
+ * @param target Vendor module path.
+ * @return Zero when the bind succeeds.
+ */
+static int bind_provider(const char *source, const char *target)
+{
+    (void)source;
+    const char *temporary = plc110_wlan_temp_path(target);
+    if (!temporary)
+        return -1;
+    return sc5(40, (slong)temporary, (slong)target, (slong)"", PLC110_MS_BIND, 0) < 0 ? -1 : 0;
+}
+
+/**
+ * @brief Remove an unmounted temporary WLAN provider.
+ * @param target Vendor module path.
+ */
+static void discard_provider(const char *target)
+{
+    const char *temporary = plc110_wlan_temp_path(target);
+    if (temporary)
+        sc3(35, PLC110_AT_FDCWD, (slong)temporary, 0);
 }
 
 /**
@@ -129,10 +161,30 @@ int main(int argc, char **argv)
     struct plc110_bind_pair pairs[] = {
         {argv[3], argv[4]}, {argv[5], argv[6]}, {argv[7], argv[8]}
     };
+    /* Complete all potentially slow child work before changing any mount. */
+    unsigned prepared = 0;
+    while (prepared < 3) {
+        if (prepare_provider(pairs[prepared].source, pairs[prepared].target) != 0) {
+            static const char failed[] = "bind-group: WLAN preparation failed; no mounts made\n";
+            while (prepared)
+                discard_provider(pairs[--prepared].target);
+            sc3(64, 2, (slong)failed, sizeof(failed) - 1);
+            return 1;
+        }
+        ++prepared;
+    }
     int result = plc110_bind_group(pairs, 3, bind_provider, unbind_provider);
+    /* Keep files belonging to any mounts whose rollback failed. */
+    if (result == -1)
+        for (unsigned i = 0; i < prepared; ++i)
+            discard_provider(pairs[i].target);
     if (result != 0) {
-        static const char failed[] = "bind-group: WLAN binding failed; rollback attempted\n";
-        sc3(64, 2, (slong)failed, sizeof(failed) - 1);
+        static const char failed[] = "bind-group: WLAN binding failed; rollback completed\n";
+        static const char rollback_failed[] = "bind-group: WLAN rollback failed; stock fallback requires reboot\n";
+        if (result == -2)
+            sc3(64, 2, (slong)rollback_failed, sizeof(rollback_failed) - 1);
+        else
+            sc3(64, 2, (slong)failed, sizeof(failed) - 1);
     }
     return result == 0 ? 0 : 1;
 }

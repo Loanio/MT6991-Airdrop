@@ -152,30 +152,20 @@ __attribute__((noreturn)) void preinit_longjmp(int env[1], int value) {
 }
 #include "puff.h"
 #include "provider-label.h"
-static int text_equal(const char *a, const char *b) {
-    while (*a && *b && *a == *b) {
-        ++a;
-        ++b;
-    }
-    return *a == 0 && *b == 0;
-}
+#include "provider-target.h"
+
 /**
  * @brief Select a temporary file for an allowed boot provider.
- *
- * @param target The vendor module path.
- * @return A temporary path, or null for an unsupported target.
+ * @param target Vendor module path.
+ * @return Temporary file path, or null for an unsupported target.
  */
-static const char *target_temp_path(const char *target) {
-    if (text_equal(target, "/vendor_dlkm/lib/modules/ccci_md_all.ko"))
+static const char *target_temp_path(const char *target)
+{
+    if (plc110_target_equal(target, "/vendor_dlkm/lib/modules/ccci_md_all.ko"))
         return "/dev/airdrop-ccci-md-all.ko";
-    if (text_equal(target, "/vendor_dlkm/lib/modules/cfg80211.ko"))
-        return "/dev/airdrop-wondertap-cfg80211.ko";
-    if (text_equal(target, "/vendor_dlkm/lib/modules/mac80211.ko"))
-        return "/dev/airdrop-wondertap-mac80211.ko";
-    if (text_equal(target, "/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko"))
-        return "/dev/airdrop-wondertap-wlan.ko";
-    return 0;
+    return plc110_wlan_temp_path(target);
 }
+
 /**
  * @brief Mark the bound CCCI provider for the WLAN preinit check.
  * @return One when the marker was created.
@@ -205,16 +195,21 @@ static void rollback_ccci_bind(const char *target, const char *temporary)
  * @brief Bind a compressed project provider for the vendor boot loader.
  *
  * @param argc Argument count.
- * @param argv Source gzip and target module paths.
- * @return Zero after a successful bind or when the fixed CCCI provider is already loaded.
+ * @param argv Optional preparation flag, source gzip and target module paths.
+ * @return Zero after preparation, a bind, or when the fixed CCCI provider is already loaded.
  */
 int main(int argc, char **argv) {
-    if (argc != 3)
-        stop("bind-gzip: expected source.gz and target.ko\n");
-    const char *temp_path = target_temp_path(argv[2]);
+    int prepare_only = argc == 4 && plc110_target_equal(argv[1], "--prepare");
+    if (argc != 3 && !prepare_only)
+        stop("bind-gzip: expected [--prepare] source.gz and target.ko\n");
+    const char *source_path = argv[1 + prepare_only];
+    const char *target_path = argv[2 + prepare_only];
+    if (prepare_only && !plc110_wlan_temp_path(target_path))
+        stop("bind-gzip: preparation is restricted to WLAN providers\n");
+    const char *temp_path = target_temp_path(target_path);
     if (!temp_path)
         stop("bind-gzip: unsupported WLAN provider target\n");
-    int is_ccci = text_equal(argv[2], "/vendor_dlkm/lib/modules/ccci_md_all.ko");
+    int is_ccci = plc110_target_equal(target_path, "/vendor_dlkm/lib/modules/ccci_md_all.ko");
     if (is_ccci) {
         /* Never replace the file behind a CCCI module that is already running. */
         slong loaded = sc4(56, AT_FDCWD, (slong)"/sys/module/ccci_md_all", O_RDONLY, 0);
@@ -225,7 +220,7 @@ int main(int argc, char **argv) {
             stop("bind-gzip: stock CCCI is already loaded; leaving it untouched\n");
         }
     }
-    slong target = sc4(56, AT_FDCWD, (slong)argv[2], O_RDONLY, 0);
+    slong target = sc4(56, AT_FDCWD, (slong)target_path, O_RDONLY, 0);
     if (target < 0)
         stop("bind-gzip: WLAN target path is unavailable\n");
     struct plc110_provider_label label;
@@ -234,7 +229,7 @@ int main(int argc, char **argv) {
         stop("bind-gzip: could not read the vendor module label; leaving it untouched\n");
     }
     sc1(57, target);
-    slong in_fd = sc4(56, AT_FDCWD, (slong)argv[1], O_RDONLY, 0);
+    slong in_fd = sc4(56, AT_FDCWD, (slong)source_path, O_RDONLY, 0);
     if (in_fd < 0)
         stop("bind-gzip: compressed WLAN payload is unavailable\n");
     slong end = sc3(62, in_fd, 0, SEEK_END);
@@ -273,7 +268,10 @@ int main(int argc, char **argv) {
         }
         stop("bind-gzip: could not prepare labeled WLAN module; leaving target untouched\n");
     }
-    slong mounted = sc5(40, (slong)temp_path, (slong)argv[2],
+    /* The group owns the mount after this process exits successfully. */
+    if (prepare_only)
+        return 0;
+    slong mounted = sc5(40, (slong)temp_path, (slong)target_path,
                         (slong)"", MS_BIND, 0);
     if (mounted < 0) {
         sc3(35, AT_FDCWD, (slong)temp_path, 0);
@@ -282,7 +280,7 @@ int main(int argc, char **argv) {
     if (is_ccci) {
         /* Vendor init loads CCCI after its normal dependency sequence. */
         if (!mark_ccci_bound()) {
-            rollback_ccci_bind(argv[2], temp_path);
+            rollback_ccci_bind(target_path, temp_path);
             stop("bind-gzip: could not mark the bound CCCI provider\n");
         }
         write_text(1, "bind-gzip: CCCI provider bound for vendor loading\n");

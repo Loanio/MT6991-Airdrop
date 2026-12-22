@@ -73,8 +73,9 @@ class ProviderLabelTests(unittest.TestCase):
         self.assertLess(read, write)
         self.assertLess(write, mount)
         self.assertIn("O_CREAT | O_EXCL | O_NOFOLLOW", source)
+        targets = (PREINIT / "provider-target.h").read_text()
         for name in ("cfg80211.ko", "mac80211.ko", "wlan_drv_gen4m_6991_6653.ko"):
-            self.assertIn('text_equal(target, "/vendor_dlkm/lib/modules/' + name + '")', source)
+            self.assertIn('plc110_target_equal(target, "/vendor_dlkm/lib/modules/' + name + '")', targets)
 
 
 if __name__ == "__main__":

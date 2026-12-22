@@ -142,7 +142,7 @@ class ProviderStagingTests(unittest.TestCase):
         lines = [line for line in (MODULE / "preinit/preinit.conf").read_text().splitlines() if line.strip()]
         self.assertEqual(len(lines), 1)
         fields = lines[0].split()
-        self.assertEqual(fields[:5], ["exec", "-t", "20000", "bin/bind-group", "bin/bind-gzip"])
+        self.assertEqual(fields[:5], ["exec", "-t", "30000", "bin/bind-group", "bin/bind-gzip"])
         self.assertEqual(len(fields), 6 + 2 * len(PAYLOADS))
         self.assertEqual(fields[5], stage)
         for index, name in enumerate(PAYLOADS):
@@ -152,3 +152,4 @@ class ProviderStagingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
