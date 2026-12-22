@@ -42,6 +42,8 @@ def check_package(path):
         for helper in ("bind-gzip", "bind-group"):
             (module / "preinit/bin" / helper).write_bytes(archive.read("preinit/bin/" + helper))
 
+        require(bool(archive.read("plc110-boot-health.sh").strip()), "Missing cellular boot check")
+
         properties = archive.read("module.prop").decode().replace("\r\n", "\n")
         version = re.search(r"^version=([0-9.]+)$", properties, re.M)
         require(version is not None, "Missing module version")

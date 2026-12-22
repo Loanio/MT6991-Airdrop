@@ -40,9 +40,17 @@ fi
 PENDING=/metadata/airdrop/ksu-wondertap-v155/boot-pending
 if [ -f "$PENDING" ]; then
     i=0
+    # @brief Confirm cellular registration when an unlocked SIM is available.
+    if [ ! -r "$MODDIR/plc110-boot-health.sh" ]; then
+        echo "Cellular boot check unavailable; disabling module for next boot"
+        touch "$MODDIR/disable"
+        exit 1
+    fi
+    . "$MODDIR/plc110-boot-health.sh"
     boot_confirmed() {
         [ "$(getprop sys.boot_completed)" = 1 ] &&
-            [ -n "$(getprop gsm.version.baseband)" ] && [ -d /sys/class/net/wlan0 ]
+            [ -n "$(getprop gsm.version.baseband)" ] && [ -d /sys/class/net/wlan0 ] &&
+            plc110_cellular_ready
     }
     while [ "$i" -lt 120 ]; do
         if boot_confirmed; then
