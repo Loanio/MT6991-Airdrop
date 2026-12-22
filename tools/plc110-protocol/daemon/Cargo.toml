@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-owly-awdl = { path = "../owly-awdl", features = ["driver", "plc110-data-probe"] }
+owly-awdl = { path = "../owly-awdl", features = ["driver", "plc110-data-probe", "plc110-directed-mdns"] }
 owly-radio = { path = "../owly-radio" }
 owly-airdrop = { path = "../owly-airdrop", features = ["mdns"] }
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "signal", "io-util"] }
