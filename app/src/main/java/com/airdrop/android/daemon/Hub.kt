@@ -441,7 +441,11 @@ object Hub {
         val now = System.currentTimeMillis()
         for ((mac, w) in sendWatches) {
             val cur = _outgoing.value[mac]
-            if (cur == null || !cur.active) { sendWatches.remove(mac)?.preparation?.cancel(); continue }
+            if (cur == null || !cur.active) {
+                sendWatches.remove(mac)?.preparation?.cancel()
+                stopSendDiscovery(mac)
+                continue
+            }
             if (w.preparation.dispatchedAt == null) continue
             when (Watchdog.sendTimeout(cur.state, w.acked, now - w.lastEventAt)) {
                 Watchdog.SendTimeout.NoResponse -> failSend(mac, ctx.getString(R.string.err_send_noresponse))
@@ -490,7 +494,7 @@ object Hub {
         cancelledAt[mac] = System.currentTimeMillis()
         sendWatches.remove(mac)?.preparation?.cancel()
         askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
-        BleWakeAdvertiser.stop(wakeFor(mac))
+        stopSendDiscovery(mac)
         stagedOutgoing.remove(mac)?.deleteRecursively()
         _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = why)) }
         updateFastSendMarker()
@@ -582,20 +586,20 @@ object Hub {
 
     private const val DISCOVER_GAP_MS = 20_000L
 
-    private val discoveryOwners = mutableSetOf<String>()
+    private val discoveryOwners = DiscoveryOwners()
 
     private var lastDiscoverScan = false
 
     /** Tracks discovery owners and enables bounded channel scans for the share sheet. */
     @Synchronized fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
         if (on) {
-            discoveryOwners.add(wake)
+            discoveryOwners.acquire(wake)
             wakeReceiver(wake)
         } else {
-            if (!discoveryOwners.remove(wake)) return
+            if (!discoveryOwners.release(wake)) return
             sleepReceiver(wake)
-            if (discoveryOwners.isNotEmpty()) {
-                val scan = "share-sheet" in discoveryOwners
+            if (discoveryOwners.active) {
+                val scan = discoveryOwners.scansChannels
                 if (_discovering.value && scan != lastDiscoverScan) {
                     lastDiscoverScan = scan
                     askDiscover(true)
@@ -604,7 +608,7 @@ object Hub {
             }
         }
         val now = System.currentTimeMillis()
-        val scan = on && "share-sheet" in discoveryOwners
+        val scan = on && discoveryOwners.scansChannels
         if (on == lastDiscoverOn && scan == lastDiscoverScan && now - lastDiscoverAt < DISCOVER_GAP_MS) return
         lastDiscoverAt = now
         lastDiscoverOn = on
@@ -615,8 +619,7 @@ object Hub {
     }
 
     @Synchronized private fun stopDiscovery() {
-        discoveryOwners.forEach { sleepReceiver(it) }
-        discoveryOwners.clear()
+        discoveryOwners.clear(::sleepReceiver)
         if (_discovering.value) {
             lastDiscoverAt = System.currentTimeMillis()
             lastDiscoverOn = false
@@ -639,6 +642,16 @@ object Hub {
     private const val WAKE_DISCOVER = "discover"
 
     private fun wakeFor(mac: String) = "send:$mac"
+
+    /** Keeps discovery and the selected radio session alive while a file is prepared and sent. */
+    private fun startSendDiscovery(mac: String) {
+        if (RadioInstaller.isPlc110()) discover(true, wakeFor(mac)) else wakeReceiver(wakeFor(mac))
+    }
+
+    /** Releases the send's discovery owner when the send ends or is cancelled. */
+    private fun stopSendDiscovery(mac: String) {
+        if (RadioInstaller.isPlc110()) discover(false, wakeFor(mac)) else sleepReceiver(wakeFor(mac))
+    }
 
     private fun fastSendMarker() = File(ctx.filesDir, "fast-send")
 
@@ -705,7 +718,7 @@ object Hub {
 
     @Synchronized fun cancel(mac: String) {
         sendWatches.remove(mac)?.preparation?.cancel()
-        BleWakeAdvertiser.stop(wakeFor(mac))
+        stopSendDiscovery(mac)
         askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
         cancelledAt[mac] = System.currentTimeMillis()
         _outgoing.update { m -> if (m[mac]?.active == true) m + (mac to Outgoing(mac, SendState.Cancelled)) else m }
@@ -740,7 +753,7 @@ object Hub {
             ))
         }
         _outgoing.update { it + (mac to Outgoing(mac, SendState.Asking)) }
-        wakeReceiver(wakeFor(mac))
+        startSendDiscovery(mac)
         val watch = SendWatch(0L)
         sendWatches[mac] = watch
         dispatchSend(mac, uris, t, watch)
@@ -807,7 +820,7 @@ object Hub {
                         sendWatches.remove(mac)?.preparation?.cancel()
                         stagedOutgoing.remove(mac, box)
                         _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = ctx.getString(R.string.err_read_file))) }
-                        sleepReceiver(wakeFor(mac))
+                        stopSendDiscovery(mac)
                     }
                 }
             }
@@ -818,7 +831,7 @@ object Hub {
 
     @Synchronized fun forget(mac: String) {
         sendWatches.remove(mac)?.preparation?.cancel()
-        BleWakeAdvertiser.stop(wakeFor(mac))
+        stopSendDiscovery(mac)
         _outgoing.update { it - mac }
     }
 
@@ -965,7 +978,7 @@ object Hub {
                 updateFastSendMarker()
                 if (!e.out.active) {
                     sendWatches.remove(e.out.mac)?.preparation?.cancel()
-                    BleWakeAdvertiser.stop(wakeFor(e.out.mac))
+                    stopSendDiscovery(e.out.mac)
                     stagedOutgoing.remove(e.out.mac)?.deleteRecursively()
                 }
             }

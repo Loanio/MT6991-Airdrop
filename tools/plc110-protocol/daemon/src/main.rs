@@ -91,6 +91,14 @@ fn outbound_sender(identity: &Identity) -> io::Result<Sender> {
     Sender::with_tls12(config)
 }
 
+/// The maximum age of a confirmed receiver endpoint.
+const PEER_EXPIRY: Duration = Duration::from_secs(45);
+
+/// Reports whether a confirmed endpoint is still current.
+fn endpoint_current(seen: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(seen) < PEER_EXPIRY
+}
+
 /// Returns whether a peer discovery probe can start after the retry and refusal cooldowns.
 fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool, refused_at: Option<Instant>) -> bool {
     !in_flight
@@ -621,7 +629,7 @@ fn update_endpoint_flags(endpoints: &mut HashMap<String, PeerEndpoint>, mac: Mac
 
 /// Sends the selected payload using the receiver's advertised capabilities.
 async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
-                   flags: u32, discovered_at: Instant, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
+                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -646,10 +654,10 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
         outbound_sender(&identity)
     }) {
         Ok(sender) => {
-            // Refresh an old discovery after preparing the archive. The driver uses a
-            // separate anonymous connection and opens the transfer connection afterward.
-            eprintln!("PLC110 transfer request /Ask -> /Upload");
-            sender.send_from_discovery(addr, &payload, flags, Some(tx.clone()), discovered_at).await
+            // The selected endpoint was already confirmed by discovery. Open the
+            // transfer connection directly while the discovery session is held.
+            eprintln!("PLC110 transfer opening connection to {addr}");
+            sender.send(addr, &payload, flags, Some(tx.clone())).await
         }
         Err(error) => Err(error),
     }};
@@ -780,7 +788,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 continue;
                             }
                         };
-                        let Some(endpoint) = peer_endpoints.get(mac).copied().filter(|_| peers.contains_key(mac)) else {
+                        let Some(endpoint) = peer_endpoints.get(mac).copied().filter(|_| peers.get(mac).is_some_and(|(_, seen)| endpoint_current(*seen, Instant::now()))) else {
                             eprintln!("PLC110 send rejected mac={mac}: receiver unavailable (known_peer={} port={:?})",
                                 peers.contains_key(mac), peer_endpoints.get(mac));
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
@@ -796,9 +804,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
                         let flags = endpoint.flags.unwrap_or(0);
-                        let discovered_at = peers[mac].1;
                         let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
-                            radio_peers, flags, discovered_at, payload, events.clone(), internal_tx.clone()));
+                            radio_peers, flags, payload, events.clone(), internal_tx.clone()));
                         sends.insert(mac.to_string(), task);
                     },
                     _ => {}
@@ -1027,7 +1034,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             discovery_in_flight.insert(key, task);
                         }
                         let before = peers.len();
-                        peers.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(45));
+                        peers.retain(|_, (_, at)| endpoint_current(*at, now));
                         peer_endpoints.retain(|mac, _| peers.contains_key(mac));
                         if peers.len() != before { send_peers(&events, &peers, discovering); }
 
@@ -1158,6 +1165,16 @@ mod tests {
 
     use super::CellularGuard;
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn confirmed_endpoints_expire_at_the_discovery_boundary() {
+        use std::time::{Duration, Instant};
+
+        let seen = Instant::now();
+        assert!(super::endpoint_current(seen, seen));
+        assert!(super::endpoint_current(seen, seen + Duration::from_secs(44)));
+        assert!(!super::endpoint_current(seen, seen + Duration::from_secs(45)));
+    }
 
     #[test]
     fn distinguishes_transient_discovery_from_explicit_rejection() {
