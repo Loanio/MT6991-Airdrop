@@ -1,0 +1,215 @@
+diff --git a/crates/owly-radio/src/native.rs b/crates/owly-radio/src/native.rs
+index 3ad5b99..d6d907e 100644
+--- a/crates/owly-radio/src/native.rs
++++ b/crates/owly-radio/src/native.rs
+@@ -12,6 +12,8 @@
+ use std::ffi::CString;
+ use std::io;
+ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU64, Ordering};
+ use std::time::{Duration, Instant};
+ 
+ use crate::radio::{MacAddr, PeerInfo};
+@@ -19,7 +21,7 @@ use owly_awdl::driver::{self, Air, Netif, Received, Running};
+ use owly_awdl::frame::Frame;
+ use owly_awdl::{Config, Ipv6Packet};
+ use tokio::io::unix::AsyncFd;
+-use tokio::sync::watch;
++use tokio::sync::{Semaphore, watch};
+ 
+ use crate::radiotap;
+ use crate::rtnl::Rtnl;
+@@ -76,6 +78,7 @@ impl Native {
+             cfg,
+             move || {
+                 let monitor = Monitor {
++                    retries: RetrySender::new(air.try_clone()?),
+                     fd: register(air)?,
+                     buf: vec![0; 16 * 1024],
+                     local: mac,
+@@ -110,11 +113,79 @@ impl Native {
+ /// The monitor interface's packet socket.
+ struct Monitor {
+     fd: AsyncFd<OwnedFd>,
++    retries: RetrySender,
+     buf: Vec<u8>,
+     local: MacAddr,
+     stats: MonitorStats,
+ }
+ 
++/// One AWDL slot, used to separate copies without blocking the radio loop.
++const RETRY_INTERVAL: Duration = Duration::from_micros(16_384);
++/// Maximum number of frames with pending retransmissions.
++const MAX_PENDING_RETRIES: usize = 128;
++
++#[derive(Default)]
++struct RetryCounts {
++    accepted: AtomicU64,
++    failed: AtomicU64,
++}
++
++/// Schedules duplicate unicast frames while the radio loop continues receiving.
++struct RetrySender {
++    fd: Arc<OwnedFd>,
++    slots: Arc<Semaphore>,
++    stop: watch::Sender<bool>,
++    counts: Arc<RetryCounts>,
++}
++
++impl RetrySender {
++    /// Creates a bounded retransmission scheduler for one radio session.
++    fn new(fd: OwnedFd) -> Self {
++        let (stop, _) = watch::channel(false);
++        Self {
++            fd: Arc::new(fd),
++            slots: Arc::new(Semaphore::new(MAX_PENDING_RETRIES)),
++            stop,
++            counts: Arc::new(RetryCounts::default()),
++        }
++    }
++
++    /// Queues retries without delaying the original frame or the receive loop.
++    ///
++    /// @param bytes The radiotap frame with the retry bit set.
++    /// @param copies The total number of transmissions, including the original.
++    /// @return Whether the retries were scheduled.
++    fn schedule(&self, bytes: Vec<u8>, copies: u8) -> bool {
++        if copies <= 1 { return true; }
++        let Ok(permit) = self.slots.clone().try_acquire_owned() else { return false; };
++        let fd = self.fd.clone();
++        let counts = self.counts.clone();
++        let mut stop = self.stop.subscribe();
++        tokio::spawn(async move {
++            let _permit = permit;
++            for _ in 1..copies.min(4) {
++                if *stop.borrow() { break; }
++                tokio::select! {
++                    biased;
++                    _ = stop.changed() => break,
++                    _ = tokio::time::sleep(RETRY_INTERVAL) => {}
++                }
++                match nix::unistd::write(fd.as_ref(), &bytes) {
++                    Ok(n) if n == bytes.len() => { counts.accepted.fetch_add(1, Ordering::Relaxed); }
++                    _ => { counts.failed.fetch_add(1, Ordering::Relaxed); }
++                }
++            }
++        });
++        true
++    }
++}
++
++impl Drop for RetrySender {
++    fn drop(&mut self) {
++        self.stop.send_replace(true);
++    }
++}
++
+ /// Classifies frames delivered to the packet socket without inspecting payloads.
+ #[derive(Debug, PartialEq, Eq)]
+ enum FrameClass {
+@@ -156,6 +227,7 @@ struct MonitorStats {
+     tx: u64,
+     busy: u64,
+     failed: u64,
++    retry_skipped: u64,
+     last_peer: Option<MacAddr>,
+ }
+ 
+@@ -163,7 +235,7 @@ impl MonitorStats {
+     /// Starts a new observation interval.
+     fn new() -> Self {
+         Self { since: Instant::now(), own: 0, action: 0, data: 0, other: 0,
+-            invalid: 0, tx: 0, busy: 0, failed: 0, last_peer: None }
++            invalid: 0, tx: 0, busy: 0, failed: 0, retry_skipped: 0, last_peer: None }
+     }
+ 
+     /// Records a received 802.11 frame.
+@@ -178,11 +250,12 @@ impl MonitorStats {
+     }
+ 
+     /// Reports packet-socket observations at most once per interval.
+-    fn report(&mut self) {
++    fn report(&mut self, retries: &RetryCounts) {
+         if self.since.elapsed() < Duration::from_secs(15) { return; }
+-        eprintln!("PLC110 radio socket rx own={} awdl_action={} awdl_data={} other={} invalid={} last_peer={:?}; tx accepted={} busy={} failed={}",
++        eprintln!("PLC110 radio socket rx own={} awdl_action={} awdl_data={} other={} invalid={} last_peer={:?}; tx accepted={} busy={} failed={} retry accepted={} failed={} skipped={}",
+             self.own, self.action, self.data, self.other, self.invalid, self.last_peer,
+-            self.tx, self.busy, self.failed);
++            self.tx, self.busy, self.failed, retries.accepted.swap(0, Ordering::Relaxed),
++            retries.failed.swap(0, Ordering::Relaxed), self.retry_skipped);
+         *self = Self::new();
+     }
+ }
+@@ -196,14 +269,14 @@ impl Air for Monitor {
+                 Ok(Ok(n)) => {
+                     if let Some(rx) = radiotap::parse(&self.buf[..n]) {
+                         self.stats.received(classify_frame(rx.frame, self.local));
+-                        self.stats.report();
++                        self.stats.report(&self.retries.counts);
+                         return Ok(Received {
+                             bytes: rx.frame.to_vec(),
+                             rssi: rx.rssi,
+                         });
+                     }
+                     self.stats.invalid += 1;
+-                    self.stats.report();
++                    self.stats.report(&self.retries.counts);
+                 }
+                 Ok(Err(e)) => {
+                     return Err(io::Error::new(
+@@ -219,7 +292,7 @@ impl Air for Monitor {
+     fn send(&mut self, mut frame: Frame) -> Result<(), Frame> {
+         let mut buf = radiotap::tx_header(frame.rate, frame.no_ack);
+         buf.extend_from_slice(&frame.bytes);
+-        self.stats.report();
++        self.stats.report(&self.retries.counts);
+         match nix::unistd::write(self.fd.get_ref(), &buf) {
+             Ok(n) if n == buf.len() => {
+                 self.stats.tx += 1;
+@@ -230,12 +303,8 @@ impl Air for Monitor {
+                     frame.bytes[1] |= 0x08;
+                     let mut retry = radiotap::tx_header(frame.rate, frame.no_ack);
+                     retry.extend_from_slice(&frame.bytes);
+-                    for _ in 1..copies {
+-                        std::thread::sleep(std::time::Duration::from_millis(2));
+-                        match nix::unistd::write(self.fd.get_ref(), &retry) {
+-                            Ok(n) if n == retry.len() => self.stats.tx += 1,
+-                            _ => self.stats.failed += 1,
+-                        }
++                    if !self.retries.schedule(retry, copies) {
++                        self.stats.retry_skipped += 1;
+                     }
+                 }
+                 Ok(())
+@@ -461,6 +530,30 @@ mod monitor_tests {
+         assert_eq!(classify_frame(&frame[..10], local), FrameClass::Invalid);
+     }
+ 
++    #[tokio::test]
++    async fn schedules_retries_and_stops_them_with_the_session() {
++        use std::os::fd::OwnedFd;
++        use std::os::unix::net::UnixDatagram;
++        use std::time::Duration;
++
++        let (tx, rx) = UnixDatagram::pair().unwrap();
++        rx.set_nonblocking(true).unwrap();
++        let rx = tokio::net::UnixDatagram::from_std(rx).unwrap();
++        let retries = super::RetrySender::new(OwnedFd::from(tx));
++        assert!(retries.schedule(vec![1, 2, 3], 3));
++        let mut buf = [0; 8];
++        for _ in 0..2 {
++            let n = tokio::time::timeout(Duration::from_secs(1), rx.recv(&mut buf)).await.unwrap().unwrap();
++            assert_eq!(&buf[..n], &[1, 2, 3]);
++        }
++        let permit = retries.slots.clone().try_acquire_many_owned(super::MAX_PENDING_RETRIES as u32).unwrap();
++        assert!(!retries.schedule(vec![4], 2));
++        drop(permit);
++        assert!(retries.schedule(vec![5], 2));
++        drop(retries);
++        assert!(tokio::time::timeout(Duration::from_millis(60), rx.recv(&mut buf)).await.is_err());
++    }
++
+     #[test]
+     fn counts_received_frames() {
+         let peer = MacAddr([6, 1, 2, 3, 4, 5]);
