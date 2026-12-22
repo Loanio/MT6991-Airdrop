@@ -62,7 +62,7 @@ fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool, r
 /// Selects a preferred AWDL social channel from the connected Wi-Fi band.
 fn channel_for_wifi_frequency(frequency: Option<u32>) -> u8 {
     match frequency {
-        Some(5000..5700) => 44,
+        Some(5000..5700) => 6,
         _ => 149,
     }
 }
@@ -71,20 +71,15 @@ fn channel_for_wifi_frequency(frequency: Option<u32>) -> u8 {
 fn next_scan_channel(current: u8, preferred: u8) -> u8 {
     let order = match preferred {
         44 => [44, 6, 149],
-        6 => [6, 44, 149],
+        6 => [6, 149, 44],
         _ => [149, 44, 6],
     };
     let index = order.iter().position(|channel| *channel == current).unwrap_or(2);
     order[(index + 1) % order.len()]
 }
 
-/// Minimum uninterrupted listening time on a secondary social channel.
+/// Listening time on each social channel during discovery.
 const SCAN_DWELL: Duration = Duration::from_secs(20);
-
-/// Keeps the preferred channel available across a BLE discovery window.
-fn scan_dwell(channel: u8, preferred: u8) -> Duration {
-    if channel == preferred { Duration::from_secs(60) } else { SCAN_DWELL }
-}
 
 /// Reports whether a radio or displayed peer must be preserved during a scan.
 fn scan_peer_present(radio_peers: usize, displayed_peers: usize, discovering: bool) -> bool {
@@ -860,7 +855,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if scan_remaining > 0 {
                         if !idle {
                             scan_since = Some(now);
-                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= scan_dwell(s.channel, preferred_channel)) {
+                        } else if scan_since.is_some_and(|at| now.duration_since(at) >= SCAN_DWELL) {
                             let next = if scan_remaining == 1 { preferred_channel }
                                 else { next_scan_channel(s.channel, preferred_channel) };
                             scan_remaining -= 1;
@@ -988,10 +983,8 @@ mod tests {
     }
 
     #[test]
-    fn listens_longer_on_the_preferred_channel() {
-        assert_eq!(super::scan_dwell(44, 44), std::time::Duration::from_secs(60));
-        assert_eq!(super::scan_dwell(6, 44), std::time::Duration::from_secs(20));
-        assert_eq!(super::scan_dwell(149, 149), std::time::Duration::from_secs(60));
+    fn listens_equally_on_each_social_channel() {
+        assert_eq!(super::SCAN_DWELL, std::time::Duration::from_secs(20));
     }
 
     #[test]
@@ -1002,7 +995,9 @@ mod tests {
         assert_eq!(next_scan_channel(149, 149), 44);
         assert_eq!(next_scan_channel(44, 149), 6);
         assert_eq!(next_scan_channel(6, 149), 149);
-        assert_eq!(next_scan_channel(6, 6), 44);
+        assert_eq!(next_scan_channel(6, 6), 149);
+        assert_eq!(next_scan_channel(149, 6), 44);
+        assert_eq!(next_scan_channel(44, 6), 6);
         assert_eq!(next_scan_channel(0, 6), 6);
     }
 
@@ -1095,9 +1090,9 @@ mod tests {
 
     #[test]
     fn selects_channel_for_five_ghz_wifi() {
-        assert_eq!(channel_for_wifi_frequency(Some(5000)), 44);
-        assert_eq!(channel_for_wifi_frequency(Some(5240)), 44);
-        assert_eq!(channel_for_wifi_frequency(Some(5699)), 44);
+        assert_eq!(channel_for_wifi_frequency(Some(5000)), 6);
+        assert_eq!(channel_for_wifi_frequency(Some(5240)), 6);
+        assert_eq!(channel_for_wifi_frequency(Some(5699)), 6);
         assert_eq!(channel_for_wifi_frequency(Some(5700)), 149);
         assert_eq!(channel_for_wifi_frequency(Some(5899)), 149);
     }

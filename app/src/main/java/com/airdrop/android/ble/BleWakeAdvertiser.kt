@@ -55,6 +55,8 @@ object BleWakeAdvertiser {
     private var handler: Handler? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var callback: AdvertiseCallback? = null
+    private var advertisingSetSession: BleWakeAdvertisingSet? = null
+    private var advertisingSetUnavailable = false
     @Volatile private var running = false
     private var startedAt = 0L
     private var retries = 0
@@ -105,7 +107,7 @@ object BleWakeAdvertiser {
         when (state) {
             BluetoothAdapter.STATE_TURNING_OFF,
             BluetoothAdapter.STATE_OFF -> {
-                if (running || callback != null || advertiser != null) {
+                if (running || callback != null || advertiser != null || advertisingSetSession != null) {
                     Log.i(TAG, "$MARK Bluetooth adapter stopped; preserving ${holds.size} hold(s) for resume")
                 }
                 running = false
@@ -114,6 +116,10 @@ object BleWakeAdvertiser {
                 retries = 0
                 callback = null
                 advertiser = null
+                val session = advertisingSetSession
+                advertisingSetSession = null
+                session?.close()
+                advertisingSetUnavailable = false
                 showingLegacyV1 = false
                 handler?.removeCallbacks(sweep)
                 cancelRefresh()
@@ -201,7 +207,7 @@ object BleWakeAdvertiser {
             callback = null; advertiser = null
             stopAdvertisement(adv, cb)
         }
-        if (starting || callback != null) {
+        if (starting || callback != null || advertisingSetSession != null) {
             Log.i(TAG, "$MARK begin($reason) skipped: a start is already in flight")
             return
         }
@@ -254,7 +260,79 @@ object BleWakeAdvertiser {
         liveV1Data = dataV1
         liveSettings = settings
         showingLegacyV1 = false
-        startWithData(adv, settings, dataV3, bytesV3, reason, why, refresh = false, switchRetries = 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !advertisingSetUnavailable) {
+            startAdvertisingSet(adv, selected, dataV3)
+        } else {
+            startWithData(adv, settings, dataV3, bytesV3, reason, why, refresh = false, switchRetries = 0)
+        }
+    }
+
+    /**
+     * Starts an advertising set and falls back to the legacy API if the controller rejects it.
+     *
+     * @param adv The current Bluetooth advertiser.
+     * @param selected The initial advertising profile.
+     * @param data The initial AirDrop payload.
+     */
+    private fun startAdvertisingSet(adv: BluetoothLeAdvertiser, selected: BleWakeProfile, data: AdvertiseData) {
+        val h = handler ?: return
+        lateinit var session: BleWakeAdvertisingSet
+        session = BleWakeAdvertisingSet(
+            advertiser = adv,
+            handler = h,
+            onStarted = {
+                if (advertisingSetSession === session) {
+                    running = true
+                    startedAt = SystemClock.elapsedRealtime()
+                    retries = 0
+                    Log.i(TAG, "$MARK advertising AirDrop wake with in-place payload updates (profile=$selected)")
+                    armSweep()
+                    reconcileProfile()
+                    scheduleRefresh()
+                }
+            },
+            onDataUpdated = { legacy ->
+                if (advertisingSetSession === session) {
+                    showingLegacyV1 = legacy
+                    Log.i(TAG, "$MARK updated AirDrop wake payload in place (version=${if (legacy) 1 else 3})")
+                    reconcileProfile()
+                    scheduleRefresh()
+                }
+            },
+            onProfileUpdated = { updated ->
+                if (advertisingSetSession === session) {
+                    profile = updated
+                    liveSettings = settingsFor(updated)
+                    Log.i(TAG, "$MARK updated advertising profile to $updated")
+                    reconcileProfile()
+                    scheduleRefresh()
+                }
+            },
+            onFailure = { reason ->
+                if (advertisingSetSession === session) {
+                    advertisingSetUnavailable = true
+                    running = false
+                    Log.w(TAG, "$MARK advertising set unavailable ($reason); using legacy advertising")
+                    // Allow the controller to release the previous advertising instance.
+                    h.postDelayed({
+                        if (advertisingSetSession !== session) return@postDelayed
+                        advertisingSetSession = null
+                        if (holds.isEmpty()) {
+                            end("advertising set failed after last hold")
+                            return@postDelayed
+                        }
+                        val settings = liveSettings ?: return@postDelayed
+                        val bytes = liveV3Bytes ?: return@postDelayed
+                        val initial = liveV3Data ?: return@postDelayed
+                        showingLegacyV1 = false
+                        startWithData(adv, settings, initial, bytes, holds.first(), "advertising set fallback", refresh = false, switchRetries = 0)
+                    }, 400L)
+                }
+            },
+        )
+        advertiser = adv
+        advertisingSetSession = session
+        session.start(selected, data)
     }
 
     /** Selects the advertising rate and power for the current protocol phase. */
@@ -277,6 +355,14 @@ object BleWakeAdvertiser {
         if (!running || holds.isEmpty()) return
         val wanted = bleWakeProfile(holds)
         if (profile == wanted) return
+        val session = advertisingSetSession
+        if (session != null) {
+            if (!session.busy) {
+                cancelRefresh()
+                session.updateProfile(wanted)
+            }
+            return
+        }
         val adv = advertiser ?: return
         val data = liveV3Data ?: return
         val bytes = liveV3Bytes ?: return
@@ -405,7 +491,7 @@ object BleWakeAdvertiser {
         val h = handler ?: return
         h.removeCallbacks(refresh)
         if (running && holds.isNotEmpty() && shouldRotateBleWake(profile, peerAvailable)) {
-            h.postDelayed(refresh, bleWakeRefreshDelay(showingLegacyV1))
+            h.postDelayed(refresh, bleWakeRefreshDelay(showingLegacyV1, advertisingSetSession != null))
         }
     }
 
@@ -416,6 +502,13 @@ object BleWakeAdvertiser {
     private val refresh = Runnable {
         if (!running || holds.isEmpty() || !shouldRotateBleWake(profile, peerAvailable)) {
             if (holds.isEmpty()) end("no holds left")
+            return@Runnable
+        }
+        val session = advertisingSetSession
+        if (session != null) {
+            val legacy = !showingLegacyV1
+            val data = if (legacy) liveV1Data else liveV3Data
+            if (data != null && !session.busy) session.updateData(legacy, data)
             return@Runnable
         }
         val adv = advertiser
@@ -473,6 +566,9 @@ object BleWakeAdvertiser {
         val adv = advertiser
         val cb = callback
         advertiser = null; callback = null
+        val session = advertisingSetSession
+        advertisingSetSession = null
+        session?.close()
         if (running || adv != null) {
             val secs = if (startedAt > 0) (SystemClock.elapsedRealtime() - startedAt) / 1000 else 0
             Log.i(TAG, "$MARK advertising stopped after ${secs}s ($why, holdsEmpty=$held)")
@@ -590,7 +686,7 @@ object BleWakeAdvertiser {
                 callback = null; advertiser = null
                 stopAdvertisement(adv, cb)
             }
-            if (callback == null) begin(ctx, holds.first(), "sweep") else armSweep()
+            if (callback == null && advertisingSetSession == null) begin(ctx, holds.first(), "sweep") else armSweep()
         }
     }
 
