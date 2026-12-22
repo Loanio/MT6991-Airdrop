@@ -1,0 +1,166 @@
+--- a/crates/owly-awdl/Cargo.toml
++++ b/crates/owly-awdl/Cargo.toml
+@@ -13,6 +13,7 @@
+ # The driver: a Node on a thread of its own, between a radio and the host's
+ # network interface. Needs std and tokio.
+ plc110-data-probe = []
++plc110-directed-mdns = []
+ driver = ["dep:tokio", "dep:tracing"]
+ 
+ [dependencies]
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -190,6 +190,27 @@
+ /// oldest is dropped, so a host should stop handing in packets while
+ /// [`Node::backlog`] is this long, as legacy stopped reading `awdl0`.
+ pub const UNICAST_QUEUE: usize = 128;
++/// Maximum number of peers addressed per multicast DNS packet.
++#[cfg(feature = "plc110-directed-mdns")]
++const DIRECTED_MDNS_PEERS: usize = 8;
++
++/// Check for an IPv6 multicast DNS datagram without extension headers.
++#[cfg(feature = "plc110-directed-mdns")]
++fn is_multicast_mdns(packet: &Ipv6Packet) -> bool {
++    const GROUP: MacAddr = MacAddr([0x33, 0x33, 0, 0, 0, 0xfb]);
++    const IPV6_GROUP: [u8; 16] = [0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfb];
++    let data = &packet.data;
++    if packet.dst != GROUP || data.len() < 48 || data[0] >> 4 != 6 ||
++        data[6] != 17 || data[7] != 255 || data[24..40] != IPV6_GROUP {
++        return false;
++    }
++    let payload_len = u16::from_be_bytes([data[4], data[5]]) as usize;
++    let udp_len = u16::from_be_bytes([data[44], data[45]]) as usize;
++    payload_len >= 8 && payload_len <= data.len() - 40 &&
++        udp_len >= 8 && udp_len <= payload_len &&
++        data[40..42] == 5353u16.to_be_bytes() && data[42..44] == 5353u16.to_be_bytes()
++}
++
+ /// Multicast packets waiting at most, as many as legacy kept.
+ const MULTICAST_QUEUE: usize = 16;
+ const HELD_SYNS: usize = 128;
+@@ -560,12 +581,36 @@
+         }
+     }
+ 
++    /// Queue bounded link-layer unicast copies of multicast DNS for known peers.
++    /// The IPv6 destination remains multicast, and the original broadcast is retained.
++    #[cfg(feature = "plc110-directed-mdns")]
++    fn queue_directed_mdns(&mut self, now: Time, packet: &Ipv6Packet) {
++        if !is_multicast_mdns(packet) {
++            return;
++        }
++        for peer in self.peers.values().filter(|peer| peer.valid && peer.mac != self.cfg.addr)
++            .take(DIRECTED_MDNS_PEERS) {
++            if self.unicast.len() >= UNICAST_QUEUE {
++                break;
++            }
++            if self.unicast.iter().any(|q| q.packet.dst == peer.mac &&
++                q.packet.src == packet.src && q.packet.data == packet.data) {
++                continue;
++            }
++            let mut copy = packet.clone();
++            copy.dst = peer.mac;
++            self.unicast.push_back(Queued { packet: copy, at: now });
++        }
++    }
++
+     fn enqueue(&mut self, now: Time, packet: Ipv6Packet, out: &mut Vec<Action>) {
+         if packet.dst == self.cfg.addr {
+             out.push(Action::Deliver(packet));
+             return;
+         }
+         let queue = if packet.dst.is_multicast() {
++            #[cfg(feature = "plc110-directed-mdns")]
++            self.queue_directed_mdns(now, &packet);
+             if self.multicast.len() == MULTICAST_QUEUE {
+                 self.multicast.pop_front();
+                 self.stats.dropped_queue_full += 1;
+@@ -918,3 +963,88 @@
+         t.max(now)
+     }
+ }
++
++#[cfg(all(test, feature = "plc110-directed-mdns"))]
++mod directed_mdns_tests {
++    use super::{Channel, Config, Ipv6Packet, MacAddr, Node, Peer, Presence, RadioConstraints, Time,
++        DIRECTED_MDNS_PEERS, UNICAST_QUEUE, is_multicast_mdns};
++
++    const LOCAL: MacAddr = MacAddr([2, 0, 0, 0, 0, 1]);
++    const GROUP: MacAddr = MacAddr([0x33, 0x33, 0, 0, 0, 0xfb]);
++
++    fn node() -> Node {
++        Node::new(Config::new(LOCAL, "PLC110", RadioConstraints {
++            channel: Channel(6), presence: Presence::Fixed,
++        }), Time(0))
++    }
++
++    fn mdns() -> Ipv6Packet {
++        let mut data = alloc::vec![0; 48];
++        data[0] = 0x60;
++        data[5] = 8;
++        data[6] = 17;
++        data[7] = 255;
++        data[24] = 0xff;
++        data[25] = 2;
++        data[39] = 0xfb;
++        data[40..42].copy_from_slice(&5353u16.to_be_bytes());
++        data[42..44].copy_from_slice(&5353u16.to_be_bytes());
++        data[45] = 8;
++        Ipv6Packet { dst: GROUP, src: LOCAL, data }
++    }
++
++    fn add_peer(node: &mut Node, id: u8, valid: bool) -> MacAddr {
++        let mac = MacAddr([2, 0, 0, 0, 1, id]);
++        let mut peer = Peer::new(mac, Time(0));
++        peer.valid = valid;
++        node.peers.insert(mac, peer);
++        mac
++    }
++
++    #[test]
++    fn keeps_multicast_and_directs_only_to_valid_peers() {
++        let mut node = node();
++        let peer = add_peer(&mut node, 1, true);
++        add_peer(&mut node, 2, false);
++        let packet = mdns();
++        node.enqueue(Time(0), packet.clone(), &mut alloc::vec::Vec::new());
++        assert_eq!(node.multicast.len(), 1);
++        assert_eq!(node.multicast[0].packet, packet);
++        assert_eq!(node.unicast.len(), 1);
++        assert_eq!(node.unicast[0].packet.dst, peer);
++        assert_eq!(node.unicast[0].packet.data, packet.data);
++        node.enqueue(Time(1), packet, &mut alloc::vec::Vec::new());
++        assert_eq!(node.unicast.len(), 1);
++    }
++
++    #[test]
++    fn rejects_other_or_malformed_packets() {
++        let packet = mdns();
++        assert!(is_multicast_mdns(&packet));
++        for (offset, value) in [(0, 0x40), (5, 7), (6, 6), (7, 64), (39, 1),
++            (40, 0), (42, 0), (45, 7)] {
++            let mut bad = packet.clone();
++            bad.data[offset] = value;
++            assert!(!is_multicast_mdns(&bad));
++        }
++        let mut bad = packet.clone();
++        bad.data.truncate(47);
++        assert!(!is_multicast_mdns(&bad));
++        bad = packet;
++        bad.dst = MacAddr::BROADCAST;
++        assert!(!is_multicast_mdns(&bad));
++    }
++
++    #[test]
++    fn bounds_peer_fanout_and_preserves_a_full_unicast_queue() {
++        let mut node = node();
++        for id in 1..=16 { add_peer(&mut node, id, true); }
++        node.queue_directed_mdns(Time(0), &mdns());
++        assert_eq!(node.unicast.len(), DIRECTED_MDNS_PEERS);
++        while node.unicast.len() < UNICAST_QUEUE {
++            node.unicast.push_back(super::Queued { packet: mdns(), at: Time(0) });
++        }
++        node.queue_directed_mdns(Time(1), &mdns());
++        assert_eq!(node.unicast.len(), UNICAST_QUEUE);
++    }
++}
