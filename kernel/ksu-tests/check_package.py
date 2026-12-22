@@ -78,6 +78,8 @@ def check_package(path):
             r"^STAGE=.*$", "STAGE=" + shlex.quote(str(stage)), source, count=1, flags=re.M
         )
         require(count == 1, "Missing installer stage")
+        source = re.sub(r"^PREVIOUS=.*$", "PREVIOUS=" + shlex.quote(str(root / "previous-stage")),
+                        source, count=1, flags=re.M)
         script = module / "customize.sh"
         script.write_text(source)
         for attempt in range(2):

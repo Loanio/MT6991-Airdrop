@@ -1,6 +1,7 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-wondertap-v154
+STAGE=/metadata/airdrop/ksu-wondertap-v155
+PREVIOUS=/metadata/airdrop/ksu-wondertap-v154
 set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || abort "Could not make the preinit helper executable"
 set_perm "$MODPATH/preinit/bin/bind-group" 0 0 0755 || abort "Could not make the group helper executable"
 for script in post-fs-data.sh service.sh; do
@@ -23,8 +24,21 @@ stage_provider() (
 
     set_perm "$WORK" 0 0 0755 || exit 1
     for payload in $PAYLOADS; do
-        cp "$MODPATH/payload/$payload" "$WORK/$payload" || exit 1
-        set_perm "$WORK/$payload" 0 0 0644 || exit 1
+        # Reuse identical immutable payloads on the small metadata partition.
+        linked=0
+        if [ -f "$PREVIOUS/$payload" ] && cmp -s "$MODPATH/payload/$payload" "$PREVIOUS/$payload"; then
+            if ln "$PREVIOUS/$payload" "$WORK/$payload"; then
+                linked=1
+            fi
+        fi
+        if [ "$linked" = 0 ]; then
+            cp "$MODPATH/payload/$payload" "$WORK/$payload" || exit 1
+            set_perm "$WORK/$payload" 0 0 0644 || exit 1
+        fi
+        cmp -s "$MODPATH/payload/$payload" "$WORK/$payload" || {
+            echo "Incomplete WLAN provider copy: $payload" >&2
+            exit 1
+        }
     done
 
     # Reinstallation must never overwrite an existing provider stage.

@@ -38,6 +38,8 @@ class ProviderStagingTests(unittest.TestCase):
         source, count = re.subn(
             r"^STAGE=.*$", "STAGE=" + str(self.stage), source, count=1, flags=re.M
         )
+        source = re.sub(r"^PREVIOUS=.*$", "PREVIOUS=" + str(self.stage.parent / "ksu-wondertap-v154"),
+                        source, count=1, flags=re.M)
         self.assertEqual(count, 1)
         script = self.root / "customize.sh"
         script.write_text(source)
@@ -62,6 +64,41 @@ class ProviderStagingTests(unittest.TestCase):
         for name in PAYLOADS:
             self.assertEqual((self.stage / name).read_bytes(), (self.module / "payload" / name).read_bytes())
         self.assertEqual(self.run_stage().returncode, 0)
+        self.assert_previous_unchanged()
+
+    def test_reuse_identical_previous_payloads(self):
+        """Link identical previous payloads without changing their contents."""
+        previous = self.stage.parent / "ksu-wondertap-v154"
+        previous.mkdir()
+        for name in PAYLOADS:
+            (previous / name).write_bytes((self.module / "payload" / name).read_bytes())
+        self.assertEqual(self.run_stage().returncode, 0)
+        for name in PAYLOADS:
+            self.assertTrue(os.path.samefile(previous / name, self.stage / name))
+        self.assert_previous_unchanged()
+
+    def test_changed_previous_payload_is_copied(self):
+        """Keep a changed payload independent of the earlier stage."""
+        previous = self.stage.parent / "ksu-wondertap-v154"
+        previous.mkdir()
+        for name in PAYLOADS:
+            (previous / name).write_bytes(b"old payload")
+        self.assertEqual(self.run_stage().returncode, 0)
+        for name in PAYLOADS:
+            self.assertFalse(os.path.samefile(previous / name, self.stage / name))
+            self.assertEqual((previous / name).read_bytes(), b"old payload")
+
+    def test_incomplete_copy_is_rejected(self):
+        """Reject a copy command that reports success after writing partial data."""
+        commands = self.root / "bin"
+        commands.mkdir()
+        copy = commands / "cp"
+        copy.write_text('#!/bin/sh\nprintf partial > "$2"\nexit 0\n')
+        copy.chmod(0o755)
+        result = self.run_stage(commands)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Incomplete WLAN provider copy", result.stderr)
+        self.assertFalse(self.stage.exists())
         self.assert_previous_unchanged()
 
     def test_reject_changed_reinstall(self):
