@@ -29,6 +29,6 @@ Upload requests report the sum of the offered files' uncompressed sizes in Total
 
 Discovery requests include the configured sender computer name, model name and ID. The TCP sockets used by the sender and receiver request a maximum segment size of 512 bytes. This bounds outgoing segments and advertises a small receive MSS on Linux. The setting addresses observed AWDL retransmissions and needs validation on the device.
 
-A refused connection to an inferred endpoint is held until a new discovery session or an advertised endpoint is available. Advertised endpoints remain eligible for later retries.
+A refused connection to an inferred endpoint is retried after a 15-second cooldown. An advertised endpoint or a new discovery session clears that cooldown. Radio peers without a confirmed receiver do not prevent the share-sheet channel scan from continuing.
 
 The receiver advertises the SHA-256 fingerprint of its persistent TLS certificate in the DNS-SD TXT `h` field. Its instance and sender ID are derived from that fingerprint. Transfer connections offer the same certificate when requested. Discovery connections omit a client certificate. An unanswered or interrupted offer is reported as a failure, while explicit HTTP 401 and 403 responses are reported as refusals.
