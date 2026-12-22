@@ -58,7 +58,7 @@ class ProviderLabelTests(unittest.TestCase):
         self.assertLess(group.index("plc110_begin_boot_attempt(argv[2])"),
                         group.index("plc110_bind_group(pairs"))
         service = (PREINIT.parents[0] / "service.sh").read_text()
-        self.assertLess(service.index("if ! boot_confirmed"),
+        self.assertLess(service.index("if ! plc110_wait_for_stable_boot boot_confirmed"),
                         service.index("if [ ! -f /data/adb/owly/plc110-enabled"))
         self.assertIn('getprop sys.boot_completed', service)
         self.assertIn('getprop gsm.version.baseband', service)

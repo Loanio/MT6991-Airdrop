@@ -23,3 +23,5 @@ An out-of-coverage SIM can also cause the safeguard to leave the stock fallback
 in place.
 
 The service checks the pending marker in the same versioned stage as preinit. Source and package tests verify this path against the module version.
+
+The boot guard requires six consecutive successful checks, five seconds apart, within 24 attempts. An interrupted sequence restarts the count. This observes initial stability and cannot guarantee later modem health.

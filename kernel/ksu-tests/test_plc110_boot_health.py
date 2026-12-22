@@ -38,6 +38,43 @@ plc110_cellular_ready
         return subprocess.run(["sh", "-c", script, "sh", str(HEALTH)], env=env,
                               capture_output=True, text=True, check=False).returncode == 0
 
+    def test_stable_boot_window(self):
+        """Require consecutive readiness checks and stop after a bounded wait."""
+        script = r'''
+. "$1"
+sleep() { [ "$1" = 5 ]; }
+checks=0
+ready() {
+    checks=$((checks + 1))
+    case "$MODE" in
+        stable) return 0 ;;
+        recovery) [ "$checks" -ne 4 ] ;;
+        intermittent) [ $((checks % 2)) -eq 1 ] ;;
+        failed) return 1 ;;
+    esac
+}
+plc110_wait_for_stable_boot ready
+status=$?
+echo "$checks"
+exit "$status"
+'''
+        for mode, expected_status, expected_checks in (
+            ("stable", 0, 6), ("recovery", 0, 10),
+            ("intermittent", 1, 24), ("failed", 1, 24),
+        ):
+            with self.subTest(mode=mode):
+                result = subprocess.run(["sh", "-c", script, "sh", str(HEALTH)],
+                                        env=dict(os.environ, MODE=mode), capture_output=True,
+                                        text=True, check=False)
+                self.assertEqual(result.returncode, expected_status)
+                self.assertEqual(int(result.stdout.strip()), expected_checks)
+
+    def test_stable_boot_requires_a_predicate(self):
+        """Reject an empty readiness check."""
+        result = subprocess.run(["sh", "-c", '. "$1"; plc110_wait_for_stable_boot',
+                                 "sh", str(HEALTH)], capture_output=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+
     def test_registered_sim(self):
         """Accept a current voice or data registration for an unlocked SIM."""
         self.assertTrue(self.check())

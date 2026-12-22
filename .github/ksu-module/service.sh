@@ -37,9 +37,8 @@ if [ "$PROVIDER_READY" != 1 ]; then
 fi
 
 # @brief Confirm a completed boot before allowing this provider on the next boot.
-PENDING=/metadata/airdrop/ksu-wondertap-v158/boot-pending
+PENDING=/metadata/airdrop/ksu-wondertap-v159/boot-pending
 if [ -f "$PENDING" ]; then
-    i=0
     # @brief Confirm cellular registration when an unlocked SIM is available.
     if [ ! -r "$MODDIR/plc110-boot-health.sh" ]; then
         echo "Cellular boot check unavailable; disabling module for next boot"
@@ -52,14 +51,7 @@ if [ -f "$PENDING" ]; then
             [ -n "$(getprop gsm.version.baseband)" ] && [ -d /sys/class/net/wlan0 ] &&
             plc110_cellular_ready
     }
-    while [ "$i" -lt 120 ]; do
-        if boot_confirmed; then
-            break
-        fi
-        sleep 1
-        i=$((i + 1))
-    done
-    if ! boot_confirmed || ! rm -f "$PENDING"; then
+    if ! plc110_wait_for_stable_boot boot_confirmed || ! rm -f "$PENDING"; then
         echo "WLAN boot was not confirmed; keeping the stock fallback for the next boot"
         touch "$MODDIR/disable"
         exit 1
