@@ -37,6 +37,12 @@ if [ "$PROVIDER_READY" != 1 ]; then
     exit 1
 fi
 
+# @brief Start the protocol stack only when the project is enabled.
+if [ ! -f /data/adb/owly/plc110-enabled ]; then
+    echo "PLC110 AirDrop is disabled; leaving the protocol stack stopped"
+    exit 0
+fi
+
 i=0
 RADIO_READY=0
 while [ "$i" -lt 45 ]; do
