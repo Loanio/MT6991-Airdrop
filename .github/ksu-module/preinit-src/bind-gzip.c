@@ -156,10 +156,18 @@ static int text_equal(const char *a, const char *b) {
     }
     return *a == 0 && *b == 0;
 }
+/**
+ * @brief Select a temporary file for an allowed boot provider.
+ *
+ * @param target The vendor module path.
+ * @return A temporary path, or null for an unsupported target.
+ */
 static const char *target_temp_path(const char *target) {
     const char *base = target;
     for (const char *p = target; *p; ++p)
         if (*p == '/') base = p + 1;
+    if (text_equal(target, "/vendor_dlkm/lib/modules/ccci_md_all.ko"))
+        return "/dev/airdrop-ccci-md-all.ko";
     if (text_equal(base, "cfg80211.ko"))
         return "/dev/airdrop-wondertap-cfg80211.ko";
     if (text_equal(base, "mac80211.ko"))
@@ -168,14 +176,27 @@ static const char *target_temp_path(const char *target) {
         return "/dev/airdrop-wondertap-wlan.ko";
     return 0;
 }
+/**
+ * @brief Bind a compressed project provider over its vendor module.
+ *
+ * @param argc Argument count.
+ * @param argv Source gzip and target module paths.
+ * @return Zero after a successful bind.
+ */
 int main(int argc, char **argv) {
     if (argc != 3)
         stop("bind-gzip: expected source.gz and target.ko\n");
     const char *temp_path = target_temp_path(argv[2]);
     if (!temp_path)
         stop("bind-gzip: unsupported WLAN provider target\n");
-    if (!ccci_ready())
-        stop("bind-gzip: CCCI callback fix is not ready\n");
+    /* The bound CCCI module may be loaded later by the vendor init sequence. */
+    int is_ccci = text_equal(argv[2], "/vendor_dlkm/lib/modules/ccci_md_all.ko");
+    if (!is_ccci && !ccci_ready()) {
+        slong marker = sc4(56, AT_FDCWD, (slong)"/dev/airdrop-ccci-bound", O_RDONLY, 0);
+        if (marker < 0)
+            stop("bind-gzip: CCCI callback fix is not ready or bound\n");
+        sc1(57, marker);
+    }
     slong target = sc4(56, AT_FDCWD, (slong)argv[2], O_RDONLY, 0);
     if (target < 0)
         stop("bind-gzip: WLAN target path is unavailable\n");
@@ -224,7 +245,15 @@ int main(int argc, char **argv) {
         sc3(35, AT_FDCWD, (slong)temp_path, 0);
         stop("bind-gzip: WLAN bind mount failed\n");
     }
-    write_text(1, "bind-gzip: A15 WLAN provider bound after CCCI readiness check\n");
+    if (is_ccci) {
+        slong marker = sc4(56, AT_FDCWD, (slong)"/dev/airdrop-ccci-bound",
+                           O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (marker < 0 || sc1(57, marker) < 0)
+            stop("bind-gzip: could not mark CCCI provider bound\n");
+        write_text(1, "bind-gzip: CCCI provider bound\n");
+    } else {
+        write_text(1, "bind-gzip: A15 WLAN provider bound after CCCI readiness check\n");
+    }
     return 0;
 }
 __asm__(

@@ -1,20 +1,31 @@
-DEP_SRC=/vendor_dlkm/lib/modules
-DEP_DST="$MODPATH/preinit/kmod"
+#!/system/bin/sh
 
-mkdir -p "$DEP_DST" || abort "Could not prepare CCCI preinit modules"
-for name in \
-    ccci_auxadc \
-    ccci_util_lib \
-    ccmni \
-    rps_perf \
-    mtk_pbm \
-    mtk_mdpm \
-    mtk_dynamic_loading_throttling; do
-    if [ ! -s "$DEP_SRC/$name.ko" ]; then
-        abort "Missing vendor CCCI dependency: $name.ko"
+STAGE=/metadata/airdrop/ksu-ccci-v101
+PAYLOAD=ccci_md_all.ko.gz
+
+set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || abort "Could not set CCCI helper permissions"
+[ -s "$MODPATH/payload/$PAYLOAD" ] || abort "Missing CCCI payload"
+
+# Publish the compressed module outside the limited KSU preinit directory.
+stage_ccci() (
+    mkdir -p "${STAGE%/*}" || exit 1
+    WORK="$STAGE.tmp.$$"
+    [ ! -e "$WORK" ] || exit 1
+    mkdir "$WORK" || exit 1
+    trap '[ -z "$WORK" ] || rm -rf "$WORK"' EXIT
+    set_perm "$WORK" 0 0 0755 || exit 1
+    cp "$MODPATH/payload/$PAYLOAD" "$WORK/$PAYLOAD" || exit 1
+    set_perm "$WORK/$PAYLOAD" 0 0 0644 || exit 1
+    if [ -e "$STAGE" ]; then
+        [ -d "$STAGE" ] || exit 1
+        cmp -s "$WORK/$PAYLOAD" "$STAGE/$PAYLOAD" || {
+            echo "CCCI stage differs; use a new module version" >&2
+            exit 1
+        }
+    else
+        mv "$WORK" "$STAGE" || exit 1
+        WORK=
     fi
-    cp "$DEP_SRC/$name.ko" "$DEP_DST/$name.ko" || abort "Could not stage $name.ko"
-done
+)
 
-set_perm_recursive "$MODPATH/preinit" 0 0 0755 0644
-
+stage_ccci || abort "Could not safely stage the CCCI provider"

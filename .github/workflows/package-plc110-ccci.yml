@@ -1,6 +1,13 @@
 name: Package PLC110 CCCI early-load fix
 
 on:
+  push:
+    branches: [main, "codex/plc110-tx-peer-20261219"]
+    paths:
+      - ".github/ksu-ccci-module/**"
+      - ".github/ksu-module/preinit-src/**"
+      - ".github/workflows/package-plc110-ccci.yml"
+      - "kernel/ksu-tests/**"
   workflow_run:
     workflows: ["Build Ace 5 Ultra modules and ABI"]
     types: [completed]
@@ -17,11 +24,22 @@ permissions:
 
 jobs:
   package:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout CCCI module files
         uses: actions/checkout@v4
+
+      - name: Resolve the matching A15 kernel build
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-plc110-kmods-a15.yml --branch "$GITHUB_REF_NAME" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          test -n "$run_id" && test "$run_id" != null
+          echo "SOURCE_RUN_ID=$run_id" >> "$GITHUB_ENV"
 
       - name: Download compiled CCCI artifact
         uses: actions/download-artifact@v4
@@ -30,13 +48,16 @@ jobs:
           path: downloaded
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id }}
+          run-id: ${{ github.event.workflow_run.id || github.event.inputs.source_run_id || env.SOURCE_RUN_ID }}
 
       - name: Install ELF inspection tools
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y kmod llvm
+          sudo apt-get install -y kmod llvm gcc-aarch64-linux-gnu gcc
+
+      - name: Test CCCI staging
+        run: python3 -m unittest discover -s kernel/ksu-tests -v
 
       - name: Assemble CCCI preinit module
         shell: bash
@@ -56,14 +77,24 @@ jobs:
           test "$KREL" = "6.6.89-android15-OP-WILD"
           EXPECTED="$KREL SMP preempt mod_unload modversions aarch64"
           test "$(modinfo -F vermagic "$ART/ccci_md_all-fixed.ko")" = "$EXPECTED"
-          mkdir -p "$PKG/preinit/kmod"
           cp -R .github/ksu-ccci-module/. "$PKG/"
           sed -i 's/\r$//' "$PKG/customize.sh" "$PKG/preinit/preinit.conf"
+          mkdir -p "$PKG/preinit/bin" "$PKG/payload" "$RUNNER_TEMP/ccci-check"
           llvm-strip --strip-debug "$ART/ccci_md_all-fixed.ko"
-          test "$(stat -c%s "$ART/ccci_md_all-fixed.ko")" -lt 2097152
-          cp "$ART/ccci_md_all-fixed.ko" "$PKG/preinit/kmod/ccci_md_all.ko"
-          chmod 755 "$PKG/customize.sh"
-          test -s "$PKG/preinit/preinit.conf"
+          gzip -9 -n -c "$ART/ccci_md_all-fixed.ko" > "$PKG/payload/ccci_md_all.ko.gz"
+          aarch64-linux-gnu-gcc -Os -static -nostdlib -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-pie -no-pie -fno-asynchronous-unwind-tables \
+            -fno-unwind-tables -Wl,-e,_start -Wl,--build-id=none -Wl,--no-undefined \
+            -I .github/ksu-module/preinit-src \
+            .github/ksu-module/preinit-src/bind-gzip.c \
+            .github/ksu-module/preinit-src/puff.c \
+            -o "$PKG/preinit/bin/bind-gzip"
+          gcc -O2 -I .github/ksu-module/preinit-src \
+            .github/ksu-module/preinit-src/puff-check.c \
+            .github/ksu-module/preinit-src/puff.c -o "$RUNNER_TEMP/ccci-check/puff-check"
+          "$RUNNER_TEMP/ccci-check/puff-check" "$PKG/payload/ccci_md_all.ko.gz" "$ART/ccci_md_all-fixed.ko"
+          test "$(du -sb "$PKG/preinit" | awk '{print $1}')" -lt 100000
+          chmod 755 "$PKG/customize.sh" "$PKG/preinit/bin/bind-gzip"
           (cd "$PKG" && zip -qr9 "$GITHUB_WORKSPACE/plc110-ccci-callback-fix.zip" .)
           sha256sum "$GITHUB_WORKSPACE/plc110-ccci-callback-fix.zip" | tee "$RUNNER_TEMP/SHA256SUMS"
           {
