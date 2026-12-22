@@ -72,6 +72,13 @@ jobs:
           python3 "$GITHUB_WORKSPACE/airdrop/kernel/patches/plc110_mtk_provider.py" "$WONDER_MAIN"
           git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
 
+      - name: Apply PLC110 AWDL identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/airdrop/kernel/patches/plc110_awdl_identity.py" "$GITHUB_WORKSPACE/opairdrop/kernel/wonder"
+          git -C "$GITHUB_WORKSPACE/opairdrop" diff --check
+
       - name: Guard Wonder SSR when virtual device is absent
         shell: bash
         run: |
