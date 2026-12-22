@@ -1,0 +1,185 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -21,6 +21,8 @@
+ 
+ use tokio::sync::watch;
+ 
++#[cfg(feature = "plc110-data-probe")]
++use crate::frame;
+ use crate::frame::Frame;
+ use crate::{Action, Config, Input, Ipv6Packet, MacAddr, Node, PeerInfo, Time, UNICAST_QUEUE};
+ 
+@@ -40,6 +42,12 @@
+ const UNICAST_GAP_US: u64 = 2_000;
+ /// Time between copies within an observed channel visit, in microseconds.
+ const COPY_INTERVAL_US: u64 = 2_500;
++/// Spacing for SYN copies across a complete fixed-channel visit cycle.
++#[cfg(feature = "plc110-data-probe")]
++const SYN_SWEEP_INTERVAL_US: u64 = 12_500;
++/// Covers one AWDL period, including the first immediate copy.
++#[cfg(feature = "plc110-data-probe")]
++const SYN_SWEEP_COPIES: u8 = 85;
+ /// Maximum number of frames waiting for another copy.
+ const MAX_PENDING_COPIES: usize = 1024;
+ 
+@@ -49,6 +57,60 @@
+     created: Time,
+     frame: Frame,
+     remaining: u8,
++    #[cfg(feature = "plc110-data-probe")]
++    syn: Option<SynKey>,
++}
++
++/// Identifies a TCP open so its sweep can stop on the matching response.
++#[cfg(feature = "plc110-data-probe")]
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct SynKey {
++    local: MacAddr,
++    remote: MacAddr,
++    local_port: u16,
++    remote_port: u16,
++    sequence: u32,
++}
++
++/// Extracts a TCP open or its SYN/ACK or RST/ACK response from an AWDL frame.
++///
++/// @param bytes The 802.11 frame without its FCS.
++/// @param reply Whether to look for a response.
++/// @return The same connection key for the open and its response.
++#[cfg(feature = "plc110-data-probe")]
++fn syn_key(bytes: &[u8], reply: bool) -> Option<SynKey> {
++    let frame::Received::Data { header, amsdu, body } = frame::parse(bytes).ok()? else {
++        return None;
++    };
++    frame::msdus(&header, amsdu, body).ok()?.into_iter().find_map(|m| {
++        let ip = m.payload;
++        if m.ethertype != 0x86dd || ip.len() < 60 || ip[0] >> 4 != 6 || ip[6] != 6 {
++            return None;
++        }
++        let payload_len = u16::from_be_bytes([ip[4], ip[5]]) as usize;
++        if payload_len < 20 || ip.len() < 40 + payload_len {
++            return None;
++        }
++        let tcp = &ip[40..40 + payload_len];
++        let header_len = (tcp[12] >> 4) as usize * 4;
++        if header_len < 20 || header_len > tcp.len() {
++            return None;
++        }
++        let flags = tcp[13];
++        let src_port = u16::from_be_bytes([tcp[0], tcp[1]]);
++        let dst_port = u16::from_be_bytes([tcp[2], tcp[3]]);
++        let seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
++        let ack = u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]);
++        if reply && flags & 0x10 != 0 && flags & 0x06 != 0 {
++            Some(SynKey { local: m.dst, remote: m.src, local_port: dst_port,
++                remote_port: src_port, sequence: ack.wrapping_sub(1) })
++        } else if !reply && flags & 0x12 == 0x02 {
++            Some(SynKey { local: m.src, remote: m.dst, local_port: src_port,
++                remote_port: dst_port, sequence: seq })
++        } else {
++            None
++        }
++    })
+ }
+ 
+ /// Selects a unicast data frame for independent transmission.
+@@ -297,6 +359,14 @@
+     }
+ 
+     fn handle(&mut self, input: Input) {
++        #[cfg(feature = "plc110-data-probe")]
++        if self.copies.iter().any(|copy| copy.syn.is_some()) {
++            if let Input::Frame { bytes, .. } = &input {
++                if let Some(key) = syn_key(bytes, true) {
++                    self.copies.retain(|copy| copy.syn != Some(key));
++                }
++            }
++        }
+         let actions: Vec<Action> = self.node.handle(input).collect();
+         for a in actions {
+             match a {
+@@ -353,6 +423,11 @@
+             return;
+         }
+         if !frame.to.is_multicast() {
++            #[cfg(feature = "plc110-data-probe")]
++            if let Some(key) = syn_key(&frame.bytes, false) {
++                // A kernel retransmission supersedes the previous sweep.
++                self.copies.retain(|copy| copy.syn != Some(key));
++            }
+             // All data injections pass through the slot and pacing checks.
+             self.unicast.push_back((at, frame));
+             return;
+@@ -398,7 +473,15 @@
+                     self.tx.copies += 1;
+                     if copy.remaining > 1 {
+                         copy.remaining -= 1;
+-                        copy.ready = now.plus(retry_delay(&self.node, copy.frame.to, now));
++                        #[cfg(feature = "plc110-data-probe")]
++                        let delay = if copy.syn.is_some() {
++                            SYN_SWEEP_INTERVAL_US
++                        } else {
++                            retry_delay(&self.node, copy.frame.to, now)
++                        };
++                        #[cfg(not(feature = "plc110-data-probe"))]
++                        let delay = retry_delay(&self.node, copy.frame.to, now);
++                        copy.ready = now.plus(delay);
+                         self.copies.push_back(copy);
+                     }
+                 }
+@@ -419,8 +502,16 @@
+                 Ok(()) => {
+                     if let Some(frame) = copy {
+                         if self.copies.len() < MAX_PENDING_COPIES {
++                            #[cfg(feature = "plc110-data-probe")]
++                            let syn = syn_key(&frame.bytes, false);
++                            #[cfg(feature = "plc110-data-probe")]
++                            let remaining = if syn.is_some() { SYN_SWEEP_COPIES } else { self.copy_count - 1 };
++                            #[cfg(not(feature = "plc110-data-probe"))]
++                            let remaining = self.copy_count - 1;
+                             self.copies.push_back(PendingCopy {
+-                                ready: now.plus(COPY_INTERVAL_US), created: now, frame, remaining: self.copy_count - 1,
++                                ready: now.plus(COPY_INTERVAL_US), created: now, frame, remaining,
++                                #[cfg(feature = "plc110-data-probe")]
++                                syn,
+                             });
+                         } else {
+                             self.tx.copies_skipped += 1;
+@@ -597,6 +688,37 @@
+         assert!(copy_frame(&action).is_none());
+     }
+ 
++    /// Matches a SYN to its response, including sequence number wraparound.
++    #[cfg(feature = "plc110-data-probe")]
++    #[test]
++    fn syn_sweep_matches_only_the_connection_response() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let remote = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut ip = alloc::vec![0u8; 60];
++        ip[0] = 0x60;
++        ip[5] = 20;
++        ip[6] = 6;
++        ip[40..44].copy_from_slice(&[0x12, 0x34, 0x22, 0x42]);
++        ip[44..48].copy_from_slice(&u32::MAX.to_be_bytes());
++        ip[52] = 0x50;
++        ip[53] = 0x02;
++        let open = frame::data_frame(local, remote, 1, 1, &ip);
++        let key = syn_key(&open, false).unwrap();
++        assert!(syn_key(&open, true).is_none());
++        ip[40..44].copy_from_slice(&[0x22, 0x42, 0x12, 0x34]);
++        ip[48..52].copy_from_slice(&0u32.to_be_bytes());
++        ip[53] = 0x12;
++        let reply = frame::data_frame(remote, local, 2, 2, &ip);
++        assert!(syn_key(&reply, true) == Some(key));
++        ip[53] = 0x14;
++        assert!(syn_key(&frame::data_frame(remote, local, 3, 3, &ip), true) == Some(key));
++        ip[53] = 0x10;
++        assert!(syn_key(&frame::data_frame(remote, local, 4, 4, &ip), true).is_none());
++        ip[6] = 17;
++        assert!(syn_key(&frame::data_frame(remote, local, 5, 5, &ip), true).is_none());
++        assert!(syn_key(&[0u8; 2], false).is_none());
++    }
++
+     /// Uses ordinary copy spacing when the receiver has no observed phase.
+     #[test]
+     fn copy_spacing_without_a_known_peer() {
