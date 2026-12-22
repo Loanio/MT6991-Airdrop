@@ -216,6 +216,31 @@ fn script(action: &str, channel: Option<u8>, address: Option<MacAddr>) -> io::Re
     }
 }
 
+/// Prevents repeated radio setup after a failure until AirDrop is disabled.
+#[derive(Default)]
+struct RadioStartGate {
+    blocked: bool,
+}
+
+impl RadioStartGate {
+    /// Clear the failure when the user disables AirDrop.
+    fn observe_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            self.blocked = false;
+        }
+    }
+
+    /// Record a failed radio session.
+    fn block(&mut self) {
+        self.blocked = true;
+    }
+
+    /// Report whether a new session may start.
+    fn allows_start(&self) -> bool {
+        !self.blocked
+    }
+}
+
 /// Reports whether the radio configuration requires intervention before another attempt.
 fn is_radio_configuration_error(error: &(dyn std::error::Error + 'static)) -> bool {
     error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::Unsupported)
@@ -582,7 +607,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut preferred_channel = 6;
     let mut error = String::new();
     let mut retry_after = Instant::now();
-    let mut radio_blocked = false;
+    let mut radio_gate = RadioStartGate::default();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
@@ -777,8 +802,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             _ = tick.tick() => {
                 let wanted = Path::new(ENABLED).exists();
-                if !wanted { radio_blocked = false; }
-                if wanted && !radio_blocked && session.is_none() && Instant::now() >= retry_after {
+                radio_gate.observe_enabled(wanted);
+                if wanted && radio_gate.allows_start() && session.is_none() && Instant::now() >= retry_after {
                     let channel = scan_channel.take().unwrap_or_else(|| {
                         preferred_channel = configured_channel();
                         preferred_channel
@@ -793,8 +818,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Err(e) => {
                             error = e.to_string();
                             eprintln!("PLC110 session: {error}");
-                            radio_blocked = is_radio_configuration_error(e.as_ref());
-                            if !radio_blocked { retry_after = Instant::now() + Duration::from_secs(15); }
+                            radio_gate.block();
                             emit(&events, status(false, &error));
                         }
                     }
@@ -834,7 +858,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         attempted.clear();
                         if let Some(s) = session.take() { s.stop(); }
                         neighbors.clear();
-                        retry_after = Instant::now() + Duration::from_secs(3);
+                        radio_gate.block();
                         error = "Radio stopped".into();
                         emit(&events, status(false, &error));
                         continue;
@@ -944,6 +968,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn radio_failure_waits_for_an_airdrop_toggle() {
+        let mut gate = super::RadioStartGate::default();
+        assert!(gate.allows_start());
+        gate.block();
+        gate.observe_enabled(true);
+        assert!(!gate.allows_start());
+        gate.observe_enabled(false);
+        assert!(gate.allows_start());
+    }
 
     #[test]
     fn distinguishes_radio_configuration_errors() {

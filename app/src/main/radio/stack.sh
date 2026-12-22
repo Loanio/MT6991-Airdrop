@@ -282,7 +282,6 @@ do_up() {
         fi
         log "attempt $attempt failed (rc=$rc)"
         if [ "${PLC110_SESSION:-0}" = 1 ]; then
-            case "$rc" in 4|10|11) ;; *) do_down >/dev/null 2>&1 ;; esac
             return "$rc"
         fi
         [ "$rc" != 4 ] || return 78

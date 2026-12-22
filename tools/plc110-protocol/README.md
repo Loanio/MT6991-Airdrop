@@ -52,3 +52,5 @@ PLC110 emits three-address QoS data frames on the Wonder interface. The WLAN por
 Wonder session initialization and shutdown retain the platform's regulatory domain. The cached Wonder country field remains part of the driver interface. Channel selection must respect the platform's existing regulatory rules.
 
 PLC110 sessions require the direct WLAN provider. They leave global kernel pointer and memory policies unchanged. A failed radio preparation stops after one attempt and cleans up the project interfaces where possible. PLC110 installation uses the existing KSU startup entry and preserves global radio configuration files.
+
+A failed or stopped PLC110 radio session remains stopped until AirDrop is disabled and enabled again. The service reports the failure to the app and keeps the logs for diagnosis.
