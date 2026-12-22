@@ -44,3 +44,7 @@ The PLC110 Wonder module receives the persistent AWDL address through its read-o
 
 
 The PLC110 provider guard checks the running WLAN and stock CCCI modules and the WLAN WonderTap symbol before starting the radio. The WLAN package leaves the vendor CCCI module untouched. Installation checks these prerequisites before replacing an existing installation. A missing prerequisite stops automatic retries until the service is disabled and enabled again. The HT capabilities advertisement preserves the full MCS mask and includes at least two mask bytes.
+
+## Raw WLAN data frames
+
+PLC110 emits three-address QoS data frames on the Wonder interface. The WLAN port bypasses Ethernet classification for these frames, preserves the QoS TID and 26-byte MAC header length, and supplies the actual receiver address to the transmit descriptor. The port rejects unsupported header layouts. Host tests exercise the generated classifier and the pinned source transformations.

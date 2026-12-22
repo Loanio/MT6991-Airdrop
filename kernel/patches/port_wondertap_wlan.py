@@ -78,6 +78,91 @@ def route_wonder_action_frames(path: Path) -> None:
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 
+# Raw AWDL QoS frames have an 802.11 header, so Ethernet classification would
+# interpret the beginning of the BSSID as an 802.3 length.
+WONDER_DATA_TX_CLASSIFIER = """#if CFG_SUPPORT_WONDERTAP
+	if (GLUE_TEST_PKT_FLAG(prPacket, ENUM_PKT_802_11) &&
+	    IS_BSS_INDEX_WON(prAdapter, GLUE_GET_PKT_BSS_IDX(prPacket))) {
+		uint8_t *pucFrame = NULL;
+		uint32_t u4FrameLen = kalQueryPacketLength(prPacket);
+
+		kalGetPacketBuf(prPacket, &pucFrame);
+		/* The project emits three-address QoS data without HT control. */
+		if (!pucFrame || u4FrameLen < 26 || u4FrameLen > 0xffff ||
+		    pucFrame[0] != 0x88 || (pucFrame[1] & 0x83) ||
+		    (pucFrame[24] & 0x0f) > 7)
+			return FALSE;
+
+		GLUE_GET_PKT_PRIVATE_COMMON_DATA(prPacket)->u2Flag = BIT(ENUM_PKT_802_11);
+		GLUE_SET_PKT_TID(prPacket, pucFrame[24] & 0x0f);
+		GLUE_SET_PKT_HEADER_LEN(prPacket, 26);
+		GLUE_SET_PKT_FRAME_LEN(prPacket, u4FrameLen);
+		GLUE_SET_PKT_ARRIVAL_TIME(prPacket, kalGetTimeTick());
+		return TRUE;
+	}
+#endif
+
+"""
+
+
+def patch_wonder_data_tx(wlan_path: Path, tx_path: Path) -> None:
+    """Preserve raw AWDL data headers through classification and TX descriptor setup."""
+    wlan = wlan_path.read_text(encoding="utf-8", errors="surrogateescape")
+    tx = tx_path.read_text(encoding="utf-8", errors="surrogateescape")
+
+    def replace_in_function(source: str, name: str, old: str, new: str) -> str:
+        """Replace one anchor inside a pinned function, rejecting unexpected layouts."""
+        start = source.index(name)
+        end = source.index("\n}", start) + 2
+        body = source[start:end]
+        if body.count(old) != 1:
+            raise SystemExit("Unexpected PLC110 TX layout in " + name)
+        return source[:start] + body.replace(old, new, 1) + source[end:]
+
+    wlan = replace_in_function(
+        wlan, "u_int8_t wlanProcessTxFrame(",
+        "\tif (kalQoSFrameClassifierAndPacketInfo(",
+        WONDER_DATA_TX_CLASSIFIER + "\tif (kalQoSFrameClassifierAndPacketInfo(",
+    )
+    old = ("\tkalGetEthDestAddr(prAdapter->prGlueInfo, prPacket,\n"
+           "\t\t\t  prMsduInfo->aucEthDestAddr);")
+    new = """#if CFG_SUPPORT_WONDERTAP
+	if (GLUE_TEST_PKT_FLAG(prPacket, ENUM_PKT_802_11) &&
+	    IS_BSS_INDEX_WON(prAdapter, GLUE_GET_PKT_BSS_IDX(prPacket))) {
+		uint8_t *pucFrame = NULL;
+
+		kalGetPacketBuf(prPacket, &pucFrame);
+		if (!pucFrame || kalQueryPacketLength(prPacket) < 26)
+			return FALSE;
+		COPY_MAC_ADDR(prMsduInfo->aucEthDestAddr, pucFrame + 4);
+	} else
+#endif
+"""
+    new += old
+    start = tx.index("u_int8_t nicTxFillMsduInfo(")
+    end = tx.index("\n}", start) + 2
+    body = tx[start:end]
+    if body.count(old) == 1:
+        tx = replace_in_function(tx, "u_int8_t nicTxFillMsduInfo(", old, new)
+    elif not ("IS_BSS_INDEX_WON" in body and
+              "COPY_MAC_ADDR(prMsduInfo->aucEthDestAddr," in body and
+              "prWlanHeader->aucAddr1" in body):
+        raise SystemExit("Unexpected PLC110 TX destination layout")
+    old = "\t/* Add dummy Tx done */"
+    new = """#if CFG_SUPPORT_WONDERTAP
+	if (GLUE_TEST_PKT_FLAG(prPacket, ENUM_PKT_802_11) &&
+	    IS_BSS_INDEX_WON(prAdapter, GLUE_GET_PKT_BSS_IDX(prPacket))) {
+		prMsduInfo->fgIs802_11 = TRUE;
+		prMsduInfo->fgIs802_3 = FALSE;
+	}
+#endif
+
+""" + old
+    tx = replace_in_function(tx, "u_int8_t nicTxFillMsduInfo(", old, new)
+    wlan_path.write_bytes(wlan.encode("utf-8", errors="surrogateescape"))
+    tx_path.write_bytes(tx.encode("utf-8", errors="surrogateescape"))
+
+
 def use_wonder_bmc_tx(path: Path) -> None:
     """Use the Wonder BMC descriptor while preserving the 802.11 destination."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1642,6 +1727,7 @@ def main() -> None:
         ported_paths.append(relative.as_posix())
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
+    patch_wonder_data_tx(base_root / "common/wlan_lib.c", base_root / "nic/nic_tx.c")
     use_wonder_bmc_tx(base_root / "nic/que_mgt.c")
     disable_wonder_peer_add(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
