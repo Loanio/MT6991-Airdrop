@@ -43,4 +43,4 @@ BLE wake advertising uses a high-rate discovery profile while browsing, a low-po
 The PLC110 Wonder module receives the persistent AWDL address through its read-only module parameter at load time. The APK build waits for the matching cloud kernel build and packages its Wonder module.
 
 
-The PLC110 provider guard checks the running WLAN module, its WonderTap symbol and the CCCI callback guard before starting the radio. Installation checks these prerequisites before replacing an existing installation. A missing prerequisite stops automatic retries until the service is disabled and enabled again. The HT capabilities advertisement preserves the full MCS mask and includes at least two mask bytes.
+The PLC110 provider guard checks the running WLAN and stock CCCI modules and the WLAN WonderTap symbol before starting the radio. The WLAN package leaves the vendor CCCI module untouched. Installation checks these prerequisites before replacing an existing installation. A missing prerequisite stops automatic retries until the service is disabled and enabled again. The HT capabilities advertisement preserves the full MCS mask and includes at least two mask bytes.

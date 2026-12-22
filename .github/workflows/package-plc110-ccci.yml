@@ -1,17 +1,6 @@
 name: Package PLC110 CCCI early-load fix
 
 on:
-  push:
-    branches: [main, "codex/plc110-tx-peer-20261219"]
-    paths:
-      - ".github/ksu-ccci-module/**"
-      - ".github/ksu-module/preinit-src/**"
-      - ".github/workflows/package-plc110-ccci.yml"
-      - "kernel/ksu-tests/**"
-  workflow_run:
-    workflows: ["Build Ace 5 Ultra modules and ABI"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       source_run_id:

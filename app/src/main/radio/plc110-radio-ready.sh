@@ -12,8 +12,8 @@ grep -q '^wlan_drv_gen4m_6991_6653 ' /proc/modules 2>/dev/null || {
     echo "PLC110 WLAN provider is not loaded" >&2
     exit 78
 }
-[ "$(cat /sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready 2>/dev/null)" = Y ] || {
-    echo "PLC110 CCCI callback guard is unavailable" >&2
+grep -q '^ccci_md_all ' /proc/modules 2>/dev/null || {
+    echo "PLC110 stock CCCI provider is not loaded" >&2
     exit 78
 }
 awk '$3 == "dhd_wonder_priv" && $4 == "[wlan_drv_gen4m_6991_6653]" { found = 1; exit } END { if (!found) exit 1 }' /proc/kallsyms 2>/dev/null || {

@@ -19,8 +19,7 @@ loaded() { grep -q "^$1 " /proc/modules 2>/dev/null; }
 i=0
 PROVIDER_READY=0
 while [ "$i" -lt 45 ]; do
-    FIX_READY=$(cat /sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready 2>/dev/null)
-    if [ "$FIX_READY" = Y ] &&
+    if loaded ccci_md_all &&
         loaded cfg80211 &&
         loaded mac80211 &&
         loaded wlan_drv_gen4m_6991_6653 &&

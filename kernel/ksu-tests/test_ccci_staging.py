@@ -68,15 +68,17 @@ class CcciStagingTests(unittest.TestCase):
         self.assertEqual(lines[-1], "exec -t 20000 bin/bind-gzip " + stage +
                          "/ccci_md_all.ko.gz /vendor_dlkm/lib/modules/ccci_md_all.ko")
 
-    def test_helper_loads_ccci_before_wlan(self):
-        """Require vendor-timed CCCI loading and a guarded WLAN binding."""
+    def test_ccci_binding_remains_separate_from_wlan(self):
+        """Keep the experimental CCCI binding separate from WLAN startup."""
         helper = (ROOT / ".github/ksu-module/preinit-src/bind-gzip.c").read_text()
+        wlan = (ROOT / ".github/ksu-module/preinit/preinit.conf").read_text()
         self.assertNotIn("sc3(273,", helper)
         self.assertIn("mark_ccci_bound()", helper)
-        self.assertIn("!ccci_ready() && !ccci_bound()", helper)
         self.assertIn("stock CCCI is already loaded; leaving it untouched", helper)
         self.assertIn("rollback_ccci_bind(argv[2], temp_path)", helper)
-        self.assertIn("/dev/airdrop-ccci-bound-v104", helper)
+        self.assertNotIn("static int ccci_bound(", helper)
+        self.assertNotIn("!ccci_bound()", helper)
+        self.assertNotIn("ccci_md_all", wlan)
 
 
 if __name__ == "__main__":

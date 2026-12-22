@@ -43,18 +43,16 @@ class RadioReadyTests(unittest.TestCase):
     """Check the provider guard without touching the device."""
 
     def test_running_provider_prerequisites(self):
-        """Require both modules, the running provider, its symbol and the CCCI guard."""
+        """Require the running WLAN and CCCI providers and the Wonder symbol."""
         script = (ROOT / 'app/src/main/radio/plc110-radio-ready.sh').read_text()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             modules = root / 'modules'
             symbols = root / 'kallsyms'
-            ready = root / 'ready'
             shim = root / 'shim.ko'
             wonder = root / 'wonder.ko'
             script = (script.replace('/proc/modules', str(modules))
-                      .replace('/proc/kallsyms', str(symbols))
-                      .replace('/sys/module/ccci_md_all/parameters/airdrop_ccci_fix_ready', str(ready)))
+                      .replace('/proc/kallsyms', str(symbols)))
             path = root / 'ready.sh'
             path.write_text(script)
             def status():
@@ -64,15 +62,16 @@ class RadioReadyTests(unittest.TestCase):
             shim.write_bytes(b'shim')
             wonder.write_bytes(b'wonder')
             self.assertEqual(status(), 78)
-            modules.write_text('wlan_drv_gen4m_6991_6653 1 0 - Live 0x0\n')
+            wlan = 'wlan_drv_gen4m_6991_6653 1 0 - Live 0x0\n'
+            modules.write_text(wlan)
             self.assertEqual(status(), 78)
-            ready.write_text('Y\n')
+            modules.write_text(wlan + 'ccci_md_all 1 0 - Live 0x0\n')
             self.assertEqual(status(), 78)
             symbols.write_text('00000000 T dhd_wonder_priv [other_module]\n')
             self.assertEqual(status(), 78)
             symbols.write_text('00000000 T dhd_wonder_priv [wlan_drv_gen4m_6991_6653]\n')
             self.assertEqual(status(), 0)
-            ready.write_text('N\n')
+            modules.write_text('ccci_md_all 1 0 - Live 0x0\n')
             self.assertEqual(status(), 78)
 
     def test_install_and_session_check_before_starting(self):

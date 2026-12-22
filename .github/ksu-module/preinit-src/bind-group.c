@@ -59,7 +59,7 @@ static const char *helper;
  */
 static int bind_provider(const char *source, const char *target)
 {
-    slong parent = sc2(173, 0, 0); /* getppid */
+    slong parent = sc2(172, 0, 0); /* getpid */
     slong pid = sc5(220, 17, 0, 0, 0, 0); /* clone with SIGCHLD */
     if (pid < 0)
         return -1;
