@@ -192,7 +192,7 @@ try_up() {
     if [ "$CHAN" -ge 1 ] && [ "$CHAN" -le 14 ]; then
         freq=$((2407 + CHAN * 5)); bw=0
     elif [ "$CHAN" -ge 32 ] && [ "$CHAN" -le 177 ]; then
-        freq=$((5000 + CHAN * 5)); bw=2
+        freq=$((5000 + CHAN * 5)); bw=0
     else
         log "unsupported Wonder channel $CHAN"; echo "unsupported channel $CHAN"; return 6
     fi

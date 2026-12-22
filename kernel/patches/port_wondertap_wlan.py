@@ -182,6 +182,113 @@ def defer_wonder_bss_initialization(path: Path) -> None:
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 
+def honor_wonder_20mhz(path: Path) -> None:
+    """Keep the firmware BSS at 20 MHz when the caller requests that width."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    old = "\t} else if (ucMaxBandwidth >= MAX_BW_40MHZ) {"
+    if source.count(old) != 1:
+        raise SystemExit("Unexpected Wonder BSS bandwidth layout")
+    source = source.replace(
+        old,
+        "\t} else if (prWonInfo->channel.bandwidth != 0 &&\n"
+        "\t\t   ucMaxBandwidth >= MAX_BW_40MHZ) {",
+        1,
+    )
+    old = "\tif (prWonBssInfo->ucPrimaryChannel == 149 &&"
+    if source.count(old) != 1:
+        raise SystemExit("Unexpected Wonder BSS center-channel layout")
+    source = source.replace(
+        old,
+        "\tif (prWonInfo->channel.bandwidth != 0 &&\n"
+        "\t    prWonBssInfo->ucPrimaryChannel == 149 &&",
+        1,
+    )
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
+def add_wonder_rx_counters(path: Path) -> None:
+    """Expose read-only counters at the WLAN driver's raw RX boundary."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    def replace_once(old: str, new: str) -> None:
+        """Replace one expected source fragment."""
+        nonlocal source
+        if source.count(old) != 1:
+            raise SystemExit("Unexpected Wonder RX counter layout: " + old[:60])
+        source = source.replace(old, new, 1)
+
+    replace_once(
+        '#include "precomp.h"',
+        '#include "precomp.h"\n#if CFG_SUPPORT_WONDERTAP\n'
+        '#include <linux/atomic.h>\n#include <linux/module.h>\n#endif',
+    )
+    anchor = 'static uint8_t nicRxGetWonBssIdx('
+    counters = """/**
+ * @brief Read a PLC110 Wonder RX counter from sysfs.
+ *
+ * @param buf Output buffer supplied by the kernel.
+ * @param kp Parameter referring to the counter.
+ * @return Number of bytes written.
+ */
+static int plc110_won_count_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, 32, "%lld\\n", (long long)atomic64_read(kp->arg));
+}
+
+static const struct kernel_param_ops plc110_won_count_ops = {
+	.get = plc110_won_count_get,
+};
+static atomic64_t plc110_won_rx_mgmt = ATOMIC64_INIT(0);
+static atomic64_t plc110_won_rx_data = ATOMIC64_INIT(0);
+static atomic64_t plc110_won_rx_translated = ATOMIC64_INIT(0);
+module_param_cb(plc110_won_rx_mgmt, &plc110_won_count_ops, &plc110_won_rx_mgmt, 0444);
+module_param_cb(plc110_won_rx_data, &plc110_won_count_ops, &plc110_won_rx_data, 0444);
+module_param_cb(plc110_won_rx_translated, &plc110_won_count_ops, &plc110_won_rx_translated, 0444);
+
+/**
+ * @brief Count raw AWDL frames and translated frames while Wonder is active.
+ *
+ * @param adapter WLAN adapter.
+ * @param rfb Received frame descriptor.
+ * @param management Whether the RX path handles management frames.
+ */
+static void plc110_won_count_rx(struct ADAPTER *adapter, struct SW_RFB *rfb,
+				bool management)
+{
+	static const uint8_t bssid[MAC_ADDR_LEN] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
+	struct WLAN_MAC_HEADER *header;
+
+	if (!adapter->fgIsWONRunning)
+		return;
+	if (rfb->fgHdrTran) {
+		atomic64_inc(&plc110_won_rx_translated);
+		return;
+	}
+	if (!rfb->pvHeader || rfb->u2HeaderLen < sizeof(struct WLAN_MAC_HEADER) ||
+	    rfb->u2PacketLen < rfb->u2HeaderLen)
+		return;
+	header = (struct WLAN_MAC_HEADER *)rfb->pvHeader;
+	if (EQUAL_MAC_ADDR(header->aucAddr3, bssid)) {
+		if (management)
+			atomic64_inc(&plc110_won_rx_mgmt);
+		else
+			atomic64_inc(&plc110_won_rx_data);
+	}
+}
+
+"""
+    replace_once(anchor, counters + anchor)
+    for name, flag in (("nicRxProcessDataPacket", "false"), ("nicRxProcessMgmtPacket", "true")):
+        start = source.index("void " + name + "(")
+        fill = "\tnicRxFillRFB(prAdapter, prSwRfb);"
+        pos = source.index(fill, start) + len(fill)
+        source = source[:pos] + (
+            "\n#if CFG_SUPPORT_WONDERTAP\n"
+            "\tplc110_won_count_rx(prAdapter, prSwRfb, " + flag + ");\n"
+            "#endif\n"
+        ) + source[pos:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
 def keep_wonder_bss_on_peer_add(path: Path) -> None:
     """Keep the initialized Wonder BSS when adding an individual peer."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1540,8 +1647,10 @@ def main() -> None:
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
     defer_wonder_bss_initialization(base_root / "os/linux/gl_wondertap.c")
+    honor_wonder_20mhz(base_root / "os/linux/gl_wondertap.c")
     map_wonder_sta_connection(base_root / "nic/nic_uni_cmd_event.c")
     route_wonder_action_frames(base_root / "nic/nic_rx.c")
+    add_wonder_rx_counters(base_root / "nic/nic_rx.c")
     missing = [name for name in REQUIRED_FILES if not (base_root / name).is_file()]
     if missing:
         raise SystemExit("Required WonderTap source files are missing: " + ", ".join(missing))
