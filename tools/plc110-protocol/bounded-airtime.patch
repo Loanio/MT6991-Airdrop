@@ -1,0 +1,45 @@
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -353,15 +353,15 @@
+             return Some(self.multicast_wait(now));
+         }
+         self.peers.get(&to).map(|p| {
+-            // A data-only peer has no advertised schedule. Its last received
+-            // frame is evidence that it was on this channel at that phase.
++            // Data-only peers have no advertised schedule. A last reception
++            // gives a phase hint, but waiting a whole period can expire TCP
++            // acknowledgements and handshake data before they are sent.
+             #[cfg(feature = "plc110-data-probe")]
+             if self.fixed() && p.valid && p.sync_offset_us.is_none() {
+-                const RX_WINDOW_US: u64 = 8_000;
++                const MAX_PHASE_WAIT_US: u64 = 8_000;
+                 let phase = now.since(p.last_seen) % crate::sync::PERIOD_US;
+-                if phase >= RX_WINDOW_US {
+-                    return crate::sync::PERIOD_US - phase;
+-                }
++                let until_next = crate::sync::PERIOD_US - phase;
++                return if until_next <= MAX_PHASE_WAIT_US { until_next } else { 0 };
+             }
+             self.unicast_wait(p, now)
+         })
+@@ -1143,7 +1143,7 @@
+ mod airtime_tests {
+     use super::*;
+ 
+-    /// Uses received data to time an unadvertised peer's next channel visit.
++    /// Bounds the wait for a peer whose channel schedule is not advertised.
+     #[test]
+     fn schedules_data_only_peers_at_the_observed_phase() {
+         let local = MacAddr([2, 0, 0, 0, 0, 1]);
+@@ -1156,7 +1156,10 @@
+         peer.sequence = Some(Sequence::fixed(Channel(6)));
+         node.peers.insert(remote, peer);
+         assert_eq!(node.send_wait(remote, Time(1_001_000)), Some(0));
+-        assert_eq!(node.send_wait(remote, Time(1_009_000)), Some(crate::sync::PERIOD_US - 9_000));
++        assert_eq!(node.send_wait(remote, Time(1_009_000)), Some(0));
++        assert_eq!(node.send_wait(remote, Time(1_500_000)), Some(0));
++        assert_eq!(node.send_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US - 8_000)), Some(8_000));
++        assert_eq!(node.send_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US - 8_001)), Some(0));
+         assert_eq!(node.send_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US + 1_000)), Some(0));
+         node.peers.get_mut(&remote).unwrap().sync_offset_us = Some(0);
+         assert_eq!(node.send_wait(remote, Time(1_009_000)), Some(0));
