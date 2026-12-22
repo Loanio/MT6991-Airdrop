@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use owly_airdrop::driver::{
     mdns::{Mdns, Registration},
     receiver::{Options, Receiver, ReceiverEvent, Request},
-    sender::{DiscoveredConnection, Event as SendEvent, Payload, Sender},
+    sender::{Event as SendEvent, Payload, Sender},
     tls::Identity,
 };
 use owly_airdrop::proto::{
@@ -516,7 +516,7 @@ impl Session {
 
 enum Internal {
     Receive(ReceiverEvent),
-    Found(u32, String, u16, String, String, DiscoveredConnection),
+    Found(u32, String, u16, String, String),
     ServiceFound(String, MacAddr, u16, u32),
     ServiceLost(String),
     DiscoveryRefused(u32, MacAddr, u16),
@@ -655,11 +655,8 @@ fn update_endpoint_flags(endpoints: &mut HashMap<String, PeerEndpoint>, mac: Mac
 }
 
 /// Sends the selected payload using the receiver's advertised capabilities.
-///
-/// @param connection The connection from the latest successful discovery.
 async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
-                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>,
-                   connection: Option<DiscoveredConnection>) {
+                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -684,8 +681,10 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
         outbound_sender(&identity)
     }) {
         Ok(sender) => {
-            eprintln!("PLC110 transfer using discovery for {addr}");
-            sender.send_with_connection(addr, &payload, flags, Some(tx.clone()), connection).await
+            // The selected endpoint was already confirmed by discovery. Open the
+            // transfer connection directly while the discovery session is held.
+            eprintln!("PLC110 transfer opening connection to {addr}");
+            sender.send(addr, &payload, flags, Some(tx.clone())).await
         }
         Err(error) => Err(error),
     }};
@@ -719,8 +718,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
     let mut refused: HashMap<(MacAddr, u16), Instant> = HashMap::new();
     let mut discovery_in_flight: HashMap<(MacAddr, u16), JoinHandle<()>> = HashMap::new();
-    // Keep only recent, usable discovery connections for the selected peer.
-    let mut connections: HashMap<(MacAddr, u16), DiscoveredConnection> = HashMap::new();
     let mut neighbors: HashMap<MacAddr, (Instant, bool)> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut discovering = false;
@@ -836,10 +833,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         eprintln!("PLC110 reserved radio for transfer to {mac}");
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
                         let flags = endpoint.flags.unwrap_or(0);
-                        let connection = connections.remove(&(address, port));
-                        connections.clear();
                         let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
-                            radio_peers, flags, payload, events.clone(), internal_tx.clone(), connection));
+                            radio_peers, flags, payload, events.clone(), internal_tx.clone()));
                         sends.insert(mac.to_string(), task);
                     },
                     _ => {}
@@ -892,13 +887,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     receiving.remove(&id);
                     emit(&events, json!({"ev":"failed","id":id,"reason":reason}));
                 }
-                Some(Internal::Found(index, mac, port, name, model, connection)) if probe_current(index, session.as_ref().map(|s| s.native.index)) => {
-                    if let Ok(address) = mac.parse::<MacAddr>() {
-                        ensure_neighbor(address, &mut neighbors);
-                        if discovering && sends.is_empty() && connection.is_usable() {
-                            connections.insert((address, port), connection);
-                        }
-                    }
+                Some(Internal::Found(index, mac, port, name, model)) if probe_current(index, session.as_ref().map(|s| s.native.index)) => {
+                    if let Ok(address) = mac.parse::<MacAddr>() { ensure_neighbor(address, &mut neighbors); }
                     remember_endpoint(&mut peer_endpoints, &services, &mac, port);
                     peers.insert(mac.clone(), (json!({"mac":mac,"name":name,"model":model}), Instant::now()));
                     send_peers(&events, &peers, discovering);
@@ -935,7 +925,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ => {}
             },
             _ = tick.tick() => {
-                connections.retain(|_, connection| connection.is_usable());
                 let wanted = Path::new(ENABLED).exists();
                 radio_gate.observe_enabled(wanted);
                 if wanted && radio_gate.allows_start() && session.is_none() && Instant::now() >= retry_after {
@@ -965,7 +954,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         receiving.clear();
                         inbound.clear();
                         scan_channel = None;
-                        connections.clear();
                         peers.clear();
                         peer_endpoints.clear();
                         services.clear();
@@ -990,7 +978,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             task.abort();
                             emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":reason}));
                         }
-                        connections.clear();
                         peers.clear();
                         peer_endpoints.clear();
                         services.clear();
@@ -1052,8 +1039,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let task = tokio::spawn(async move {
                                 match Identity::load_or_generate(Path::new(STATE))
                                     .and_then(|identity| outbound_sender(&identity)) {
-                                    Ok(sender) => match sender.discover_with_connection(addr).await {
-                                        Ok(Some((found, connection))) => {
+                                    Ok(sender) => match sender.discover(addr).await {
+                                        Ok(Some(found)) => {
                                             eprintln!("PLC110 discovered {mac}:{port}");
                                             let _ = tx.send(Internal::Found(
                                                 probe_index,
@@ -1061,15 +1048,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 port,
                                                 found.computer_name,
                                                 found.model_name.unwrap_or_default(),
-                                                connection,
                                             )).await;
                                         }
                                         other => {
-                                            let failure = discovery_failure(&other);
-                                            if let Err(error) = &other {
-                                                eprintln!("PLC110 discovery {mac}:{port}: {error}");
-                                            }
-                                            match failure {
+                                            eprintln!("PLC110 discovery {mac}:{port}: {other:?}");
+                                            match discovery_failure(&other) {
                                                 Some(DiscoveryFailure::Refused) => {
                                                     let _ = tx.send(Internal::DiscoveryRefused(probe_index, address, port)).await;
                                                 }
