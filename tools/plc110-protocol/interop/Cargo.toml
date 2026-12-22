@@ -7,6 +7,8 @@ publish = false
 [workspace]
 
 [dependencies]
+owly-awdl = { path = "../owly/crates/owly-awdl" }
+opairdrop-awdl = { path = "../opairdrop/crates/awdl" }
 owly-airdrop = { path = "../owly/crates/owly-airdrop" }
 opairdrop-airdrop = { path = "../opairdrop/crates/airdrop" }
 opairdrop-cpio = { path = "../opairdrop/crates/cpio" }
