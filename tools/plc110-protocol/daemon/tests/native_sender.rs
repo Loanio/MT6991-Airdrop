@@ -67,6 +67,10 @@ fn reply(stream: &mut impl Read) -> (u16, Vec<u8>) {
     }
     let head = String::from_utf8(head).unwrap();
     let status = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    if status == 401 {
+        assert_eq!(head.lines().next(), Some("HTTP/1.1 401 Unauthorized"));
+        assert!(head.lines().any(|line| line == "Connection: close"));
+    }
     let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: "))
         .unwrap().parse::<usize>().unwrap();
     assert!(length <= 1 << 20);
@@ -88,7 +92,7 @@ fn native_sender(address: SocketAddrV6, accept: bool) {
     request(&mut transfer, address, "/Ask", "application/octet-stream", "", fixtures::ASK);
     let (status, body) = reply(&mut transfer);
     if !accept {
-        assert_eq!(status, 403);
+        assert_eq!(status, 401);
         return;
     }
     assert_eq!(status, 200);

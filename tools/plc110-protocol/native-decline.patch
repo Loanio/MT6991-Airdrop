@@ -1,0 +1,38 @@
+diff --git a/crates/owly-airdrop/src/proto/receiver.rs b/crates/owly-airdrop/src/proto/receiver.rs
+--- a/crates/owly-airdrop/src/proto/receiver.rs
++++ b/crates/owly-airdrop/src/proto/receiver.rs
+@@ -233,8 +233,9 @@
+                 }
+                 self.slots.ask = Some(ask);
+             }
+-            // ASK-2: answer a decline rather than leave the sender waiting.
+-            Answer::Decline => self.fail(403),
++            // An iPhone uses 401 for a declined offer. Some Apple senders
++            // retry 403 as a failed exchange and show the prompt again.
++            Answer::Decline => self.fail(401),
+         }
+     }
+ 
+diff --git a/crates/owly-airdrop/src/proto/http.rs b/crates/owly-airdrop/src/proto/http.rs
+--- a/crates/owly-airdrop/src/proto/http.rs
++++ b/crates/owly-airdrop/src/proto/http.rs
+@@ -514,6 +514,7 @@
+         100 => "Continue",
+         200 => "OK",
+         400 => "Bad Request",
++        401 => "Unauthorized",
+         403 => "Forbidden",
+         404 => "Not Found",
+         406 => "Not Acceptable",
+diff --git a/crates/owly-airdrop/tests/loopback.rs b/crates/owly-airdrop/tests/loopback.rs
+--- a/crates/owly-airdrop/tests/loopback.rs
++++ b/crates/owly-airdrop/tests/loopback.rs
+@@ -285,7 +285,7 @@
+                 assert_eq!(f.is_directory, w["is_directory"].as_bool().unwrap());
+             }
+             request.decline();
+-            assert_eq!(c.response().await.unwrap().status, 403);
++            assert_eq!(c.response().await.unwrap().status, 401);
+         }
+     }
+ }
