@@ -157,6 +157,18 @@ try_up() {
         }
     fi
 
+    # The monitor address is passed to WonderTap during start. Keep it stable
+    # across channel scans so peers retain the same AWDL link-local address.
+    if [ "${PLC110_SESSION:-0}" = 1 ] && [ "$(getprop ro.product.model)" = PLC110 ]; then
+        case "${PLC110_AWDL_ADDRESS:-}" in
+            [0-9a-f][26ae]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+            *) log "invalid PLC110 AWDL address"; return 11 ;;
+        esac
+        ip link set dev wonder0 address "$PLC110_AWDL_ADDRESS" 2>>"$LOG" || {
+            log "could not set PLC110 AWDL address"; return 11;
+        }
+    fi
+
     # wondertap_init() requires the cache to contain all mandatory values
     # before mac80211 opens wonder0. Set them while the interface is down.
     case "$CHAN" in
@@ -217,7 +229,14 @@ try_up() {
         return 9
     fi
 
-    log "WonderTap address $(cat /sys/class/net/wondertap0/address 2>/dev/null)"
+    actual_address=$(cat /sys/class/net/wondertap0/address 2>/dev/null)
+    if [ "${PLC110_SESSION:-0}" = 1 ] && [ "$(getprop ro.product.model)" = PLC110 ] &&
+       [ "$actual_address" != "${PLC110_AWDL_ADDRESS:-}" ]; then
+        log "WonderTap did not adopt the PLC110 AWDL address"
+        echo "AWDL address mismatch"
+        return 11
+    fi
+    log "WonderTap address $actual_address"
     n=0
     for i in wonder0 awdl0; do
         [ -e /sys/class/net/$i ] && n=$((n + 1))

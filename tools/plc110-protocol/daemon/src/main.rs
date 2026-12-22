@@ -39,6 +39,35 @@ fn certificate_fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect()
 }
 
+/// Derives a locally administered unicast AWDL address from the persistent device identity.
+fn awdl_address(der: &[u8]) -> MacAddr {
+    let digest = Sha256::digest(der);
+    let mut address = [0u8; 6];
+    address.copy_from_slice(&digest[..6]);
+    address[0] = (address[0] & 0xfc) | 0x02;
+    MacAddr(address)
+}
+
+/// Advances the 16-bit AWDL service update index, keeping zero reserved.
+fn next_service_index(previous: u16) -> u16 {
+    previous.wrapping_add(1).max(1)
+}
+
+/// Persists a new service update index whenever the radio session starts.
+fn service_index(dir: &Path) -> io::Result<u16> {
+    let path = dir.join("service-update-index");
+    let previous = match std::fs::read_to_string(&path) {
+        Ok(value) => value.trim().parse::<u16>().unwrap_or(0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error),
+    };
+    let next = next_service_index(previous);
+    let temporary = dir.join("service-update-index.tmp");
+    std::fs::write(&temporary, next.to_string())?;
+    std::fs::rename(temporary, path)?;
+    Ok(next)
+}
+
 /// Derives the stable DNS-SD instance and sender ID from the certificate fingerprint.
 fn service_id(fingerprint: &str) -> String {
     fingerprint.chars().take(12).collect::<String>().to_ascii_lowercase()
@@ -168,11 +197,14 @@ async fn serve_client(stream: UnixStream, commands: mpsc::Sender<Value>, events:
     }
 }
 
-fn script(action: &str, channel: Option<u8>) -> io::Result<()> {
+fn script(action: &str, channel: Option<u8>, address: Option<MacAddr>) -> io::Result<()> {
     let mut command = Command::new("sh");
     command.arg(SESSION_SCRIPT).arg(action);
     if let Some(channel) = channel {
         command.env("PLC110_RADIO_CHANNEL", channel.to_string());
+    }
+    if let Some(address) = address {
+        command.env("PLC110_AWDL_ADDRESS", address.to_string());
     }
     let result = command.status()?;
     if result.success() { Ok(()) } else { Err(io::Error::other(format!("session {action}: {result}"))) }
@@ -220,12 +252,14 @@ struct Session {
 impl Session {
     async fn start(internal: mpsc::Sender<Internal>, channel: u8) -> Result<Self, Box<dyn std::error::Error>> {
         eprintln!("PLC110 session starting on channel {channel}");
-        if let Err(error) = script("prepare", Some(channel)) {
-            let _ = script("down", None);
+        let identity = Identity::load_or_generate(Path::new(STATE))?;
+        let address = awdl_address(identity.certificate_der());
+        if let Err(error) = script("prepare", Some(channel), Some(address)) {
+            let _ = script("down", None, None);
             return Err(error.into());
         }
-        let result = Self::open(internal, channel).await;
-        if result.is_err() { let _ = script("down", None); }
+        let result = Self::open(internal, channel, identity, address).await;
+        if result.is_err() { let _ = script("down", None, None); }
         if result.is_ok() { eprintln!("PLC110 session ready"); }
         result
     }
@@ -233,20 +267,24 @@ impl Session {
     async fn open(
         internal: mpsc::Sender<Internal>,
         channel: u8,
+        identity: Identity,
+        address: MacAddr,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let addr: MacAddr = std::fs::read_to_string("/sys/class/net/wondertap0/address")?.trim().parse()?;
+        if addr != address {
+            return Err(io::Error::other(format!("WonderTap address {addr} differs from {address}")).into());
+        }
         let radio = RadioConstraints { channel: Channel(channel), presence: Presence::Fixed };
         let mut config = Config::new(addr, "PLC110", radio);
         config.rssi_threshold = None;
         config.neighbour_echo = false;
+        config.service_update_index = service_index(Path::new(STATE))?;
         let (peers, peer_rx) = watch::channel(Vec::new());
         let native = Native::start("wondertap0", "awdl0", config, peers)?;
         let index = native.index;
         let opened = async {
-            script("network", None)?;
-            std::fs::create_dir_all(STATE)?;
+            script("network", None, None)?;
             std::fs::create_dir_all(INBOX)?;
-            let identity = Identity::load_or_generate(Path::new(STATE))?;
             let mut config = ReceiveConfig::new("PLC110");
             config.model_name = "OnePlus Ace 5 Ultra".into();
             let socket = SocketAddrV6::new(addr.link_local(), 8771, 0, index);
@@ -310,7 +348,7 @@ impl Session {
         self.forwarding.abort();
         drop(self._registration);
         self.native.stop();
-        let _ = script("down", None);
+        let _ = script("down", None, None);
     }
 }
 
@@ -906,6 +944,30 @@ mod tests {
         assert!(super::forget_endpoint(&mut peers, &mut endpoints, mac, 8770));
         assert!(!super::forget_endpoint(&mut peers, &mut endpoints, mac, 8770));
         assert!(peers.is_empty() && endpoints.is_empty());
+    }
+
+    #[test]
+    fn derives_a_stable_local_unicast_awdl_address() {
+        let address = super::awdl_address(b"abc");
+        assert_eq!(address.to_string(), "ba:78:16:bf:8f:01");
+        assert_eq!(address, super::awdl_address(b"abc"));
+        assert_ne!(address, super::awdl_address(b"def"));
+        assert_eq!(address.0[0] & 3, 2);
+        assert_eq!(owly_awdl::MacAddr::from_link_local(address.link_local()), Some(address));
+    }
+
+    #[test]
+    fn advances_the_persisted_service_index() {
+        let dir = std::env::temp_dir().join(format!("plc110-service-index-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("service-update-index");
+        std::fs::write(&path, "65534").unwrap();
+        assert_eq!(super::service_index(&dir).unwrap(), 65535);
+        assert_eq!(super::service_index(&dir).unwrap(), 1);
+        std::fs::write(&path, "invalid").unwrap();
+        assert_eq!(super::service_index(&dir).unwrap(), 1);
+        assert_eq!(super::next_service_index(0), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

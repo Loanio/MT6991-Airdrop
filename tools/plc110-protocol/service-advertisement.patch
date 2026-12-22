@@ -1,34 +1,89 @@
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -98,6 +98,8 @@
+     /// The host name for the ARPA TLV.
+     pub name: String,
+     pub radio: RadioConstraints,
++    /// The service update index advertised in AWDL presence frames.
++    pub service_update_index: u16,
+     /// The data rate towards peers that receive it (see [`TxRate::for_peer`]).
+     pub rate: TxRate,
+     /// Send unicast data once, without waiting for an ACK. On by default
+@@ -130,6 +132,7 @@
+             addr,
+             name: name.into(),
+             radio,
++            service_update_index: 1,
+             rate: TxRate::BASIC,
+             no_ack,
+             accept_addba: false,
+@@ -691,6 +694,7 @@
+             next_tu: self.clock.next_slot_tu(now),
+             aw_counter: self.clock.current_aw(now),
+             psf_interval_tu: PSF_INTERVAL_TU,
++            service_update_index: self.cfg.service_update_index,
+             sequence: &self.sequence,
+             election: &self.election,
+             ht: Some(HT),
 --- a/crates/owly-awdl/src/tlv.rs
 +++ b/crates/owly-awdl/src/tlv.rs
-@@ -430,12 +430,12 @@
+@@ -349,6 +349,8 @@
+     pub next_tu: u16,
+     pub aw_counter: u16,
+     pub psf_interval_tu: u16,
++    /// The nonzero service update index for this advertising session.
++    pub service_update_index: u16,
+     pub sequence: &'a Sequence,
+     pub election: &'a crate::election::Election,
+     pub ht: Option<HtCapabilities>,
+@@ -430,12 +432,11 @@
      });
  }
  
 -/// Service Parameters, all zero: a changed SUI makes peers flush their
 -/// mDNS caches, and the TLV seems otherwise unused since AWDL 2.
-+/// Advertises an active service with a nonzero Service Update Index.
-+/// An all-zero TLV can cause Apple peers to stop resolving mDNS services.
- pub fn put_service_params(out: &mut Vec<u8>) {
+-pub fn put_service_params(out: &mut Vec<u8>) {
++/// Advertises the service update index so peers refresh their mDNS caches.
++pub fn put_service_params(out: &mut Vec<u8>, service_update_index: u16) {
      tlv(out, kind::SERVICE_PARAMS, |v| {
          v.extend_from_slice(&[0; 3]);
 -        v.le16(0);
-+        v.le16(1);
++        v.le16(service_update_index.max(1));
          v.le32(0);
      });
  }
-@@ -537,6 +537,15 @@
+@@ -495,7 +496,7 @@
+     put_election_v1(out, own);
+     put_channel_sequence(out, own);
+     put_election_v2(out, own);
+-    put_service_params(out);
++    put_service_params(out, own.service_update_index);
+     if let Some(ht) = &own.ht {
+         put_ht_capabilities(out, ht);
+     }
+@@ -530,6 +531,7 @@
+             next_tu: 20,
+             aw_counter: 401,
+             psf_interval_tu: 110,
++            service_update_index: 0x1234,
+             sequence: &seq,
+             election: &e,
+             ht: Some(HtCapabilities::ONE_STREAM),
+@@ -537,6 +539,17 @@
          let mut out = Vec::new();
          put_all(&mut out, &own, mif);
          out
 +    }
 +
 +    #[test]
-+    fn advertises_a_nonzero_service_update_index() {
-+        let mut out = Vec::new();
-+        put_service_params(&mut out);
-+        let params = tlvs(&out).next().unwrap().unwrap();
-+        assert_eq!(params.kind, kind::SERVICE_PARAMS);
-+        assert_eq!(params.value, &[0, 0, 0, 1, 0, 0, 0, 0, 0]);
++    fn advertises_the_session_service_update_index() {
++        let frame = own_frame(false);
++        let params = tlvs(&frame).map(Result::unwrap)
++            .find(|tlv| tlv.kind == kind::SERVICE_PARAMS).unwrap();
++        assert_eq!(params.value, &[0, 0, 0, 0x34, 0x12, 0, 0, 0, 0]);
++        let mut fallback = Vec::new();
++        put_service_params(&mut fallback, 0);
++        assert_eq!(tlvs(&fallback).next().unwrap().unwrap().value, &[0, 0, 0, 1, 0, 0, 0, 0, 0]);
      }
  
      // spec: AWDL-4
