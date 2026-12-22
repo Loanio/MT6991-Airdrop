@@ -1,0 +1,104 @@
+diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
+index 68f80fa..e0c40d7 100644
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -9,7 +9,7 @@ use std::fs::File;
+ use std::io::{self, Read, Seek, Write};
+ use std::net::SocketAddrV6;
+ use std::path::{Path, PathBuf};
+-use std::time::{Duration, SystemTime};
++use std::time::{Duration, Instant as SeenAt, SystemTime};
+ 
+ use flate2::Compression;
+ use tokio::io::{AsyncReadExt, AsyncWriteExt};
+@@ -30,6 +30,16 @@ use crate::proto::sender::{self, Action, Config, Outcome, Receiver, ResponseRead
+ 
+ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+ const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
++/// Refresh an older discovery immediately before opening the transfer connection.
++const DISCOVERY_FRESHNESS: Duration = Duration::from_secs(3);
++
++/// Returns whether an already discovered receiver needs to be checked again.
++///
++/// @param discovered_at The time the receiver last answered discovery.
++/// @param now The current monotonic time.
++fn discovery_needs_refresh(discovered_at: SeenAt, now: SeenAt) -> bool {
++    now.saturating_duration_since(discovered_at) >= DISCOVERY_FRESHNESS
++}
+ /// A write the receiver doesn't take in this long fails the transfer, so a
+ /// receiver that stops reading can't hold the sender forever (SEC-10).
+ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+@@ -123,6 +133,40 @@ impl Sender {
+         payload: &Payload,
+         receiver_flags: u32,
+         events: Option<mpsc::UnboundedSender<Event>>,
++    ) -> io::Result<Outcome> {
++        self.send_inner(addr, payload, receiver_flags, events, None).await
++    }
++
++    /// Sends to a receiver previously found in the device list.
++    ///
++    /// An older discovery is refreshed after archive preparation and before the
++    /// separate transfer connection is opened. A failed refresh sends no offer.
++    ///
++    /// @param addr The selected receiver endpoint.
++    /// @param payload The files or URLs to send.
++    /// @param receiver_flags The selected receiver's advertised capabilities.
++    /// @param events Optional transfer progress events.
++    /// @param discovered_at The time of the last successful discovery.
++    /// @return The transfer outcome or a connection error.
++    pub async fn send_from_discovery(
++        &self,
++        addr: SocketAddrV6,
++        payload: &Payload,
++        receiver_flags: u32,
++        events: Option<mpsc::UnboundedSender<Event>>,
++        discovered_at: SeenAt,
++    ) -> io::Result<Outcome> {
++        self.send_inner(addr, payload, receiver_flags, events, Some(discovered_at)).await
++    }
++
++    /// Prepares the payload and optionally refreshes discovery before sending.
++    async fn send_inner(
++        &self,
++        addr: SocketAddrV6,
++        payload: &Payload,
++        receiver_flags: u32,
++        events: Option<mpsc::UnboundedSender<Event>>,
++        discovered_at: Option<SeenAt>,
+     ) -> io::Result<Outcome> {
+         let compressor = if receiver_flags & SUPPORTS_DVZIP != 0 {
+             Compressor::DvZip
+@@ -145,6 +189,15 @@ impl Sender {
+         let mut transfer = Transfer::new(&self.config, &transfer_id, &offer, body);
+         let mut archive = archive.map(|(file, _)| tokio::fs::File::from_std(file));
+ 
++        if discovered_at.is_some_and(|at| discovery_needs_refresh(at, SeenAt::now())) {
++            // Discovery has its own anonymous TLS connection. The transfer
++            // connection below presents the persistent client identity.
++            let discovery = Sender::new(self.config.clone())?;
++            if discovery.discover(addr).await?.is_none() {
++                return Err(io::Error::new(io::ErrorKind::NotConnected, "Receiver no longer answers discovery"));
++            }
++            eprintln!("PLC110 protocol receiver discovery refreshed");
++        }
+         let mut tls = self.connect(addr).await?;
+         eprintln!("PLC110 protocol transfer connected");
+         let mut buf = vec![0; 16 << 10];
+@@ -493,3 +546,16 @@ mod tests {
+         assert_eq!(started.elapsed(), WRITE_TIMEOUT);
+     }
+ }
++
++#[cfg(test)]
++mod freshness_tests {
++    use super::{discovery_needs_refresh, Duration, SeenAt};
++
++    #[test]
++    fn refreshes_at_the_discovery_boundary() {
++        let seen = SeenAt::now();
++        assert!(!discovery_needs_refresh(seen, seen));
++        assert!(!discovery_needs_refresh(seen, seen + Duration::from_millis(2999)));
++        assert!(discovery_needs_refresh(seen, seen + Duration::from_secs(3)));
++    }
++}

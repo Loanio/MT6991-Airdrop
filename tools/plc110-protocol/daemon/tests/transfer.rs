@@ -77,7 +77,7 @@ async fn exercise_file_transfer(flags: u32, accept: bool) {
         let discovered = sender.discover(address).await.unwrap().expect("receiver is discoverable");
         assert_eq!(discovered.computer_name, "PLC110 test receiver");
         assert_eq!(discovered.model_name.as_deref(), Some("OnePlus Ace 5 Ultra"));
-        sender.send(address, &payload, flags, None).await.unwrap()
+        sender.send_from_discovery(address, &payload, flags, None, std::time::Instant::now()).await.unwrap()
     };
     let receive = async {
         loop {
@@ -221,6 +221,13 @@ async fn sender_emits_native_http_fields() {
         respond(&mut discovery, reply);
         drop(discovery);
 
+        let mut refreshed = accept_tls(&listener, config.clone());
+        let (head, _) = read_request(&mut refreshed);
+        check_head(&head, "/Discover", address);
+        assert!(refreshed.conn.peer_certificates().is_none());
+        respond(&mut refreshed, reply);
+        drop(refreshed);
+
         let mut transfer = accept_tls(&listener, config);
         let (head, _) = read_request(&mut transfer);
         check_head(&head, "/Ask", address);
@@ -242,7 +249,10 @@ async fn sender_emits_native_http_fields() {
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         let discovered = discovery.discover(address).await.unwrap().unwrap();
         assert_eq!(discovered.computer_name, "Test receiver");
-        sender.send(address, &Payload::Files(vec![source]), 0, None).await.unwrap()
+        sender.send_from_discovery(
+            address, &Payload::Files(vec![source]), 0, None,
+            std::time::Instant::now() - Duration::from_secs(4),
+        ).await.unwrap()
     }).await.expect("wire test finishes");
     server.join().unwrap();
     assert_eq!(result, Outcome::Delivered);

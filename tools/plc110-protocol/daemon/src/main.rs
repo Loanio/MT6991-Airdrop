@@ -312,6 +312,7 @@ enum Internal {
     ServiceFound(String, MacAddr, u16, u32),
     ServiceLost(String),
     DiscoveryRefused(MacAddr, u16),
+    DiscoveryFailed(MacAddr, u16),
     Finished(String),
 }
 
@@ -423,6 +424,21 @@ fn remember_endpoint(endpoints: &mut HashMap<String, PeerEndpoint>,
     endpoints.insert(mac.to_owned(), PeerEndpoint { port, flags });
 }
 
+/// Removes a receiver only when the failed probe matches its current endpoint.
+///
+/// @param peers The displayed receivers.
+/// @param endpoints The confirmed receiver endpoints.
+/// @param mac The receiver whose probe failed.
+/// @param port The probed TCP port.
+/// @return Whether the displayed receiver was removed.
+fn forget_endpoint(peers: &mut HashMap<String, (Value, Instant)>,
+                   endpoints: &mut HashMap<String, PeerEndpoint>, mac: MacAddr, port: u16) -> bool {
+    let key = mac.to_string();
+    if endpoints.get(&key).is_none_or(|endpoint| endpoint.port != port) { return false; }
+    endpoints.remove(&key);
+    peers.remove(&key).is_some()
+}
+
 /// Updates capabilities when mDNS resolves after the receiver was confirmed.
 fn update_endpoint_flags(endpoints: &mut HashMap<String, PeerEndpoint>, mac: MacAddr, port: u16, flags: u32) {
     if let Some(endpoint) = endpoints.get_mut(&mac.to_string()).filter(|endpoint| endpoint.port == port) {
@@ -432,7 +448,7 @@ fn update_endpoint_flags(endpoints: &mut HashMap<String, PeerEndpoint>, mac: Mac
 
 /// Sends the selected payload using the receiver's advertised capabilities.
 async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
-                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
+                   flags: u32, discovered_at: Instant, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -459,10 +475,10 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
         Sender::with_client_identity(config, Some(&identity))
     }) {
         Ok(sender) => {
-            // The share sheet already discovered this peer. Repeating /Discover here races the
-            // background probe and can time out before the transfer reaches /Ask.
+            // Refresh an old discovery after preparing the archive. The driver uses a
+            // separate anonymous connection and opens the transfer connection afterward.
             eprintln!("PLC110 transfer request /Ask -> /Upload");
-            sender.send(addr, &payload, flags, Some(tx.clone())).await
+            sender.send_from_discovery(addr, &payload, flags, Some(tx.clone()), discovered_at).await
         }
         Err(error) => Err(error),
     }};
@@ -607,8 +623,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
                         let flags = endpoint.flags.unwrap_or(0);
+                        let discovered_at = peers[mac].1;
                         let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
-                            radio_peers, flags, payload, events.clone(), internal_tx.clone()));
+                            radio_peers, flags, discovered_at, payload, events.clone(), internal_tx.clone()));
                         sends.insert(mac.to_string(), task);
                     },
                     _ => {}
@@ -680,6 +697,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // A listener may open later in the same session. Back off before probing again.
                     if !services.values().any(|&(peer, service_port, _)| peer == mac && service_port == port) {
                         refused.insert((mac, port), Instant::now());
+                    }
+                    if !sends.contains_key(&mac.to_string())
+                        && forget_endpoint(&mut peers, &mut peer_endpoints, mac, port)
+                    {
+                        send_peers(&events, &peers, discovering);
+                    }
+                }
+                Some(Internal::DiscoveryFailed(mac, port)) => {
+                    if !sends.contains_key(&mac.to_string())
+                        && forget_endpoint(&mut peers, &mut peer_endpoints, mac, port)
+                    {
+                        send_peers(&events, &peers, discovering);
                     }
                 }
                 Some(Internal::ServiceLost(instance)) => { services.remove(&instance); }
@@ -794,7 +823,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             eprintln!("PLC110 discovery {mac}:{port}: {error}");
                                             let _ = tx.send(Internal::DiscoveryRefused(address, port)).await;
                                         }
-                                        other => eprintln!("PLC110 discovery {mac}:{port}: {other:?}"),
+                                        other => {
+                                            eprintln!("PLC110 discovery {mac}:{port}: {other:?}");
+                                            let _ = tx.send(Internal::DiscoveryFailed(address, port)).await;
+                                        }
                                     },
                                     Err(error) => eprintln!("PLC110 discovery {mac}:{port}: {error}"),
                                 }
@@ -850,6 +882,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{ble_wake_due, canonical_outgoing_file, channel_for_wifi_frequency, discovery_due, neighbor_is_permanent, next_scan_channel, wifi_frequency_from_output};
+
+    #[test]
+    fn removes_only_the_failed_receiver_endpoint() {
+        use std::collections::HashMap;
+        use std::time::Instant;
+        use owly_awdl::MacAddr;
+        use serde_json::json;
+        let mac: MacAddr = "56:8b:9b:cd:00:ef".parse().unwrap();
+        let key = mac.to_string();
+        let mut peers = HashMap::from([(key.clone(), (json!({"mac": key}), Instant::now()))]);
+        let mut endpoints = HashMap::from([(mac.to_string(), super::PeerEndpoint { port: 8770, flags: None })]);
+        assert!(!super::forget_endpoint(&mut peers, &mut endpoints, mac, 8771));
+        assert!(peers.contains_key(&mac.to_string()));
+        assert!(super::forget_endpoint(&mut peers, &mut endpoints, mac, 8770));
+        assert!(!super::forget_endpoint(&mut peers, &mut endpoints, mac, 8770));
+        assert!(peers.is_empty() && endpoints.is_empty());
+    }
 
     #[test]
     fn derives_identity_from_certificate() {
