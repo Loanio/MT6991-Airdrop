@@ -54,3 +54,5 @@ Wonder session initialization and shutdown retain the platform's regulatory doma
 PLC110 sessions require the direct WLAN provider. They leave global kernel pointer and memory policies unchanged. A failed radio preparation stops after one attempt and cleans up the project interfaces where possible. PLC110 installation uses the existing KSU startup entry and preserves global radio configuration files.
 
 A failed or stopped PLC110 radio session remains stopped until AirDrop is disabled and enabled again. The service reports the failure to the app and keeps the logs for diagnosis.
+
+PLC110 also queues bounded link-layer unicast copies of IPv6 multicast DNS packets for known AWDL peers. The original multicast frame remains available for new peers. The IPv6 destination and UDP payload are unchanged. Cloud tests cover peer selection, packet validation and queue limits. This follows the directed multicast approach described by [OPAirDrop](https://github.com/cyan-lamp/OPAirDrop/blob/main/CHANGELOG.md) and still requires PLC110 hardware validation.
