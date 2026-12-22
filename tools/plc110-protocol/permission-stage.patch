@@ -1,0 +1,29 @@
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -61,6 +61,8 @@
+ /// What a transfer reports while it runs.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum Event {
++    /// The offer was written and the receiver is deciding whether to accept it.
++    RequestSent,
+     /// The receiver accepted the `/Ask`. A failure after this one is the
+     /// upload's.
+     Accepted,
+@@ -226,6 +228,9 @@
+                             return Err(io::Error::new(error.kind(), format!("HTTP request write: {error}")));
+                         }
+                         eprintln!("PLC110 protocol /Ask written");
++                        if let Some(events) = &events {
++                            let _ = events.send(Event::RequestSent);
++                        }
+                     }
+                     Action::SetTimer(after) => timer = after.map(|d| Instant::now() + d),
+                     Action::Accepted => {
+@@ -235,6 +240,7 @@
+                         }
+                     }
+                     Action::SendUpload(head) => {
++                        eprintln!("PLC110 protocol /Upload starting");
+                         let head = request_with_host(head, addr)?;
+                         let file = archive.as_mut().expect("a file share has an archive");
+                         match upload(&mut tls, &head, file, events.as_ref()).await {

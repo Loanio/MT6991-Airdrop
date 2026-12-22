@@ -103,7 +103,8 @@ fn radio_config(address: MacAddr, channel: u8) -> Config {
 /// @return The sender or a TLS configuration error.
 fn outbound_sender(identity: &Identity) -> io::Result<Sender> {
     let mut config = sender_config(identity);
-    config.ask_timeout = Duration::from_secs(90);
+    // Allow the receiver five minutes to decide on the offer.
+    config.ask_timeout = Duration::from_secs(300);
     Sender::with_tls12(config)
 }
 
@@ -678,6 +679,7 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
     let progress = tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             let (state, sent, total) = match event {
+                SendEvent::RequestSent => ("asking", 0, 0),
                 SendEvent::Accepted => ("sending", 0, 0),
                 SendEvent::Progress(p) => ("sending", p.sent, p.total),
             };

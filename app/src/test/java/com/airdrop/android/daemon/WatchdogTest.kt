@@ -14,6 +14,7 @@ class WatchdogTest {
 
     @Test fun acknowledgedAskWaitsLongerForThePerson() {
         assertNull(Watchdog.sendTimeout(SendState.Asking, acked = true, idleMs = Watchdog.SEND_RESPONSE_MS + 1))
+        assertNull(Watchdog.sendTimeout(SendState.Asking, true, 300_000L))
         assertNull(Watchdog.sendTimeout(SendState.Asking, true, Watchdog.ASK_ANSWER_MS))
         assertEquals(SendTimeout.NoAnswer, Watchdog.sendTimeout(SendState.Asking, true, Watchdog.ASK_ANSWER_MS + 1))
     }

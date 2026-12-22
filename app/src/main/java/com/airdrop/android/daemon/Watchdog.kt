@@ -3,7 +3,8 @@ package com.airdrop.android.daemon
 /** Pure timeout rules for the transfer watchdog, kept free of Android types so they can be unit-tested. */
 internal object Watchdog {
     const val SEND_RESPONSE_MS = 20_000L
-    const val ASK_ANSWER_MS = 90_000L
+    /** Allows the receiver five minutes plus time for the protocol result to arrive. */
+    const val ASK_ANSWER_MS = 330_000L
     const val SEND_STALL_MS = 45_000L
     const val RECV_START_MS = 8_000L
     const val RECV_STALL_MS = 60_000L
