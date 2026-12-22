@@ -26,3 +26,7 @@ The daemon integration tests exercise IPv6 loopback, TLS, discovery, user accept
 The sender includes the receiver's IPv6 authority in the HTTP/1.1 Host header for discovery, offers and uploads.
 
 Upload requests report the sum of the offered files' uncompressed sizes in TotalBytes.
+
+Discovery requests include the configured sender computer name, model name and ID. The TCP sockets used by the sender and receiver request a maximum segment size of 512 bytes. This bounds outgoing segments and advertises a small receive MSS on Linux. The setting addresses observed AWDL retransmissions and needs validation on the device.
+
+A refused connection to an inferred endpoint is held until a new discovery session or an advertised endpoint is available. Advertised endpoints remain eligible for later retries.

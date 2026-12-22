@@ -1,0 +1,172 @@
+diff --git a/crates/owly-airdrop/Cargo.toml b/crates/owly-airdrop/Cargo.toml
+index e46e0ff..57b1f93 100644
+--- a/crates/owly-airdrop/Cargo.toml
++++ b/crates/owly-airdrop/Cargo.toml
+@@ -23,6 +23,7 @@ tokio = [
+     "dep:tempfile",
+     "dep:tracing",
+     "dep:nix",
++    "dep:socket2",
+ ]
+ # An mDNS/DNS-SD responder and browser on one interface, for hosts without a
+ # system responder.
+@@ -37,7 +38,7 @@ getrandom = { version = "0.3", optional = true }
+ p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "pkcs8", "std"], optional = true }
+ rcgen = { version = "0.14", default-features = false, optional = true }
+ rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
+-socket2 = { version = "0.6", optional = true }
++socket2 = { version = "0.6", features = ["all"], optional = true }
+ tempfile = { version = "3", optional = true }
+ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time", "fs"], optional = true }
+ tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"], optional = true }
+diff --git a/crates/owly-airdrop/src/driver/mod.rs b/crates/owly-airdrop/src/driver/mod.rs
+index 3d1285d..d24628c 100644
+--- a/crates/owly-airdrop/src/driver/mod.rs
++++ b/crates/owly-airdrop/src/driver/mod.rs
+@@ -4,6 +4,7 @@
+ #[cfg(feature = "mdns")]
+ pub mod mdns;
+ pub mod receiver;
++mod segment;
+ pub mod sender;
+ pub mod staging;
+ pub mod tls;
+diff --git a/crates/owly-airdrop/src/driver/receiver.rs b/crates/owly-airdrop/src/driver/receiver.rs
+index 3f93fe0..9cf3fe9 100644
+--- a/crates/owly-airdrop/src/driver/receiver.rs
++++ b/crates/owly-airdrop/src/driver/receiver.rs
+@@ -18,6 +18,7 @@ use tokio::task::AbortHandle;
+ use tokio::time::{Instant, sleep_until, timeout};
+ use tokio_rustls::TlsAcceptor;
+ 
++use super::segment;
+ use super::staging::Staging;
+ use super::tls::{self, Identity};
+ use crate::proto::messages::{AskRequest, DiscoverRequest, Offer};
+@@ -186,7 +187,10 @@ impl Receiver {
+         identity: &Identity,
+         options: Options,
+     ) -> io::Result<(Self, mpsc::Receiver<ReceiverEvent>)> {
+-        let listener = TcpListener::bind(addr).await?;
++        let socket = segment::socket()?;
++        socket.set_reuseaddr(true)?;
++        socket.bind(addr.into())?;
++        let listener = socket.listen(128)?;
+         let acceptor = TlsAcceptor::from(tls::server_config(identity)?);
+         let (events, rx) = mpsc::channel(64);
+         let config = Arc::new(options.config.clone());
+diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src/driver/segment.rs
+new file mode 100644
+index 0000000..c02fca3
+--- /dev/null
++++ b/crates/owly-airdrop/src/driver/segment.rs
+@@ -0,0 +1,36 @@
++//! TCP segment sizing for AirDrop over the PLC110 AWDL link.
++
++use std::io;
++
++use socket2::SockRef;
++use tokio::net::TcpSocket;
++
++/// Maximum TCP payload used on the project AWDL link.
++const MAX_SEGMENT: u32 = 512;
++
++/// Creates an IPv6 socket with bounded outgoing and advertised TCP segments.
++pub(super) fn socket() -> io::Result<TcpSocket> {
++    let socket = TcpSocket::new_v6()?;
++    SockRef::from(&socket).set_tcp_mss(MAX_SEGMENT)?;
++    Ok(socket)
++}
++
++#[cfg(all(test, target_os = "linux"))]
++mod tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn bounds_both_sides_of_a_connection() {
++        let listener = socket().unwrap();
++        listener.bind("[::1]:0".parse().unwrap()).unwrap();
++        let listener = listener.listen(16).unwrap();
++        let address = listener.local_addr().unwrap();
++        let (client, accepted) = tokio::join!(socket().unwrap().connect(address), listener.accept());
++        let client = client.unwrap();
++        let (server, _) = accepted.unwrap();
++        for stream in [&client, &server] {
++            let mss = SockRef::from(stream).tcp_mss().unwrap();
++            assert!(mss > 0 && mss <= MAX_SEGMENT, "unexpected MSS {mss}");
++        }
++    }
++}
+diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
+index 38cca26..962c633 100644
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -19,6 +19,7 @@ use tokio::time::{Instant, sleep_until, timeout};
+ use tokio_rustls::TlsConnector;
+ use tokio_rustls::client::TlsStream;
+ 
++use super::segment;
+ use super::tls::{self, Identity};
+ use crate::proto::archive::compress::{Compressor, Encoder};
+ use crate::proto::archive::cpio::{self, Entry};
+@@ -86,7 +87,7 @@ impl Sender {
+     }
+ 
+     async fn connect(&self, addr: SocketAddrV6) -> io::Result<TlsStream<TcpStream>> {
+-        let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
++        let stream = timeout(CONNECT_TIMEOUT, segment::socket()?.connect(addr.into()))
+             .await
+             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP connect timed out"))?
+             .map_err(|error| io::Error::new(error.kind(), format!("TCP connect: {error}")))?;
+@@ -105,7 +106,7 @@ impl Sender {
+     pub async fn discover(&self, addr: SocketAddrV6) -> io::Result<Option<Receiver>> {
+         let mut tls = self.connect(addr).await?;
+         let response = timeout(DISCOVER_TIMEOUT, async {
+-            tls.write_all(&request_with_host(sender::discover_request(), addr)?).await?;
++            tls.write_all(&request_with_host(sender::discover_request_for(&self.config), addr)?).await?;
+             tls.flush().await?;
+             read_response(&mut tls).await
+         })
+diff --git a/crates/owly-airdrop/src/proto/sender.rs b/crates/owly-airdrop/src/proto/sender.rs
+index 61d0d71..ef8f229 100644
+--- a/crates/owly-airdrop/src/proto/sender.rs
++++ b/crates/owly-airdrop/src/proto/sender.rs
+@@ -93,6 +93,17 @@ pub fn discover_request() -> Vec<u8> {
+     plist_request(Path::Discover, &DiscoverRequest::default().to_plist())
+ }
+ 
++/// Builds a discovery request with the sender identity used by Apple peers.
++pub fn discover_request_for(config: &Config) -> Vec<u8> {
++    let request = DiscoverRequest {
++        sender_record: None,
++        sender_computer_name: Some(config.computer_name.clone()),
++        sender_model_name: Some(config.model_name.clone()),
++        sender_id: Some(config.sender_id.clone()),
++    };
++    plist_request(Path::Discover, &request.to_plist())
++}
++
+ /// A receiver that answered `/Discover`.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Receiver {
+@@ -482,6 +493,20 @@ mod tests {
+         std::iter::from_fn(|| t.poll()).collect()
+     }
+ 
++    #[test]
++    fn discovery_includes_sender_identity() {
++        let mut config = Config::new("PLC110", "504c43313130");
++        config.model_name = "OnePlus Ace 5 Ultra".into();
++        let request = discover_request_for(&config);
++        let body = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
++        let value = plist::from_bytes(&request[body..], &plist::Limits::default()).unwrap();
++        let decoded = DiscoverRequest::from_plist(&value).unwrap();
++        assert_eq!(decoded.sender_computer_name.as_deref(), Some("PLC110"));
++        assert_eq!(decoded.sender_model_name.as_deref(), Some("OnePlus Ace 5 Ultra"));
++        assert_eq!(decoded.sender_id.as_deref(), Some("504c43313130"));
++        assert!(decoded.sender_record.is_none());
++    }
++
+     // spec: HTTP-6
+     #[test]
+     fn requests_only_known_paths() {

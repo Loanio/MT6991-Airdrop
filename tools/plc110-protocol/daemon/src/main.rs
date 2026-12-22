@@ -34,8 +34,8 @@ const OUTGOING: &str = "/data/user/0/com.owly.android/cache/outgoing";
 const SESSION_SCRIPT: &str = "/data/adb/o13/bin/plc110-session.sh";
 const SOCKET: &[u8] = b"owly-android";
 /// Returns whether a peer discovery probe can start without overlapping another probe.
-fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool) -> bool {
-    !in_flight
+fn discovery_due(last_attempt: Option<Instant>, now: Instant, in_flight: bool, refused: bool) -> bool {
+    !refused && !in_flight
         && last_attempt.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(10))
 }
 
@@ -288,6 +288,7 @@ enum Internal {
     Found(String, u16, String, String),
     ServiceFound(String, MacAddr, u16, u32),
     ServiceLost(String),
+    DiscoveryRefused(MacAddr, u16),
     Finished(String),
 }
 
@@ -469,6 +470,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut inbound: HashMap<MacAddr, Instant> = HashMap::new();
     let mut peer_endpoints: HashMap<String, PeerEndpoint> = HashMap::new();
     let mut attempted: HashMap<(MacAddr, u16), Instant> = HashMap::new();
+    let mut refused: HashSet<(MacAddr, u16)> = HashSet::new();
     let mut discovery_in_flight: HashMap<(MacAddr, u16), JoinHandle<()>> = HashMap::new();
     let mut neighbors: HashMap<MacAddr, (Instant, bool)> = HashMap::new();
     let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
@@ -505,6 +507,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         if discovering && !was_discovering {
                             attempted.clear();
+                            refused.clear();
                         } else if !discovering {
                             services.clear();
                             inbound.clear();
@@ -588,12 +591,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
             event = internal.recv() => match event {
-                Some(Internal::Receive(ReceiverEvent::Discovered { peer, .. })) => {
+                Some(Internal::Receive(ReceiverEvent::Discovered { peer, request })) => {
                     if let Some(mac) = MacAddr::from_link_local(*peer.ip()) {
                         if !mac.is_multicast() {
                             ensure_neighbor(mac, &mut neighbors);
                             if inbound.insert(mac, Instant::now()).is_none() {
-                                eprintln!("PLC110 inbound discovery from {mac}");
+                                eprintln!("PLC110 inbound discovery from {mac}, sender={:?}, model={:?}",
+                                    request.sender_computer_name, request.sender_model_name);
                                 attempted.remove(&(mac, 8770));
                             }
                         }
@@ -646,6 +650,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if services.insert(instance, (mac, port, flags)) != Some((mac, port, flags)) {
                         eprintln!("PLC110 mDNS {mac}:{port}");
                         attempted.remove(&(mac, port));
+                        refused.remove(&(mac, port));
+                    }
+                }
+                Some(Internal::DiscoveryRefused(mac, port)) => {
+                    // An inferred peer may be a sender without a receiver listener. Wait for
+                    // an advertised endpoint or a new discovery session before probing again.
+                    if !services.values().any(|&(peer, service_port, _)| peer == mac && service_port == port) {
+                        refused.insert((mac, port));
                     }
                 }
                 Some(Internal::ServiceLost(instance)) => { services.remove(&instance); }
@@ -722,6 +734,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         for &mac in inbound.keys() { candidates.insert(mac, 8770); }
                         for &(mac, port, _) in services.values() { candidates.insert(mac, port); }
                         attempted.retain(|(mac, port), _| candidates.get(mac) == Some(port));
+                        refused.retain(|(mac, port)| candidates.get(mac) == Some(port));
                         let now = Instant::now();
                         discovery_in_flight.retain(|key, task| {
                             if task.is_finished() {
@@ -735,7 +748,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let key = (address, port);
                             let mac = address.to_string();
                             if sends.contains_key(&mac)
-                                || !discovery_due(attempted.get(&key).copied(), now, discovery_in_flight.contains_key(&key))
+                                || !discovery_due(attempted.get(&key).copied(), now, discovery_in_flight.contains_key(&key), refused.contains(&key))
                             {
                                 continue;
                             }
@@ -743,7 +756,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let addr = SocketAddrV6::new(address.link_local(), port, 0, s.native.index);
                             let tx = internal_tx.clone();
                             let task = tokio::spawn(async move {
-                                match Sender::new(SendConfig::new("PLC110", "504c43313130")) {
+                                let mut config = SendConfig::new("PLC110", "504c43313130");
+                                config.model_name = "OnePlus Ace 5 Ultra".into();
+                                match Sender::new(config) {
                                     Ok(sender) => match sender.discover(addr).await {
                                         Ok(Some(found)) => {
                                             eprintln!("PLC110 discovered {mac}:{port}");
@@ -753,6 +768,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 found.computer_name,
                                                 found.model_name.unwrap_or_default(),
                                             )).await;
+                                        }
+                                        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                                            eprintln!("PLC110 discovery {mac}:{port}: {error}");
+                                            let _ = tx.send(Internal::DiscoveryRefused(address, port)).await;
                                         }
                                         other => eprintln!("PLC110 discovery {mac}:{port}: {other:?}"),
                                     },
@@ -945,10 +964,11 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let started = Instant::now();
-        assert!(discovery_due(None, started, false));
-        assert!(!discovery_due(None, started, true));
-        assert!(!discovery_due(Some(started), started + Duration::from_secs(9), false));
-        assert!(discovery_due(Some(started), started + Duration::from_secs(10), false));
+        assert!(discovery_due(None, started, false, false));
+        assert!(!discovery_due(None, started, true, false));
+        assert!(!discovery_due(None, started, false, true));
+        assert!(!discovery_due(Some(started), started + Duration::from_secs(9), false, false));
+        assert!(discovery_due(Some(started), started + Duration::from_secs(10), false, false));
     }
 
     #[test]

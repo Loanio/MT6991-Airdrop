@@ -209,8 +209,12 @@ async fn sender_emits_native_http_fields() {
             0x00, 0x4d,
         ];
         let mut discovery = accept_tls(&listener, config.clone());
-        let (head, _) = read_request(&mut discovery);
+        let (head, body) = read_request(&mut discovery);
         check_head(&head, "/Discover", address);
+        assert!(body.starts_with(b"bplist00"));
+        for field in ["SenderComputerName", "SenderModelName", "SenderID", "PLC110", "OnePlus Ace 5 Ultra", "504c43313130"] {
+            assert!(body.windows(field.len()).any(|bytes| bytes == field.as_bytes()), "missing {field}");
+        }
         respond(&mut discovery, reply);
         drop(discovery);
 
@@ -226,7 +230,9 @@ async fn sender_emits_native_http_fields() {
         respond(&mut transfer, b"");
     });
 
-    let sender = Sender::new(SendConfig::new("PLC110", "504c43313130")).unwrap();
+    let mut config = SendConfig::new("PLC110", "504c43313130");
+    config.model_name = "OnePlus Ace 5 Ultra".into();
+    let sender = Sender::new(config).unwrap();
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         let discovered = sender.discover(address).await.unwrap().unwrap();
         assert_eq!(discovered.computer_name, "Test receiver");
