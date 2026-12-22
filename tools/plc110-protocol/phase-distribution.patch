@@ -1,0 +1,149 @@
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -353,15 +353,11 @@
+             return Some(self.multicast_wait(now));
+         }
+         self.peers.get(&to).map(|p| {
+-            // Data-only peers have no advertised schedule. A last reception
+-            // gives a phase hint, but waiting a whole period can expire TCP
+-            // acknowledgements and handshake data before they are sent.
++            // Data-only peers have no advertised schedule. Send the original
++            // immediately; only a later copy uses the observed phase.
+             #[cfg(feature = "plc110-data-probe")]
+             if self.fixed() && p.valid && p.sync_offset_us.is_none() {
+-                const MAX_PHASE_WAIT_US: u64 = 8_000;
+-                let phase = now.since(p.last_seen) % crate::sync::PERIOD_US;
+-                let until_next = crate::sync::PERIOD_US - phase;
+-                return if until_next <= MAX_PHASE_WAIT_US { until_next } else { 0 };
++                return 0;
+             }
+             self.unicast_wait(p, now)
+         })
+@@ -382,13 +378,12 @@
+         if !self.fixed() || !peer.valid || peer.sync_offset_us.is_some() {
+             return None;
+         }
+-        const RECENT_WINDOW_US: u64 = 16_000;
++        // Start before the last observed frame's phase, since that frame
++        // may have arrived near the end of the peer's channel visit.
++        const PHASE_ADVANCE_US: u64 = 8_000;
+         let phase = now.since(peer.last_seen) % crate::sync::PERIOD_US;
+-        Some(if phase < RECENT_WINDOW_US {
+-            spacing
+-        } else {
+-            (crate::sync::PERIOD_US - phase).max(spacing)
+-        })
++        let until_next = crate::sync::PERIOD_US - phase;
++        Some(until_next.saturating_sub(PHASE_ADVANCE_US).max(spacing))
+     }
+ 
+     /// Unicast packets waiting for their peer's slot (see [`UNICAST_QUEUE`]).
+@@ -1167,7 +1162,7 @@
+ mod airtime_tests {
+     use super::*;
+ 
+-    /// Bounds the wait for a peer whose channel schedule is not advertised.
++    /// Sends originals immediately and places a copy near the observed phase.
+     #[test]
+     fn schedules_data_only_peers_at_the_observed_phase() {
+         let local = MacAddr([2, 0, 0, 0, 0, 1]);
+@@ -1182,11 +1177,11 @@
+         assert_eq!(node.send_wait(remote, Time(1_001_000)), Some(0));
+         assert_eq!(node.send_wait(remote, Time(1_009_000)), Some(0));
+         assert_eq!(node.send_wait(remote, Time(1_500_000)), Some(0));
+-        assert_eq!(node.send_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US - 8_000)), Some(8_000));
++        assert_eq!(node.send_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US - 8_000)), Some(0));
+         assert_eq!(node.send_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US - 8_001)), Some(0));
+         assert_eq!(node.send_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US + 1_000)), Some(0));
+-        assert_eq!(node.observed_retry_wait(remote, Time(1_001_000), 2_500), Some(2_500));
+-        assert_eq!(node.observed_retry_wait(remote, Time(1_500_000), 2_500), Some(crate::sync::PERIOD_US - 500_000));
++        assert_eq!(node.observed_retry_wait(remote, Time(1_001_000), 2_500), Some(crate::sync::PERIOD_US - 9_000));
++        assert_eq!(node.observed_retry_wait(remote, Time(1_500_000), 2_500), Some(crate::sync::PERIOD_US - 508_000));
+         assert_eq!(node.observed_retry_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US - 1_000), 2_500), Some(2_500));
+         assert_eq!(node.observed_retry_wait(MacAddr::BROADCAST, Time(1_001_000), 2_500), None);
+         node.peers.get_mut(&remote).unwrap().sync_offset_us = Some(0);
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -40,11 +40,8 @@
+ const UNICAST_GAP_US: u64 = 2_000;
+ /// Time between copies within an observed channel visit, in microseconds.
+ const COPY_INTERVAL_US: u64 = 2_500;
+-/// Short frames include TCP handshakes and acknowledgements.
+-#[cfg(feature = "plc110-data-probe")]
+-const SHORT_FRAME_MAX: usize = 320;
+ /// Maximum number of frames waiting for another copy.
+-const MAX_PENDING_COPIES: usize = 128;
++const MAX_PENDING_COPIES: usize = 1024;
+ 
+ /// A data frame waiting for another transmission in a peer's available slot.
+ struct PendingCopy {
+@@ -66,20 +63,18 @@
+     Some(frame.clone())
+ }
+ 
+-/// Chooses when to repeat a short frame without delaying its first send.
++/// Chooses the delay for the last copy after an immediate repeat.
+ ///
+ /// @param node The AWDL node tracking the receiver.
+-/// @param frame The frame to repeat.
+-/// @param now The first transmission time.
+-/// @return The delay before the first copy.
+-fn copy_delay(node: &Node, frame: &Frame, now: Time) -> u64 {
++/// @param to The unicast receiver.
++/// @param now The current time.
++/// @return The delay before the next copy.
++fn retry_delay(node: &Node, to: MacAddr, now: Time) -> u64 {
+     #[cfg(feature = "plc110-data-probe")]
+-    if frame.bytes.len() <= SHORT_FRAME_MAX {
+-        if let Some(delay) = node.observed_retry_wait(frame.to, now, COPY_INTERVAL_US) {
+-            return delay;
+-        }
+-    }
+-    let _ = (node, frame, now);
++    if let Some(delay) = node.observed_retry_wait(to, now, COPY_INTERVAL_US) {
++        return delay;
++    }
++    let _ = (node, to, now);
+     COPY_INTERVAL_US
+ }
+ 
+@@ -403,7 +398,7 @@
+                     self.tx.copies += 1;
+                     if copy.remaining > 1 {
+                         copy.remaining -= 1;
+-                        copy.ready = now.plus(COPY_INTERVAL_US);
++                        copy.ready = now.plus(retry_delay(&self.node, copy.frame.to, now));
+                         self.copies.push_back(copy);
+                     }
+                 }
+@@ -419,14 +414,13 @@
+                 transmission_wait(now, Time(0), self.next_unicast, node.send_wait(frame.to, now)) == Some(0));
+             let Some(index) = ready else { return; };
+             let (at, frame) = self.unicast.remove(index).expect("frame exists");
+-            let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten()
+-                .map(|f| { let delay = copy_delay(&self.node, &f, now); (f, delay) });
++            let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten();
+             match self.air.send(frame) {
+                 Ok(()) => {
+-                    if let Some((frame, delay)) = copy {
++                    if let Some(frame) = copy {
+                         if self.copies.len() < MAX_PENDING_COPIES {
+                             self.copies.push_back(PendingCopy {
+-                                ready: now.plus(delay), created: now, frame, remaining: self.copy_count - 1,
++                                ready: now.plus(COPY_INTERVAL_US), created: now, frame, remaining: self.copy_count - 1,
+                             });
+                         } else {
+                             self.tx.copies_skipped += 1;
+@@ -610,11 +604,7 @@
+         let node = Node::new(Config::new(local, "PLC110", crate::RadioConstraints {
+             channel: crate::Channel(6), presence: crate::Presence::Fixed,
+         }), Time(0));
+-        let mut frame = Frame { bytes: alloc::vec![0; 32], to: MacAddr([2, 0, 0, 0, 0, 2]),
+-            rate: crate::rate::TxRate::BASIC, no_ack: true };
+-        assert_eq!(copy_delay(&node, &frame, Time(1)), COPY_INTERVAL_US);
+-        frame.bytes.resize(321, 0);
+-        assert_eq!(copy_delay(&node, &frame, Time(1)), COPY_INTERVAL_US);
++        assert_eq!(retry_delay(&node, MacAddr([2, 0, 0, 0, 0, 2]), Time(1)), COPY_INTERVAL_US);
+     }
+ 
+     #[test]

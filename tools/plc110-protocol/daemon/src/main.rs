@@ -669,7 +669,7 @@ fn update_endpoint_flags(endpoints: &mut HashMap<String, PeerEndpoint>, mac: Mac
 
 /// Sends the selected payload using the receiver's advertised capabilities.
 async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
-                   discovered_at: Instant, flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
+                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -694,9 +694,9 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
         outbound_sender(&identity)
     }) {
         Ok(sender) => {
-            // Refresh stale discovery after preparing the archive, before the offer.
+            // The selected endpoint was already confirmed by discovery.
             eprintln!("PLC110 transfer opening connection to {addr}");
-            sender.send_from_discovery(addr, &payload, flags, Some(tx.clone()), discovered_at).await
+            sender.send(addr, &payload, flags, Some(tx.clone())).await
         }
         Err(error) => Err(error),
     }};
@@ -827,7 +827,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 continue;
                             }
                         };
-                        let Some((endpoint, discovered_at)) = peer_endpoints.get(mac).copied()
+                        let Some((endpoint, _)) = peer_endpoints.get(mac).copied()
                             .zip(peers.get(mac).map(|(_, seen)| *seen))
                             .filter(|(_, seen)| endpoint_current(*seen, Instant::now())) else {
                             eprintln!("PLC110 send rejected mac={mac}: receiver unavailable (known_peer={} port={:?})",
@@ -848,7 +848,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
                         let flags = endpoint.flags.unwrap_or(0);
                         let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
-                            radio_peers, discovered_at, flags, payload, events.clone(), internal_tx.clone()));
+                            radio_peers, flags, payload, events.clone(), internal_tx.clone()));
                         sends.insert(mac.to_string(), task);
                     },
                     _ => {}
@@ -1199,9 +1199,9 @@ mod tests {
         assert_eq!(server.join().unwrap(), (false, Some(rustls::ProtocolVersion::TLSv1_2)));
     }
 
-    /// Verifies the TLS version and anonymous identity of an outbound offer.
+    /// Verifies a confirmed receiver gets an offer directly over anonymous TLS 1.2.
     #[tokio::test]
-    async fn outbound_offer_uses_anonymous_tls12() {
+    async fn confirmed_offer_uses_anonymous_tls12() {
         use std::io::{Read, Write};
         use std::net::{SocketAddr, TcpListener};
         use std::time::Duration;
