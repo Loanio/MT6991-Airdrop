@@ -1,7 +1,7 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-wondertap-v161
-PREVIOUS=/metadata/airdrop/ksu-wondertap-v160
+STAGE=/metadata/airdrop/ksu-wondertap-v162
+PREVIOUS=/metadata/airdrop/ksu-wondertap-v161
 set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || abort "Could not make the preinit helper executable"
 set_perm "$MODPATH/preinit/bin/bind-group" 0 0 0755 || abort "Could not make the group helper executable"
 for script in post-fs-data.sh service.sh; do
@@ -57,3 +57,26 @@ stage_provider() (
 )
 
 stage_provider || abort "Could not safely stage the WLAN provider"
+
+# @brief Re-arm an identical provider only during an explicit, healthy reinstall.
+# @return Abort the installation when the previous boot cannot be safely re-armed.
+if [ -f "$STAGE/boot-pending" ]; then
+    rearm_ready() {
+        [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] &&
+            [ -n "$(getprop gsm.version.baseband 2>/dev/null)" ] &&
+            [ -d /sys/class/net/wlan0 ] &&
+            [ -r /proc/kallsyms ] &&
+            [ -r "$MODPATH/plc110-boot-health.sh" ] || return 1
+        # @brief Keep the pending marker while the project provider is active.
+        if grep -qw dhd_wonder_priv /proc/kallsyms 2>/dev/null; then
+            return 1
+        else
+            [ "$?" = 1 ] || return 1
+        fi
+        . "$MODPATH/plc110-boot-health.sh"
+        plc110_cellular_ready
+    }
+    rearm_ready || abort "Previous WLAN boot is unconfirmed; complete a healthy stock boot before reinstalling"
+    rm -f "$STAGE/boot-pending" || abort "Could not re-arm the verified WLAN provider"
+    echo "Verified WLAN provider re-armed for the next boot"
+fi

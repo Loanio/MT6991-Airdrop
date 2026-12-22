@@ -28,6 +28,12 @@ class ProviderStagingTests(unittest.TestCase):
         for name in PAYLOADS:
             (self.module / "payload" / name).write_bytes(("new " + name).encode())
         self.stage = self.root / "metadata/ksu-wondertap-v147"
+        self.symbols = self.root / "kallsyms"
+        self.symbols.write_text("0 T stock_provider\n")
+        self.wlan = self.root / "wlan0"
+        self.wlan.mkdir()
+        self.properties = {}
+        (self.module / "plc110-boot-health.sh").write_text((MODULE / "plc110-boot-health.sh").read_text())
         self.previous = self.stage.parent / "ksu-wondertap"
         self.previous.mkdir(parents=True)
         (self.previous / "cfg80211.ko.gz").write_bytes(b"previous provider")
@@ -41,10 +47,13 @@ class ProviderStagingTests(unittest.TestCase):
         source = re.sub(r"^PREVIOUS=.*$", "PREVIOUS=" + str(self.stage.parent / "ksu-wondertap-v154"),
                         source, count=1, flags=re.M)
         self.assertEqual(count, 1)
+        source = source.replace("/sys/class/net/wlan0", str(self.wlan))
+        source = source.replace("/proc/kallsyms", str(self.symbols))
         script = self.root / "customize.sh"
         script.write_text(source)
         environment = os.environ.copy()
         environment["MODPATH"] = str(self.module)
+        environment.update(self.properties)
         if extra_path is not None:
             environment["PATH"] = str(extra_path) + os.pathsep + environment["PATH"]
         bootstrap = 'set_perm() { return 0; }; abort() { echo "$*" >&2; exit 1; }; . "$1"'
@@ -129,6 +138,52 @@ class ProviderStagingTests(unittest.TestCase):
         self.assertNotEqual(self.run_stage().returncode, 0)
         self.assertFalse(self.stage.exists())
         self.assert_previous_unchanged()
+
+    def test_rearm_only_after_healthy_stock_boot(self):
+        """Preserve an unconfirmed stage until an explicit healthy reinstall."""
+        commands = self.root / "bin"
+        commands.mkdir()
+        getprop = commands / "getprop"
+        getprop.write_text(
+            '#!/bin/sh\n'
+            'case "$1" in\n'
+            'sys.boot_completed) echo "${BOOT_COMPLETED-1}";;\n'
+            'gsm.version.baseband) echo "${BASEBAND-modem}";;\n'
+            'vendor.ril.md_status_from_ccci) echo "${CCCI-ready}";;\n'
+            'init.svc.vendor.ril-daemon-mtk) echo running;;\n'
+            'gsm.sim.state) echo ABSENT,ABSENT;;\n'
+            'esac\n'
+        )
+        getprop.chmod(0o755)
+        self.assertEqual(self.run_stage(commands).returncode, 0)
+        pending = self.stage / "boot-pending"
+        pending.write_bytes(b"")
+        for properties in ({"BOOT_COMPLETED": "0"}, {"BASEBAND": ""}, {"CCCI": "not-ready"}):
+            with self.subTest(properties=properties):
+                self.properties = properties
+                self.assertNotEqual(self.run_stage(commands).returncode, 0)
+                self.assertTrue(pending.exists())
+        self.properties = {}
+        self.symbols.write_text("0 R dhd_wonder_priv\n")
+        self.assertNotEqual(self.run_stage(commands).returncode, 0)
+        self.assertTrue(pending.exists())
+        self.symbols.write_text("0 T stock_provider\n")
+        self.wlan.rmdir()
+        self.assertNotEqual(self.run_stage(commands).returncode, 0)
+        self.assertTrue(pending.exists())
+        self.wlan.mkdir()
+        self.assertEqual(self.run_stage(commands).returncode, 0)
+        self.assertFalse(pending.exists())
+        self.assert_previous_unchanged()
+
+    def test_changed_payload_cannot_rearm(self):
+        """Reject a changed provider before touching its pending marker."""
+        self.assertEqual(self.run_stage().returncode, 0)
+        pending = self.stage / "boot-pending"
+        pending.touch()
+        (self.module / "payload" / PAYLOADS[0]).write_bytes(b"changed")
+        self.assertNotEqual(self.run_stage().returncode, 0)
+        self.assertTrue(pending.exists())
 
     def test_preinit_uses_versioned_stage(self):
         """Keep the preinit bindings and installer stage consistent."""
