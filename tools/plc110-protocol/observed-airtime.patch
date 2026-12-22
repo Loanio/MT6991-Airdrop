@@ -1,0 +1,65 @@
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -352,7 +352,19 @@
+         if to.is_multicast() {
+             return Some(self.multicast_wait(now));
+         }
+-        self.peers.get(&to).map(|p| self.unicast_wait(p, now))
++        self.peers.get(&to).map(|p| {
++            // A data-only peer has no advertised schedule. Its last received
++            // frame is evidence that it was on this channel at that phase.
++            #[cfg(feature = "plc110-data-probe")]
++            if self.fixed() && p.valid && p.sync_offset_us.is_none() {
++                const RX_WINDOW_US: u64 = 8_000;
++                let phase = now.since(p.last_seen) % crate::sync::PERIOD_US;
++                if phase >= RX_WINDOW_US {
++                    return crate::sync::PERIOD_US - phase;
++                }
++            }
++            self.unicast_wait(p, now)
++        })
+     }
+ 
+     /// Unicast packets waiting for their peer's slot (see [`UNICAST_QUEUE`]).
+@@ -1125,3 +1137,28 @@
+         assert!(node.repeat_data(&invalid).is_none());
+     }
+ }
++
++
++#[cfg(all(test, feature = "plc110-data-probe"))]
++mod airtime_tests {
++    use super::*;
++
++    /// Uses received data to time an unadvertised peer's next channel visit.
++    #[test]
++    fn schedules_data_only_peers_at_the_observed_phase() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let remote = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut node = Node::new(Config::new(local, "PLC110", RadioConstraints {
++            channel: Channel(6), presence: Presence::Fixed,
++        }), Time(0));
++        let mut peer = Peer::new(remote, Time(1_000_000));
++        peer.valid = true;
++        peer.sequence = Some(Sequence::fixed(Channel(6)));
++        node.peers.insert(remote, peer);
++        assert_eq!(node.send_wait(remote, Time(1_001_000)), Some(0));
++        assert_eq!(node.send_wait(remote, Time(1_009_000)), Some(crate::sync::PERIOD_US - 9_000));
++        assert_eq!(node.send_wait(remote, Time(1_000_000 + crate::sync::PERIOD_US + 1_000)), Some(0));
++        node.peers.get_mut(&remote).unwrap().sync_offset_us = Some(0);
++        assert_eq!(node.send_wait(remote, Time(1_009_000)), Some(0));
++    }
++}
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -38,8 +38,8 @@
+ const STATS_EVERY: Duration = Duration::from_secs(10);
+ /// Separates data injections when the PLC110 sends multiple copies.
+ const UNICAST_GAP_US: u64 = 2_000;
+-/// Time between copies, in microseconds.
+-const COPY_INTERVAL_US: u64 = 16_384;
++/// Time between copies within an observed channel visit, in microseconds.
++const COPY_INTERVAL_US: u64 = 2_500;
+ /// Maximum number of frames waiting for another copy.
+ const MAX_PENDING_COPIES: usize = 128;
+ 
