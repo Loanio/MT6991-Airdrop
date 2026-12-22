@@ -162,6 +162,15 @@ fn scan_protected(discovering: bool, displayed: usize, inbound: usize,
     (discovering && displayed > 0) || inbound > 0 || sends > 0 || pending > 0 || receiving > 0
 }
 
+/// Returns whether another discovery probe may use the radio.
+///
+/// @param discovering Whether discovery is enabled.
+/// @param sends Number of active transfers.
+/// @param probes Number of active discovery probes.
+fn probe_allowed(discovering: bool, sends: usize, probes: usize) -> bool {
+    discovering && sends == 0 && probes == 0
+}
+
 /// Returns whether a probe result belongs to the active radio interface.
 ///
 /// @param index The interface index used by the probe.
@@ -803,13 +812,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             continue;
                         };
                         let port = endpoint.port;
-                        // A transfer owns the connection to this peer until it finishes.
-                        if let Some(probe) = discovery_in_flight.remove(&(address, port)) {
+                        // All discovery connections share the same radio. Stop them
+                        // before opening a transfer, including probes to other peers.
+                        let probes: Vec<_> = discovery_in_flight.drain().collect();
+                        for (key, probe) in probes {
                             probe.abort();
                             let _ = probe.await;
-                            attempted.insert((address, port), Instant::now());
-                            eprintln!("PLC110 stopped discovery for transfer to {mac}");
+                            attempted.insert(key, Instant::now());
                         }
+                        eprintln!("PLC110 reserved radio for transfer to {mac}");
                         emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
                         let flags = endpoint.flags.unwrap_or(0);
                         let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
@@ -997,7 +1008,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 true
                             }
                         });
+                        // Probe the least recently attempted peer first. One probe
+                        // at a time leaves airtime for the TCP and TLS responses.
+                        let mut candidates: Vec<_> = candidates.into_iter().collect();
+                        candidates.sort_by_key(|(mac, port)| attempted.get(&(*mac, *port)).copied());
                         for (address, port) in candidates {
+                            if !probe_allowed(discovering, sends.len(), discovery_in_flight.len()) { break; }
                             let key = (address, port);
                             let mac = address.to_string();
                             if !scan_allows_probe(scan_draining, attempted.contains_key(&key))
@@ -1100,6 +1116,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// Gives transfers priority and permits only one discovery connection.
+    #[test]
+    fn discovery_shares_the_radio_without_overlapping_connections() {
+        assert!(super::probe_allowed(true, 0, 0));
+        assert!(!super::probe_allowed(false, 0, 0));
+        assert!(!super::probe_allowed(true, 1, 0));
+        assert!(!super::probe_allowed(true, 0, 1));
+    }
+
     /// Rejects discovery replies from a stopped or replaced interface.
     #[test]
     fn probe_results_require_the_current_interface() {
