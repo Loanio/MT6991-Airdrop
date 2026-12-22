@@ -2,7 +2,7 @@
 
 use opairdrop_awdl::{action, frame as opa_frame, Mac, NodeInfo, Schedule};
 use owly_awdl::{frame as owly_frame, tlv, Action, Channel, Config, Input, MacAddr, Node,
-    Presence, RadioConstraints, Time};
+    Ipv6Packet, Presence, RadioConstraints, Time};
 
 const ADDRESS: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
 const PEER: [u8; 6] = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
@@ -99,4 +99,62 @@ fn data_frames_are_readable_in_both_directions() {
         opa_frame::parse(&wrapped).unwrap() else { panic!("expected IPv6") };
     assert_eq!((got_src, got_dst), (src, dst));
     assert_eq!(got, packet);
+}
+
+/// A peer using the independent encoder becomes reachable through the PLC110 state machine.
+#[test]
+fn opa_peer_is_discovered_and_exchanges_ipv6_with_plc110() {
+    for channel in [6, 44, 149] {
+        let local = MacAddr(ADDRESS);
+        let remote = MacAddr(PEER);
+        let opa = NodeInfo::master_of(Mac::from_slice(&PEER).unwrap(), "OPA", channel);
+        let schedule = Schedule::anchored(NOW, channel);
+        let cfg = Config::new(local, "PLC110", RadioConstraints {
+            channel: Channel(channel), presence: Presence::Fixed,
+        });
+        let mut node = Node::new(cfg, Time(NOW));
+
+        let psf = action::presence(&opa, &schedule, NOW, 1, false, 36);
+        let actions: Vec<_> = node.handle(Input::Frame {
+            rx_time: Time(NOW), rssi: Some(-40), bytes: mac_frame(&psf),
+        }).collect();
+        assert!(!actions.iter().any(|a| matches!(a, Action::PeerUp(_))));
+        assert_eq!(node.stats().rx_malformed, 0);
+
+        let mif = action::presence(&opa, &schedule, NOW + 1, 2, true, 36);
+        let actions: Vec<_> = node.handle(Input::Frame {
+            rx_time: Time(NOW + 1), rssi: Some(-40), bytes: mac_frame(&mif),
+        }).collect();
+        assert!(actions.iter().any(|a| matches!(a, Action::PeerUp(p)
+            if p.mac == remote && p.name == "OPA")));
+        assert!(node.peer(remote).unwrap().valid);
+        assert_eq!(node.stats().rx_malformed, 0);
+
+        let inbound = Ipv6Packet::echo_request(remote, local, 7, 1, b"from OPA");
+        let frame = opa_frame::data_frame(
+            Mac::from_slice(&PEER).unwrap(), Mac::from_slice(&ADDRESS).unwrap(),
+            3, 4, &inbound.data, 36,
+        );
+        let actions: Vec<_> = node.handle(Input::Frame {
+            rx_time: Time(NOW + 2), rssi: Some(-40), bytes: mac_frame(&frame),
+        }).collect();
+        assert!(actions.iter().any(|a| matches!(a, Action::Deliver(p) if p == &inbound)));
+
+        let at = (NOW + 2..NOW + 200_000).step_by(1024)
+            .find(|&t| node.may_send(remote, Time(t))).expect("shared transmit window");
+        let outbound = Ipv6Packet::echo_request(local, remote, 8, 2, b"from PLC110");
+        let actions: Vec<_> = node.handle(Input::Outbound {
+            now: Time(at), packet: outbound.clone(),
+        }).collect();
+        let frame = actions.iter().find_map(|a| match a {
+            Action::Transmit { frame, .. } if !frame.is_action() => Some(&frame.bytes),
+            _ => None,
+        }).expect("PLC110 transmits in the shared window");
+        let wrapped = with_radiotap(frame);
+        let opa_frame::Inbound::Ipv6 { src, dst, packet } =
+            opa_frame::parse(&wrapped).unwrap() else { panic!("expected IPv6") };
+        assert_eq!(src, Mac::from_slice(&ADDRESS).unwrap());
+        assert_eq!(dst, Mac::from_slice(&PEER).unwrap());
+        assert_eq!(packet, outbound.data);
+    }
 }

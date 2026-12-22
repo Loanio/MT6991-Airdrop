@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [dev-dependencies]
-owly-awdl = { path = "../owly/crates/owly-awdl" }
+owly-awdl = { path = "../owly/crates/owly-awdl", features = ["plc110-data-probe", "plc110-directed-mdns"] }
 opairdrop-awdl = { path = "../opairdrop/crates/awdl" }
 owly-airdrop = { path = "../owly/crates/owly-airdrop" }
 opairdrop-airdrop = { path = "../opairdrop/crates/airdrop" }
