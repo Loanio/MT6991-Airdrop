@@ -125,7 +125,7 @@ diff --git a/crates/owly-radio/src/capture.rs b/crates/owly-radio/src/capture.rs
 diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/proto/mdns.rs
 --- a/crates/owly-airdrop/src/proto/mdns.rs
 +++ b/crates/owly-airdrop/src/proto/mdns.rs
-@@ -269,6 +269,49 @@
+@@ -269,6 +269,71 @@
          out.extend_from_slice(label.as_bytes());
      }
      out.push(0);
@@ -133,13 +133,35 @@ diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/pro
 +
 +/// Encodes one unfragmented AWDL Service Response descriptor for a DNS-SD record.
 +fn service_response(record: &Record) -> Option<Vec<u8>> {
++    /// Encodes AWDL's fixed DNS suffixes, including the two-byte root marker.
 +    fn name_bytes(name: &Name) -> Option<Vec<u8>> {
-+        if name.0.iter().any(|label| label.is_empty() || label.len() > 63) {
++        let labels = &name.0;
++        if labels.iter().any(|label| label.is_empty() || label.len() > 63)
++            || labels.iter().map(|label| label.len() + 1).sum::<usize>() + 1 > 255
++        {
 +            return None;
 +        }
++        let ends_with = |suffix: &[&str]| {
++            labels.len() >= suffix.len()
++                && labels[labels.len() - suffix.len()..].iter()
++                    .zip(suffix).all(|(a, b)| a.eq_ignore_ascii_case(b))
++        };
++        let (prefix, suffix) = if ends_with(&["_airdrop", "_tcp", "local"]) {
++            (labels.len() - 3, 0x07)
++        } else if ends_with(&["_tcp", "local"]) {
++            (labels.len() - 2, 0x0a)
++        } else if ends_with(&["local"]) {
++            (labels.len() - 1, 0x0c)
++        } else {
++            (labels.len(), 0x00)
++        };
 +        let mut bytes = Vec::new();
-+        encode_name(name, &mut bytes);
-+        (bytes.len() <= 255).then_some(bytes)
++        for label in &labels[..prefix] {
++            bytes.push(label.len() as u8);
++            bytes.extend_from_slice(label.as_bytes());
++        }
++        bytes.extend_from_slice(&[0xc0, suffix]);
++        Some(bytes)
 +    }
 +
 +    let mut key = name_bytes(&record.name)?;
@@ -175,7 +197,7 @@ diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/pro
  }
  
  struct Reader<'a> {
-@@ -474,6 +517,11 @@
+@@ -474,6 +539,11 @@
          ]
      }
  
@@ -187,7 +209,7 @@ diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/pro
      /// An unsolicited response with every record (RFC 6762 §8.3).
      pub fn announcement(&self) -> Vec<u8> {
          Message {
-@@ -900,6 +948,54 @@
+@@ -900,6 +970,71 @@
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -202,8 +224,8 @@ diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/pro
 +            data: RData::Ptr(Name::new(&["b", "local"])),
 +        };
 +        assert_eq!(service_response(&record).unwrap(), [
-+            10, 0, 1, b'a', 5, b'l', b'o', b'c', b'a', b'l', 0, 12,
-+            9, 0, 0, 0, 1, b'b', 5, b'l', b'o', b'c', b'a', b'l', 0,
++            5, 0, 1, b'a', 0xc0, 0x0c, 12,
++            4, 0, 0, 0, 1, b'b', 0xc0, 0x0c,
 +        ]);
 +        let service = Service {
 +            instance: "123456abcdef".into(), host: "plc110".into(), port: 8771,
@@ -220,6 +242,23 @@ diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/pro
 +            assert_eq!(&response[value_at + 2..value_at + 4], &[0, 0]);
 +            assert_eq!(response.len(), value_at + 4 + value_len);
 +        }
++    }
++
++    #[test]
++    fn encodes_airdrop_txt_like_an_awdl_capture() {
++        let record = Record {
++            name: Name::instance("6dba48462242"),
++            rtype: rtype::TXT,
++            cache_flush: true,
++            ttl: OTHER_TTL,
++            data: RData::Txt(vec![b"flags=999".to_vec()]),
++        };
++        assert_eq!(service_response(&record).unwrap(), [
++            0x10, 0x00, 0x0c, b'6', b'd', b'b', b'a', b'4', b'8',
++            b'4', b'6', b'2', b'2', b'4', b'2', 0xc0, 0x07, 0x10,
++            0x0a, 0x00, 0x00, 0x00, 0x09, b'f', b'l', b'a', b'g',
++            b's', b'=', b'9', b'9', b'9',
++        ]);
 +    }
 +
 +    #[test]
