@@ -64,3 +64,5 @@ Received complete AirDrop SRV descriptors can supply the peer TCP port before mD
 The AWDL DNS suffix encoding is checked against the public [service response fixtures](https://github.com/Pendia/Apple-AirDrop-AWDL-/tree/main/test_bins). Only complete SRV descriptors are used for endpoint discovery.
 
 The PLC110 sender bounds its TCP send buffer to keep application writes paced by the AWDL link. The write timeout reports a transport timeout.
+
+PLC110 retains transmitted TCP data until a cumulative peer acknowledgement arrives. When an acknowledgement is delayed, the oldest pending frame in each flow is retried across AWDL channel visits. Retries stop on acknowledgement or after the bounded retention period; periodic logs report pending frames and retry attempts.

@@ -1,0 +1,349 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -48,6 +48,15 @@
+ /// Covers one AWDL period, including the first immediate copy.
+ #[cfg(feature = "plc110-data-probe")]
+ const SYN_SWEEP_COPIES: u8 = 85;
++/// Delay before retrying unacknowledged TCP data on the radio.
++#[cfg(feature = "plc110-data-probe")]
++const DATA_RETRY_START_US: u64 = 100_000;
++/// Maximum time to keep a TCP frame without a cumulative acknowledgement.
++#[cfg(feature = "plc110-data-probe")]
++const DATA_RETRY_HOLD_US: u64 = 10_000_000;
++/// Maximum number of unacknowledged data frames retained for radio retries.
++#[cfg(feature = "plc110-data-probe")]
++const MAX_PENDING_DATA: usize = 256;
+ /// Maximum number of frames waiting for another copy.
+ const MAX_PENDING_COPIES: usize = 1024;
+ 
+@@ -70,6 +79,134 @@
+     local_port: u16,
+     remote_port: u16,
+     sequence: u32,
++}
++
++/// A parsed IPv6 TCP packet carried by an AWDL data frame.
++#[cfg(feature = "plc110-data-probe")]
++struct TcpPacket {
++    key: SynKey,
++    ack: u32,
++    flags: u8,
++    payload: u32,
++}
++
++/// A transmitted TCP data segment, ending at the next sequence number.
++#[cfg(feature = "plc110-data-probe")]
++#[derive(Clone, Copy)]
++struct DataSpan {
++    key: SynKey,
++    end: u32,
++}
++
++/// Parses the TCP header of an IPv6 MSDU.
++///
++/// @param bytes The 802.11 frame without its FCS.
++/// @return The first complete TCP packet, if present.
++#[cfg(feature = "plc110-data-probe")]
++fn tcp_packet(bytes: &[u8]) -> Option<TcpPacket> {
++    let frame::Received::Data { header, amsdu, body } = frame::parse(bytes).ok()? else {
++        return None;
++    };
++    frame::msdus(&header, amsdu, body).ok()?.into_iter().find_map(|m| {
++        let ip = m.payload;
++        if m.ethertype != 0x86dd || ip.len() < 60 || ip[0] >> 4 != 6 || ip[6] != 6 {
++            return None;
++        }
++        let len = u16::from_be_bytes([ip[4], ip[5]]) as usize;
++        if len < 20 || ip.len() < 40 + len {
++            return None;
++        }
++        let tcp = &ip[40..40 + len];
++        let header_len = (tcp[12] >> 4) as usize * 4;
++        if header_len < 20 || header_len > tcp.len() {
++            return None;
++        }
++        Some(TcpPacket {
++            key: SynKey {
++                local: m.src, remote: m.dst,
++                local_port: u16::from_be_bytes([tcp[0], tcp[1]]),
++                remote_port: u16::from_be_bytes([tcp[2], tcp[3]]),
++                sequence: u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]),
++            },
++            ack: u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]),
++            flags: tcp[13], payload: (len - header_len) as u32,
++        })
++    })
++}
++
++/// Returns the sequence range of a TCP data packet.
++///
++/// @param bytes The 802.11 frame without its FCS.
++/// @return The data range, or None for control packets.
++#[cfg(feature = "plc110-data-probe")]
++fn data_span(bytes: &[u8]) -> Option<DataSpan> {
++    let p = tcp_packet(bytes)?;
++    if p.payload == 0 || p.flags & 0x17 != 0x10 {
++        return None;
++    }
++    Some(DataSpan { key: p.key, end: p.key.sequence.wrapping_add(p.payload) })
++}
++
++/// Checks a cumulative ACK against a data segment, including sequence wrap.
++///
++/// @param span The transmitted range.
++/// @param packet The received TCP packet.
++/// @return Whether this packet acknowledges the entire range.
++#[cfg(feature = "plc110-data-probe")]
++fn acknowledges(span: DataSpan, packet: &TcpPacket) -> bool {
++    packet.flags & 0x10 != 0 && packet.key.local == span.key.remote && packet.key.remote == span.key.local
++        && packet.key.local_port == span.key.remote_port
++        && packet.key.remote_port == span.key.local_port
++        && (packet.ack.wrapping_sub(span.end) as i32) >= 0
++}
++
++/// A transmitted frame awaiting a cumulative TCP acknowledgement.
++#[cfg(feature = "plc110-data-probe")]
++struct PendingData {
++    span: DataSpan,
++    frame: Frame,
++    ready: Time,
++    created: Time,
++    attempts: u64,
++}
++
++/// Compares TCP flows without comparing their sequence numbers.
++///
++/// @param a The first outgoing TCP key.
++/// @param b The second outgoing TCP key.
++/// @return Whether both keys refer to the same directed flow.
++#[cfg(feature = "plc110-data-probe")]
++fn same_flow(a: SynKey, b: SynKey) -> bool {
++    SynKey { sequence: b.sequence, ..a } == b
++}
++
++/// Checks overlap even when TCP retransmits a smaller segment after an MTU probe.
++///
++/// @param a The first transmitted range.
++/// @param b The second transmitted range.
++/// @return Whether the ranges overlap in the same flow.
++#[cfg(feature = "plc110-data-probe")]
++fn overlaps(a: DataSpan, b: DataSpan) -> bool {
++    same_flow(a.key, b.key)
++        && (a.end.wrapping_sub(b.key.sequence) as i32) > 0
++        && (b.end.wrapping_sub(a.key.sequence) as i32) > 0
++}
++
++/// Selects the oldest unacknowledged frame in each flow for retry.
++///
++/// @param pending The frames awaiting acknowledgement in send order.
++/// @return The index and frame for each distinct flow.
++#[cfg(feature = "plc110-data-probe")]
++fn data_heads(pending: &VecDeque<PendingData>) -> impl Iterator<Item = (usize, &PendingData)> {
++    let mut seen = Vec::<SynKey>::new();
++    pending.iter().enumerate().filter(move |(_, p)| {
++        if seen.iter().any(|key| same_flow(*key, p.span.key)) {
++            false
++        } else {
++            seen.push(p.span.key);
++            true
++        }
++    })
+ }
+ 
+ /// Extracts a TCP open or its SYN/ACK or RST/ACK response from an AWDL frame.
+@@ -252,6 +389,8 @@
+                 stopped,
+                 unicast: VecDeque::new(),
+                 copies: VecDeque::new(),
++                #[cfg(feature = "plc110-data-probe")]
++                pending_data: VecDeque::new(),
+                 copy_count: std::env::var("PLC110_TX_COPIES").ok()
+                     .and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4),
+                 next_unicast: Time(0),
+@@ -335,6 +474,9 @@
+     unicast: VecDeque<(Time, Frame)>,
+     /// Copies waiting for a peer's slot and the pacing deadline.
+     copies: VecDeque<PendingCopy>,
++    /// TCP frames retained until the peer acknowledges them.
++    #[cfg(feature = "plc110-data-probe")]
++    pending_data: VecDeque<PendingData>,
+     /// Total transmissions requested for each unicast data frame.
+     copy_count: u8,
+     /// Earliest time for the next unicast injection.
+@@ -359,6 +501,14 @@
+     }
+ 
+     fn handle(&mut self, input: Input) {
++        #[cfg(feature = "plc110-data-probe")]
++        if !self.pending_data.is_empty() {
++            if let Input::Frame { bytes, .. } = &input {
++                if let Some(packet) = tcp_packet(bytes) {
++                    self.pending_data.retain(|p| !acknowledges(p.span, &packet));
++                }
++            }
++        }
+         #[cfg(feature = "plc110-data-probe")]
+         if self.copies.iter().any(|copy| copy.syn.is_some()) {
+             if let Input::Frame { bytes, .. } = &input {
+@@ -454,6 +604,13 @@
+         });
+         self.copies.retain(|copy| {
+             let keep = now.since(copy.created) <= UNICAST_HOLD_US && node.send_wait(copy.frame.to, now).is_some();
++            if !keep { dropped += 1; }
++            keep
++        });
++        #[cfg(feature = "plc110-data-probe")]
++        self.pending_data.retain(|p| {
++            let keep = now.since(p.created) <= DATA_RETRY_HOLD_US
++                && node.send_wait(p.frame.to, now).is_some();
+             if !keep { dropped += 1; }
+             keep
+         });
+@@ -492,14 +649,49 @@
+                     return;
+                 }
+             }
++        } else if let Some(index) = self.ready_data(now) {
++            #[cfg(feature = "plc110-data-probe")]
++            {
++                let mut pending = self.pending_data.remove(index).expect("pending data exists");
++                if let Some(frame) = self.node.repeat_data(&pending.frame) {
++                    match self.air.send(frame) {
++                        Ok(()) => {
++                            pending.attempts += 1;
++                            self.tx.copies += 1;
++                            pending.ready = now.plus(SYN_SWEEP_INTERVAL_US);
++                        }
++                        Err(_) => { self.full = true; self.tx.again += 1; }
++                    }
++                } else {
++                    self.tx.dropped += 1;
++                    return;
++                }
++                self.pending_data.insert(index, pending);
++            }
++            #[cfg(not(feature = "plc110-data-probe"))]
++            let _ = index;
+         } else {
+             let ready = self.unicast.iter().position(|(_, frame)|
+                 transmission_wait(now, Time(0), self.next_unicast, node.send_wait(frame.to, now)) == Some(0));
+             let Some(index) = ready else { return; };
+             let (at, frame) = self.unicast.remove(index).expect("frame exists");
++            #[cfg(feature = "plc110-data-probe")]
++            let data = data_span(&frame.bytes).and_then(|span| {
++                copy_frame(&frame).map(|frame| (span, frame))
++            });
+             let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten();
+             match self.air.send(frame) {
+                 Ok(()) => {
++                    #[cfg(feature = "plc110-data-probe")]
++                    if let Some((span, frame)) = data {
++                        if self.pending_data.len() < MAX_PENDING_DATA
++                            && !self.pending_data.iter().any(|p| overlaps(p.span, span))
++                        {
++                            self.pending_data.push_back(PendingData {
++                                span, frame, ready: now.plus(DATA_RETRY_START_US), created: now, attempts: 0,
++                            });
++                        }
++                    }
+                     if let Some(frame) = copy {
+                         if self.copies.len() < MAX_PENDING_COPIES {
+                             #[cfg(feature = "plc110-data-probe")]
+@@ -529,6 +721,25 @@
+         if self.copy_count > 1 { self.next_unicast = now.plus(UNICAST_GAP_US); }
+     }
+ 
++    /// Finds a TCP frame whose acknowledgement has not arrived.
++    ///
++    /// @param now The current time.
++    /// @return The index of the first eligible frame, if any.
++    #[cfg(feature = "plc110-data-probe")]
++    fn ready_data(&self, now: Time) -> Option<usize> {
++        data_heads(&self.pending_data).find_map(|(i, p)| {
++            (transmission_wait(now, p.ready, self.next_unicast,
++                    self.node.send_wait(p.frame.to, now)) == Some(0)).then_some(i)
++        })
++    }
++
++    /// Finds a TCP frame whose acknowledgement has not arrived.
++    ///
++    /// @param _now The current time.
++    /// @return None when TCP retry tracking is disabled.
++    #[cfg(not(feature = "plc110-data-probe"))]
++    fn ready_data(&self, _now: Time) -> Option<usize> { None }
++
+     /// Tries again what the radio had no room for, while it may still go,
+     /// until the radio refuses one again.
+     fn flush_retries(&mut self) {
+@@ -560,7 +771,13 @@
+             transmission_wait(now, Time(0), self.next_unicast, self.node.send_wait(frame.to, now)).unwrap_or(0));
+         let copies = self.copies.iter().map(|copy|
+             transmission_wait(now, copy.ready, self.next_unicast, self.node.send_wait(copy.frame.to, now)).unwrap_or(0));
+-        let wait = originals.chain(copies).min()?;
++        #[cfg(feature = "plc110-data-probe")]
++        let data = data_heads(&self.pending_data)
++            .map(|(_, p)| transmission_wait(now, p.ready, self.next_unicast,
++                self.node.send_wait(p.frame.to, now)).unwrap_or(0));
++        #[cfg(not(feature = "plc110-data-probe"))]
++        let data = core::iter::empty::<u64>();
++        let wait = originals.chain(copies).chain(data).min()?;
+         Some(self.instant(now.plus(wait.max(1))))
+     }
+ 
+@@ -589,6 +806,11 @@
+     }
+ 
+     fn log_stats(&mut self) {
++        #[cfg(feature = "plc110-data-probe")]
++        if !self.pending_data.is_empty() {
++            let attempts: u64 = self.pending_data.iter().map(|p| p.attempts).sum();
++            eprintln!("PLC110 TCP retry pending={} attempts={}", self.pending_data.len(), attempts);
++        }
+         let s = self.node.stats();
+         let l = &self.lateness;
+         tracing::info!(
+@@ -719,6 +941,44 @@
+         assert!(syn_key(&[0u8; 2], false).is_none());
+     }
+ 
++    /// Verifies acknowledgement, overlap and flow ordering across sequence wrap.
++    #[cfg(feature = "plc110-data-probe")]
++    #[test]
++    fn data_retry_tracks_acknowledgements_and_partial_retransmissions() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let remote = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut ip = alloc::vec![0u8; 64];
++        ip[0] = 0x60;
++        ip[5] = 24;
++        ip[6] = 6;
++        ip[40..44].copy_from_slice(&[0x12, 0x34, 0x22, 0x42]);
++        ip[44..48].copy_from_slice(&u32::MAX.to_be_bytes());
++        ip[52] = 0x50;
++        ip[53] = 0x18;
++        let bytes = frame::data_frame(local, remote, 1, 1, &ip);
++        let span = data_span(&bytes).unwrap();
++        assert_eq!(span.end, 3);
++        let partial = DataSpan { key: SynKey { sequence: 1, ..span.key }, end: 3 };
++        let later = DataSpan { key: SynKey { sequence: 3, ..span.key }, end: 7 };
++        assert!(overlaps(span, partial));
++        assert!(!overlaps(span, later));
++        let other = DataSpan { key: SynKey { local_port: 123, ..span.key }, ..span };
++        assert!(!overlaps(span, other));
++        assert!(data_span(&[0u8; 2]).is_none());
++        ip[5] = 20;
++        ip[40..44].copy_from_slice(&[0x22, 0x42, 0x12, 0x34]);
++        ip[48..52].copy_from_slice(&3u32.to_be_bytes());
++        ip[53] = 0x10;
++        let ack = tcp_packet(&frame::data_frame(remote, local, 2, 2, &ip)).unwrap();
++        assert!(acknowledges(span, &ack));
++        assert!(!acknowledges(later, &ack));
++        assert!(data_span(&frame::data_frame(remote, local, 3, 3, &ip)).is_none());
++        ip[48..52].copy_from_slice(&2u32.to_be_bytes());
++        let ack = tcp_packet(&frame::data_frame(remote, local, 4, 4, &ip)).unwrap();
++        assert!(!acknowledges(span, &ack));
++        assert!(!acknowledges(other, &ack));
++    }
++
+     /// Uses ordinary copy spacing when the receiver has no observed phase.
+     #[test]
+     fn copy_spacing_without_a_known_peer() {
