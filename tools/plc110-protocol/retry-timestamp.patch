@@ -1,0 +1,133 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -221,6 +221,69 @@
+     })
+ }
+ 
++/// Computes the TCP checksum for a direct IPv6 payload.
++///
++/// @param ip The complete IPv6 packet.
++/// @return The one's complement checksum.
++#[cfg(feature = "plc110-data-probe")]
++fn tcp_checksum(ip: &[u8]) -> u16 {
++    let len = u16::from_be_bytes([ip[4], ip[5]]) as usize;
++    let mut sum = 6u64 + len as u64;
++    for bytes in ip[8..40].chunks_exact(2).chain(ip[40..40 + len].chunks(2)) {
++        sum += u16::from_be_bytes([bytes[0], *bytes.get(1).unwrap_or(&0)]) as u64;
++    }
++    while sum >> 16 != 0 { sum = (sum & 0xffff) + (sum >> 16); }
++    !(sum as u16)
++}
++
++/// Advances timestamps on link retries and updates their TCP checksums.
++/// Linux TCP timestamps advance in milliseconds. Using elapsed time since
++/// injection keeps the replacement at or behind the sender's TCP clock.
++///
++/// @param bytes The AWDL data frame to retry.
++/// @param elapsed_us Time since the original frame was sent.
++#[cfg(feature = "plc110-data-probe")]
++fn refresh_retry_timestamp(bytes: &mut [u8], elapsed_us: u64) {
++    let frame::Received::Data { header, amsdu, body } = (match frame::parse(bytes) {
++        Ok(frame) => frame,
++        Err(_) => return,
++    }) else { return; };
++    let Ok(msdus) = frame::msdus(&header, amsdu, body) else { return; };
++    let base = bytes.as_ptr() as usize;
++    let mut updates = Vec::new();
++    for m in msdus {
++        let ip = m.payload;
++        if m.ethertype != 0x86dd || ip.len() < 60 || ip[0] >> 4 != 6 || ip[6] != 6 { continue; }
++        let len = u16::from_be_bytes([ip[4], ip[5]]) as usize;
++        if len < 20 || ip.len() < 40 + len { continue; }
++        let tcp = &ip[40..40 + len];
++        let hlen = (tcp[12] >> 4) as usize * 4;
++        if hlen < 20 || hlen >= len || tcp[13] & 0x17 != 0x10 { continue; }
++        let mut i = 20;
++        while i < hlen {
++            let kind = tcp[i];
++            if kind == 0 { break; }
++            if kind == 1 { i += 1; continue; }
++            if i + 1 >= hlen { break; }
++            let size = tcp[i + 1] as usize;
++            if size < 2 || i + size > hlen { break; }
++            if kind == 8 && size == 10 {
++                updates.push((ip.as_ptr() as usize - base, 40 + len, 40 + i + 2));
++                break;
++            }
++            i += size;
++        }
++    }
++    for (offset, len, ts) in updates {
++        let ip = &mut bytes[offset..offset + len];
++        let old = u32::from_be_bytes([ip[ts], ip[ts+1], ip[ts+2], ip[ts+3]]);
++        ip[ts..ts+4].copy_from_slice(&old.wrapping_add((elapsed_us / 1000) as u32).to_be_bytes());
++        ip[56..58].fill(0);
++        let checksum = tcp_checksum(ip);
++        ip[56..58].copy_from_slice(&checksum.to_be_bytes());
++    }
++}
++
+ /// Returns the sequence range of a TCP data packet.
+ ///
+ /// @param bytes The 802.11 frame without its FCS.
+@@ -756,10 +819,12 @@
+             self.scheduled_wait(&copy.frame, copy.ready, now) == Some(0));
+         if let Some(index) = ready_copy {
+             let mut copy = self.copies.remove(index).expect("copy exists");
+-            let Some(frame) = self.node.repeat_data(&copy.frame) else {
++            let Some(mut frame) = self.node.repeat_data(&copy.frame) else {
+                 self.tx.dropped += 1;
+                 return;
+             };
++            #[cfg(feature = "plc110-data-probe")]
++            refresh_retry_timestamp(&mut frame.bytes, now.since(copy.created));
+             match self.air.send(frame) {
+                 Ok(()) => {
+                     self.tx.copies += 1;
+@@ -788,7 +853,8 @@
+             #[cfg(feature = "plc110-data-probe")]
+             {
+                 let mut pending = self.pending_data.remove(index).expect("pending data exists");
+-                if let Some(frame) = self.node.repeat_data(&pending.frame) {
++                if let Some(mut frame) = self.node.repeat_data(&pending.frame) {
++                    refresh_retry_timestamp(&mut frame.bytes, now.since(pending.created));
+                     match self.air.send(frame) {
+                         Ok(()) => {
+                             pending.attempts += 1;
+@@ -1205,5 +1271,36 @@
+         let epoch = Instant::now();
+         let at = epoch + Duration::from_micros(t.0 - 1);
+         assert_eq!(at.duration_since(epoch), Duration::from_secs(1));
++    }
++}
++
++#[cfg(all(test, feature = "plc110-data-probe"))]
++mod retry_timestamp_tests {
++    use super::*;
++
++    /// Verifies timestamp refresh, wrap and the checksum of a retried packet.
++    #[test]
++    fn refreshes_tcp_timestamp_and_checksum() {
++        let mut ip = [0u8; 73];
++        ip[0] = 0x60;
++        ip[4..6].copy_from_slice(&33u16.to_be_bytes());
++        ip[6] = 6;
++        ip[7] = 64;
++        ip[8] = 0xfe;
++        ip[24] = 0xfe;
++        ip[52] = 0x80;
++        ip[53] = 0x10;
++        ip[60..64].copy_from_slice(&[1, 1, 8, 10]);
++        ip[64..68].copy_from_slice(&u32::MAX.wrapping_sub(1).to_be_bytes());
++        ip[72] = 42;
++        let a = MacAddr([2, 0, 0, 0, 0, 1]);
++        let b = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut frame = frame::data_frame(a, b, 1, 1, &ip);
++        refresh_retry_timestamp(&mut frame, 3000);
++        let frame::Received::Data { header, amsdu, body } = frame::parse(&frame).unwrap() else { panic!() };
++        let msdus = frame::msdus(&header, amsdu, body).unwrap();
++        let ip = msdus[0].payload;
++        assert_eq!(&ip[64..68], &1u32.to_be_bytes());
++        assert_eq!(tcp_checksum(ip), 0);
+     }
+ }
