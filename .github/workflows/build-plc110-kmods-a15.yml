@@ -1,7 +1,7 @@
 name: Build Ace 5 Ultra Android 15 modules and ABI
 on:
   push:
-    branches: [main, "codex/plc110-wondertap-rx-bypass-20261214", "codex/plc110-tx-peer-20261219"]
+    branches: [main, "codex/plc110-wondertap-rx-bypass-20261214", "codex/plc110-tx-peer-20261219", "codex/plc110-wonder-unicast-20261223"]
     paths:
       - ".github/workflows/build-plc110-kmods.yml"
       - ".github/workflows/build-plc110-kmods-a15.yml"

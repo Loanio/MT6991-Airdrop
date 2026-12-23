@@ -1,4 +1,4 @@
-"""Regression tests for the PLC110 firmware-safe Wonder transmit boundary."""
+"""Exercise the PLC110 Wonder unicast selection and asynchronous peer boundary."""
 
 import importlib.util
 from pathlib import Path
@@ -14,60 +14,134 @@ SPEC.loader.exec_module(PORT)
 
 
 class WonderTransmitTest(unittest.TestCase):
-    """Verify raw Wonder frames do not allocate firmware stations."""
+    """Verify isolation, readiness checks and fallback for raw Wonder TX."""
 
-    def test_bmc_descriptor_selection(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            qm = root / "qm.c"
-            qm.write_text("""
+    def test_queue_selection(self):
+        """Compile the transformed selection for both feature configurations."""
+        source = """#include "precomp.h"
+void qmSetTxPacketDescTemplate(struct ADAPTER *prAdapter, struct MSDU_INFO *prMsduInfo)
+{
+	/* Check the Tx descriptor template is valid */
+    prMsduInfo->fgIsTXDTemplateValid = 1;
+}
 void qmDetermineStaRecIndex(struct ADAPTER *prAdapter, struct MSDU_INFO *prMsduInfo)
 {
     struct BSS_INFO *prBssInfo = &prAdapter->bss;
-	switch (prBssInfo->eCurrentOPMode) {
+    struct STA_RECORD *prTempStaRec = 0;
+\tswitch (prBssInfo->eCurrentOPMode) {
     default: prMsduInfo->ucStaRecIndex = 99; return;
     }
 }
-""")
-            PORT.use_wonder_bmc_tx(qm)
-            harness = """
+"""
+        transformed = PORT.update_wonder_peer_queue(source)
+        transformed = transformed.replace('#include "precomp.h"', "")
+        transformed = transformed.replace("#include <linux/atomic.h>", "")
+        transformed = transformed.replace("#include <linux/module.h>", "")
+        harness = r"""
 #include <assert.h>
-#define CFG_SUPPORT_WONDERTAP 1
-#define IS_BSS_INDEX_WON(a, b) ((b) == 1)
+#include <stdio.h>
+typedef long long atomic64_t;
+struct kernel_param { void *arg; };
+struct kernel_param_ops { int (*get)(char *, const struct kernel_param *); };
+#define FALSE 0
+#define ATOMIC64_INIT(x) (x)
+#define atomic64_inc(p) (++*(p))
+#define atomic64_read(p) (*(long long *)(p))
+#define module_param_cb(a,b,c,d)
+#define scnprintf snprintf
 #define STA_REC_INDEX_BMCAST 254
+#define STA_TYPE_WON 5
+#define STA_STATE_3 3
+#define IS_BSS_INDEX_WON(a,b) ((b) == 1)
+#define IS_BMCAST_MAC_ADDR(a) ((a)[0] & 1)
+struct STA_RECORD { int eStaType, fgIsValid, fgIsTxAllowed, ucStaState, ucIndex; };
 struct BSS_INFO { int eCurrentOPMode; };
-struct ADAPTER { struct BSS_INFO bss; };
-struct MSDU_INFO { int ucBssIndex, fgIs802_11, ucStaRecIndex; };
-""" + qm.read_text() + """
-int main(void) {
-    struct ADAPTER adapter = {{0}};
-    struct MSDU_INFO frame = {1, 1, 0};
+struct ADAPTER { struct BSS_INFO bss; struct STA_RECORD *peer; };
+struct MSDU_INFO { int ucBssIndex, fgIs802_11, ucStaRecIndex; unsigned char aucEthDestAddr[6]; int fgIsTXDTemplateValid, u4Option; };
+#define MSDU_OPT_NO_AGGREGATE 4
+static struct STA_RECORD *cnmGetStaRecByAddress(struct ADAPTER *a, int b, unsigned char *c)
+{
+    (void)b; (void)c;
+    return a->peer;
+}
+"""
+        harness += transformed + r"""
+int main(void)
+{
+    struct STA_RECORD peer = {STA_TYPE_WON, 1, 1, STA_STATE_3, 7};
+    struct ADAPTER adapter = {{0}, &peer};
+    struct MSDU_INFO frame = {1, 1, 0, {2}};
+    qmSetTxPacketDescTemplate(&adapter, &frame);
+#if CFG_SUPPORT_WONDERTAP
+    assert(!frame.fgIsTXDTemplateValid && frame.u4Option == MSDU_OPT_NO_AGGREGATE);
+#else
+    assert(frame.fgIsTXDTemplateValid);
+#endif
+    qmDetermineStaRecIndex(&adapter, &frame);
+#if CFG_SUPPORT_WONDERTAP
+    assert(frame.ucStaRecIndex == 7);
+    peer.fgIsValid = 0;
+    qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
+    peer.fgIsValid = 1; peer.fgIsTxAllowed = 0;
+    qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
+    peer.fgIsTxAllowed = 1; peer.ucStaState = 2;
+    qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
+    peer.ucStaState = 3; peer.eStaType = 4;
+    qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
+    peer.eStaType = STA_TYPE_WON; frame.aucEthDestAddr[0] = 1;
     qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
     frame.fgIs802_11 = 0;
     qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 99);
     frame.fgIs802_11 = 1; frame.ucBssIndex = 2;
     qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 99);
+#else
+    assert(frame.ucStaRecIndex == 99);
+#endif
     return 0;
 }
 """
-            (root / "test.c").write_text(harness)
-            subprocess.run(["cc", "-std=c11", str(root / "test.c"), "-o", str(root / "test")], check=True)
-            subprocess.run([str(root / "test")], check=True)
-
-    def test_automatic_peer_creation_is_disabled(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "gl.c"
-            path.write_text("""static netdev_tx_t __wonHardStartXmit(void) {
+            root = Path(tmp)
+            (root / "test.c").write_text(harness)
+            for enabled in (0, 1):
+                subprocess.run(["cc", "-std=c11", f"-DCFG_SUPPORT_WONDERTAP={enabled}",
+                                str(root / "test.c"), "-o", str(root / "test")], check=True)
+                subprocess.run([str(root / "test")], check=True)
+
+    def test_glue_serializes_peer_creation(self):
+        """Keep frames moving while a single peer request is pending."""
+        source = """#include "precomp.h"
+uint32_t wonPeerAddImpl(void) {
+\t\tcnmStaRecChangeState(prAdapter, prStaRec,
+\t\t\tSTA_STATE_3);
+}
+void wonTxDataMgmt(void) {
+\t\twonPeerAdd(prAdapter, ucBssIndex, prMsgWonTx->addr1, FALSE);
+}
+static netdev_tx_t __wonHardStartXmit(void) {
 #if CFG_WONDERTAP_AUTO_ADD_STA
-    wonPeerAdd();
+    WON_MSG_TX_DATA
 #endif
     transmit();
 }
 netdev_tx_t wonHardStartXmit(void) {}
-""")
-            PORT.disable_wonder_peer_add(path)
-            self.assertNotIn("wonPeerAdd()", path.read_text())
-            self.assertIn("transmit()", path.read_text())
+"""
+        result = PORT.update_wonder_peer_glue(source)
+        self.assertIn("qmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE)", result)
+        self.assertIn("atomic_cmpxchg(&plc110_won_peer_pending, 0, 1)", result)
+        self.assertIn("prMsgWonTx->prMsduInfo = NULL", result)
+        self.assertEqual(result.count("atomic_set(&plc110_won_peer_pending, 0)"), 2)
+        self.assertIn("transmit();", result)
+        self.assertLess(result.index("wonPeerAdd(prAdapter"), result.index("atomic_set("))
+
+    def test_unexpected_layout_is_rejected(self):
+        """Avoid applying a partial patch to an unknown vendor layout."""
+        with self.assertRaises(ValueError):
+            PORT.update_wonder_peer_queue("unexpected")
+        with self.assertRaises(ValueError):
+            PORT.update_wonder_peer_glue("unexpected")
+        with self.assertRaises(ValueError):
+            PORT.replace_in_function("void f(void) {\n}\n", "void f(", "missing", "")
 
 
 if __name__ == "__main__":
