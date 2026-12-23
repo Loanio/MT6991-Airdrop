@@ -131,3 +131,7 @@ git -C "$destination" apply "$here/aligned-upload.patch"
 # @brief Pace TCP data retries separately from the SYN sweep.
 git -C "$destination" apply --check "$here/data-retry-window.patch"
 git -C "$destination" apply "$here/data-retry-window.patch"
+
+# @brief Reserve the end of observed peer windows for bulk data.
+git -C "$destination" apply --check "$here/data-window-guard.patch"
+git -C "$destination" apply "$here/data-window-guard.patch"

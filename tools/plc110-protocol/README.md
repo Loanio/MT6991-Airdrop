@@ -105,3 +105,5 @@ PLC110 requests HT MCS 7 when the peer advertises support. Large TCP data frames
 Large TCP frames use a 1.5 ms injection interval. Control traffic retains the 2 ms interval. The MediaTek WonderTap transmit path can discard radiotap rate requests, so pacing does not assume that the requested PHY rate is applied. Tests cover the traffic type and record-size bounds.
 
 Data retries now use a 100 ms minimum interval and the peer’s observed activity windows for the first two attempts. Later retries can explore other phases. The SYN sweep remains unchanged. A live capture found up to 75 injections of one TCP segment, so data retries no longer use the 12.5 ms SYN sweep. Tests cover retry spacing and phase fallback.
+
+Bulk transmissions reserve the final two learned 16.384 ms bins of each observed peer activity window when sufficient history exists. Sparse observations retain the previous scheduling behavior. A live capture showed lower first-copy acknowledgement rates near the end of observed windows. Tests cover sparse history, expiry and period wrap.

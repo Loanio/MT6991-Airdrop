@@ -1,0 +1,86 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -126,6 +126,35 @@
+             }
+         }
+         None
++    }
++
++    /// Finds a data window with observed activity in the following two bins.
++    ///
++    /// A peer can leave the channel after its last acknowledgement. Reserving
++    /// the end of a learned window reduces transmissions near that boundary.
++    ///
++    /// @param now The current driver time.
++    /// @return The delay until a usable window, or None without enough history.
++    fn data_wait(&self, now: Time) -> Option<u64> {
++        let period = crate::sync::PERIOD_US;
++        let cycle = now.0 / period;
++        let last = self.last?;
++        if now.since(last) > PHASE_HISTORY * period || last.0 / period <= self.first? { return None; }
++        let width = period / PHASE_BINS as u64;
++        let phase = now.0 % period;
++        let bin = (phase / width) as u32;
++        let seen = self.seen.iter().enumerate().fold(0u64, |mask, (i, seen)| {
++            if seen.is_some_and(|c| cycle.saturating_sub(c) <= PHASE_HISTORY) {
++                mask | (1u64 << i)
++            } else {
++                mask
++            }
++        });
++        // PHASE_BINS is 64. A rotation also handles a window across the period boundary.
++        let eligible = seen & seen.rotate_right(1) & seen.rotate_right(2);
++        if eligible == 0 { return self.wait(now); }
++        let steps = eligible.rotate_right(bin).trailing_zeros() as u64;
++        Some(if steps == 0 { 0 } else { steps * width - phase % width })
+     }
+ }
+ 
+@@ -1091,8 +1120,13 @@
+         let wait = transmission_wait(now, ready, self.next_unicast, self.node.send_wait(frame.to, now))?;
+         #[cfg(feature = "plc110-data-probe")]
+         if let Some(windows) = self.peer_windows.get(&frame.to) {
+-            if data_span(&frame.bytes).is_some() {
+-                return Some(wait.max(windows.wait(now).unwrap_or(0)));
++            if let Some(span) = data_span(&frame.bytes) {
++                let window = if span.end.wrapping_sub(span.key.sequence) >= 1000 {
++                    windows.data_wait(now)
++                } else {
++                    windows.wait(now)
++                };
++                return Some(wait.max(window.unwrap_or(0)));
+             }
+         }
+         Some(wait)
+@@ -1333,6 +1367,30 @@
+         ip[6] = 17;
+         assert!(syn_key(&frame::data_frame(remote, local, 5, 5, &ip), true).is_none());
+         assert!(syn_key(&[0u8; 2], false).is_none());
++    }
++
++    /// Verifies that bulk data avoids the end of a learned activity window.
++    #[cfg(feature = "plc110-data-probe")]
++    #[test]
++    fn data_windows_leave_a_trailing_guard() {
++        let period = crate::sync::PERIOD_US;
++        let width = period / PHASE_BINS as u64;
++        let mut windows = PeerWindows::new();
++        assert_eq!(windows.data_wait(Time(1)), None);
++        windows.observe(Time(width * 10));
++        windows.observe(Time(period + width * 10));
++        assert_eq!(windows.data_wait(Time(period + width * 10)), windows.wait(Time(period + width * 10)));
++        windows.observe(Time(period + width * 11));
++        windows.observe(Time(period + width * 12));
++        assert_eq!(windows.data_wait(Time(period * 2 + width * 10)), Some(0));
++        assert_eq!(windows.data_wait(Time(period * 2 + width * 11)), Some(width * 63));
++        assert_eq!(windows.data_wait(Time(period * (PHASE_HISTORY + 3))), None);
++
++        let mut wrapped = PeerWindows::new();
++        wrapped.observe(Time(width * 62));
++        wrapped.observe(Time(period + width * 63));
++        wrapped.observe(Time(period * 2));
++        assert_eq!(wrapped.data_wait(Time(period * 2 + width * 62)), Some(0));
+     }
+ 
+     /// Verifies learned windows, history expiry and period wrap.
