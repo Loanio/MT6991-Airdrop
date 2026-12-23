@@ -297,7 +297,7 @@
 +        #[cfg(feature = "plc110-data-probe")]
 +        if !self.pending_data.is_empty() {
 +            let attempts: u64 = self.pending_data.iter().map(|p| p.attempts).sum();
-+            eprintln!("PLC110 TCP retry pending={} attempts={}", self.pending_data.len(), attempts);
++            std::eprintln!("PLC110 TCP retry pending={} attempts={}", self.pending_data.len(), attempts);
 +        }
          let s = self.node.stats();
          let l = &self.lateness;
