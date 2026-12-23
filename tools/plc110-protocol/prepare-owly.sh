@@ -135,3 +135,7 @@ git -C "$destination" apply "$here/data-retry-window.patch"
 # @brief Reserve the end of observed peer windows for bulk data.
 git -C "$destination" apply --check "$here/data-window-guard.patch"
 git -C "$destination" apply "$here/data-window-guard.patch"
+
+# @brief Keep TCP ACK feedback immediate instead of phase-gating it.
+git -C "$destination" apply --check "$here/ack-window-bypass.patch"
+git -C "$destination" apply "$here/ack-window-bypass.patch"

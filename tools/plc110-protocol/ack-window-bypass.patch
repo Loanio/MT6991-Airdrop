@@ -1,0 +1,86 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -194,6 +194,33 @@
+     payload: u32,
+     /// Selectively acknowledged sequence ranges.
+     sacks: Vec<(u32, u32)>,
++}
++
++/// Whether a packet contains only a TCP acknowledgement.
++///
++/// Pure acknowledgements should follow the received segment immediately; they
++/// are the feedback that lets the peer send the next data segment.
++///
++/// @param packet The parsed TCP packet.
++/// @return Whether it is an ACK without payload or connection-control flags.
++#[cfg(feature = "plc110-data-probe")]
++fn is_tcp_ack_only(packet: &TcpPacket) -> bool {
++    packet.payload == 0 && packet.flags & 0x10 != 0 && packet.flags & 0x2f == 0
++}
++
++/// Applies learned peer phase gating while keeping TCP ACK feedback immediate.
++///
++/// @param wait The radio and queue delay already required.
++/// @param window The learned delay until the peer is active.
++/// @param packet The parsed packet, if it is TCP.
++/// @return The resulting transmission delay.
++#[cfg(feature = "plc110-data-probe")]
++fn apply_peer_window(wait: u64, window: Option<u64>, packet: Option<&TcpPacket>) -> u64 {
++    if packet.is_some_and(is_tcp_ack_only) {
++        wait
++    } else {
++        wait.max(window.unwrap_or(0))
++    }
+ }
+ 
+ /// A transmitted TCP data segment, ending at the next sequence number.
+@@ -1120,14 +1147,16 @@
+         let wait = transmission_wait(now, ready, self.next_unicast, self.node.send_wait(frame.to, now))?;
+         #[cfg(feature = "plc110-data-probe")]
+         if let Some(windows) = self.peer_windows.get(&frame.to) {
++            let packet = tcp_packet(&frame.bytes);
+             if let Some(span) = data_span(&frame.bytes) {
+                 let window = if span.end.wrapping_sub(span.key.sequence) >= 1000 {
+                     windows.data_wait(now)
+                 } else {
+                     windows.wait(now)
+                 };
+-                return Some(wait.max(window.unwrap_or(0)));
+-            }
++                return Some(apply_peer_window(wait, window, packet.as_ref()));
++            }
++            return Some(apply_peer_window(wait, windows.wait(now), packet.as_ref()));
+         }
+         Some(wait)
+     }
+@@ -1646,6 +1675,29 @@
+ mod link_ack_tests {
+     use super::*;
+ 
++    /// A learned peer phase must not delay an ACK that opens the TCP send window.
++    #[test]
++    fn pure_ack_bypasses_learned_peer_window() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let remote = MacAddr([2, 0, 0, 0, 0, 2]);
++        let make_packet = |flags, payload| TcpPacket {
++            key: SynKey { local, remote, local_port: 1, remote_port: 2, sequence: 3 },
++            ack: 4, flags, payload, sacks: Vec::new(),
++        };
++        let packet = make_packet(0x10, 0);
++        assert!(is_tcp_ack_only(&packet));
++        assert_eq!(apply_peer_window(1_500, Some(16_384), Some(&packet)), 1_500);
++
++        let payload = make_packet(0x10, 1_332);
++        assert!(!is_tcp_ack_only(&payload));
++        assert_eq!(apply_peer_window(1_500, Some(16_384), Some(&payload)), 16_384);
++
++        let syn = make_packet(0x12, 0);
++        assert!(!is_tcp_ack_only(&syn));
++        assert_eq!(apply_peer_window(1_500, Some(16_384), Some(&syn)), 16_384);
++        assert_eq!(apply_peer_window(1_500, Some(16_384), None), 16_384);
++    }
++
+     /// Verifies bulk pacing independent of the requested rate and the control default.
+     #[test]
+     fn paces_bulk_frames_by_traffic_type() {
