@@ -108,3 +108,6 @@ git -C "$destination" apply "$here/upload-latency.patch"
 
 git -C "$destination" apply --check "$here/sack-fast-retry.patch"
 git -C "$destination" apply "$here/sack-fast-retry.patch"
+
+git -C "$destination" apply --check "$here/bbr-sender.patch"
+git -C "$destination" apply "$here/bbr-sender.patch"

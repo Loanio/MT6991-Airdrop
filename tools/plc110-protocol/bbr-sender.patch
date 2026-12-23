@@ -1,0 +1,82 @@
+diff --git a/crates/owly-airdrop/Cargo.toml b/crates/owly-airdrop/Cargo.toml
+--- a/crates/owly-airdrop/Cargo.toml
++++ b/crates/owly-airdrop/Cargo.toml
+@@ -24,6 +24,7 @@
+     "dep:tracing",
+     "dep:nix",
+     "dep:socket2",
++    "dep:libc",
+ ]
+ # An mDNS/DNS-SD responder and browser on one interface, for hosts without a
+ # system responder.
+@@ -33,6 +34,7 @@
+ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+ 
+ getrandom = { version = "0.3", optional = true }
++libc = { version = "0.2", optional = true }
+ # Pure Rust, so the driver builds for any target. The application chooses
+ # rustls's crypto provider.
+ p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "pkcs8", "std"], optional = true }
+diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src/driver/segment.rs
+--- a/crates/owly-airdrop/src/driver/segment.rs
++++ b/crates/owly-airdrop/src/driver/segment.rs
+@@ -1,6 +1,8 @@
+ //! TCP segment sizing for AirDrop over the PLC110 AWDL link.
+ 
+ use std::io;
++#[cfg(any(target_os = "linux", target_os = "android"))]
++use std::{ffi::CStr, os::fd::AsRawFd};
+ 
+ use socket2::SockRef;
+ use tokio::net::TcpSocket;
+@@ -15,7 +17,32 @@
+ pub(super) fn sender_socket() -> io::Result<TcpSocket> {
+     let socket = socket()?;
+     SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
++    #[cfg(any(target_os = "linux", target_os = "android"))]
++    prefer_congestion_control(&socket, c"bbr");
+     Ok(socket)
++}
++
++/// Selects a TCP congestion algorithm for this socket.
++#[cfg(any(target_os = "linux", target_os = "android"))]
++#[allow(unsafe_code)]
++fn set_congestion_control(socket: &TcpSocket, algorithm: &CStr) -> io::Result<()> {
++    // SAFETY: the descriptor belongs to the live socket and the C string remains
++    // valid for the duration of setsockopt. Its length includes the terminator.
++    let result = unsafe {
++        libc::setsockopt(
++            socket.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_CONGESTION,
++            algorithm.as_ptr().cast(), algorithm.to_bytes_with_nul().len() as libc::socklen_t,
++        )
++    };
++    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
++}
++
++/// Keeps the kernel default when the requested algorithm is unavailable.
++#[cfg(any(target_os = "linux", target_os = "android"))]
++fn prefer_congestion_control(socket: &TcpSocket, algorithm: &CStr) {
++    if let Err(error) = set_congestion_control(socket, algorithm) {
++        tracing::debug!(?error, "TCP congestion control unavailable, retaining kernel default");
++    }
+ }
+ 
+ /// Creates an IPv6 socket with bounded outgoing and advertised TCP segments.
+@@ -37,6 +64,17 @@
+         assert!(size <= SEND_BUFFER_BYTES * 2, "unexpected send buffer {size}");
+     }
+ 
++    /// Verifies that an unavailable algorithm leaves the existing socket usable.
++    #[test]
++    fn congestion_control_falls_back_on_error() {
++        let socket = socket().unwrap();
++        set_congestion_control(&socket, c"reno").unwrap();
++        assert!(set_congestion_control(&socket, c"plc110-invalid").is_err());
++        prefer_congestion_control(&socket, c"plc110-invalid");
++        assert!(SockRef::from(&socket).tcp_congestion().unwrap().starts_with(b"reno"));
++        socket.bind("[::1]:0".parse().unwrap()).unwrap();
++    }
++
+     /// Verifies the bounded MSS on both ends of an established connection.
+     #[tokio::test]
+     async fn bounds_both_sides_of_a_connection() {
