@@ -1,0 +1,100 @@
+diff --git a/crates/owly-awdl/src/election.rs b/crates/owly-awdl/src/election.rs
+--- a/crates/owly-awdl/src/election.rs
++++ b/crates/owly-awdl/src/election.rs
+@@ -9,6 +9,10 @@
+ 
+ /// AWDL-8: the metric a node starts with.
+ pub const METRIC_INIT: u32 = 60;
++/// Highest observed AWDL 3.x metric, used by a fixed-channel radio that
++/// cannot reliably receive the master's management frames.
++pub const FIXED_RADIO_METRIC: u32 = 536;
++
+ /// AWDL-8: the counter a node starts with.
+ pub const COUNTER_INIT: u32 = 0;
+ /// The longest path to a master that's followed. Legacy's arbitrary limit.
+@@ -56,6 +60,20 @@
+             self_metric: METRIC_INIT,
+             self_counter: COUNTER_INIT,
+         }
++    }
++
++    /// Creates a master for a fixed radio that can advertise every slot.
++    ///
++    /// AWDL permits a node unable to follow a master to raise its metric.
++    /// The chosen value is within the observed AWDL 3.x metric range.
++    ///
++    /// @param addr The node's address.
++    /// @return The initial fixed-radio election state.
++    pub const fn fixed_radio(addr: MacAddr) -> Election {
++        let mut election = Self::own(addr);
++        election.self_metric = FIXED_RADIO_METRIC;
++        election.master_metric = FIXED_RADIO_METRIC;
++        election
+     }
+ 
+     /// Whether the node is its own sync master.
+@@ -169,6 +187,22 @@
+         assert_eq!(us.master, mac(3));
+     }
+ 
++    /// A fixed radio can lead a lower-metric peer and follow a stronger one.
++    #[test]
++    fn fixed_radio_ranks_within_the_awdl_3_range() {
++        let mut fixed = Election::fixed_radio(mac(1));
++        assert_eq!((fixed.self_metric, fixed.master_metric), (536, 536));
++        let lower = peer(2, 510, 92_817);
++        assert!(!fixed.run([&lower], Ranking::MetricFirst));
++        assert!(fixed.is_master());
++        let higher = peer(3, 537, 0);
++        assert!(fixed.run([&higher], Ranking::MetricFirst));
++        assert_eq!(fixed.master, mac(3));
++        assert_eq!(fixed.self_metric, FIXED_RADIO_METRIC);
++        assert!(fixed.run([], Ranking::MetricFirst));
++        assert_eq!(fixed.master_metric, FIXED_RADIO_METRIC);
++    }
++
+     #[test]
+     fn followers_shorter_paths_and_cycles() {
+         let master = peer(9, 600, 10);
+diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -266,8 +266,12 @@
+ impl Node {
+     pub fn new(cfg: Config, now: Time) -> Node {
+         let clock = Clock::new(now);
++        let election = match cfg.radio.presence {
++            Presence::Fixed => Election::fixed_radio(cfg.addr),
++            Presence::Share => Election::own(cfg.addr),
++        };
+         Node {
+-            election: Election::own(cfg.addr),
++            election,
+             sequence: Sequence::fixed(cfg.radio.channel),
+             next_psf: now.plus(PSF_INTERVAL_TU as u64 * TU),
+             next_mif: now,
+@@ -1047,6 +1051,24 @@
+     }
+ }
+ 
++#[cfg(test)]
++mod radio_election_tests {
++    use super::*;
++
++    /// Verifies that shared radios retain the normal initial metric.
++    #[test]
++    fn fixed_and_shared_radios_use_different_election_metrics() {
++        let addr = MacAddr([2, 0, 0, 0, 0, 1]);
++        let config = |presence| Config::new(addr, "PLC110", RadioConstraints {
++            channel: Channel(6), presence,
++        });
++        let fixed = Node::new(config(Presence::Fixed), Time(0));
++        let shared = Node::new(config(Presence::Share), Time(0));
++        assert_eq!(fixed.election.self_metric, crate::election::FIXED_RADIO_METRIC);
++        assert_eq!(shared.election.self_metric, crate::election::METRIC_INIT);
++    }
++}
++
+ #[cfg(all(test, feature = "plc110-directed-mdns"))]
+ mod directed_mdns_tests {
+     use super::{Channel, Config, Ipv6Packet, MacAddr, Node, Peer, Presence, RadioConstraints, Time,

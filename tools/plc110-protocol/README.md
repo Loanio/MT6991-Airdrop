@@ -74,3 +74,5 @@ The driver assigns MAC and AWDL data sequence numbers immediately before injecti
 TCP data and retries are scheduled in activity windows learned from received peer frames over multiple AWDL periods. The history expires after eight periods and transmission falls back to the normal scheduler when no recent window is known. The PLC110 TCP MSS is 512.
 
 TCP retries sweep the full channel-visit cycle without being restricted to previously learned receive windows. A kernel retransmission updates the stored frame while preserving the radio sweep's progress and deadline. The timestamp is refreshed from the latest kernel frame. Cloud tests cover replacement and sequence handling.
+
+Fixed-channel radios advertise an AWDL 3.x election metric of 536, within the observed 505–536 range. Shared radios retain the initial metric of 60. This allows a fixed radio to become the synchronization master when management-frame reception is unavailable. Higher-metric peers can still be followed.
