@@ -2,7 +2,7 @@
 
 This service adapts the Owly AWDL and AirDrop implementations to the PLC110 WonderTap radio. The Android app communicates with the service over the `owly-android` abstract Unix socket. The service checks the connecting UID and asks for user approval before receiving a file.
 
-The radio follows the existing watchdog channel policy. For lower 5 GHz Wi-Fi frequencies the daemon prefers AWDL channel 6. For higher 5 GHz frequencies and other cases, including an unavailable Wi-Fi frequency, it prefers channel 149. The selected channel is passed to the session script and used by both the radio stack and protocol constraints. The share sheet and received AirDrop BLE advertisements can request one bounded scan of channels 6, 44, and 149 in preference order. Each channel is checked for twenty seconds of idle time. Radio startup waits for WonderTap readiness, and a failed preparation is cleaned up before retrying. Active peers, probes, requests, and transfers keep the current channel. The service returns to the preferred channel when idle after scanning. Opening the home screen alone does not start a scan. The PLC110 monitor uses a stable, locally administered address derived from its persistent TLS identity. Each session advances the service update index. The radio also uses the AWDL BSSID filter, a TCP MSS of 512, and three transmissions of unicast data frames. The service discovers peers through the radio and the AirDrop discovery exchange. The service reports packet-socket receive counts by AWDL frame type and transmit write results every 15 seconds. Accepted writes do not confirm over-the-air delivery. Received files appear in `Download/Owly`.
+The radio follows the existing watchdog channel policy. For lower 5 GHz Wi-Fi frequencies the daemon prefers AWDL channel 6. For higher 5 GHz frequencies and other cases, including an unavailable Wi-Fi frequency, it prefers channel 149. The selected channel is passed to the session script and used by both the radio stack and protocol constraints. The share sheet and received AirDrop BLE advertisements can request one bounded scan of channels 6, 44, and 149 in preference order. Each channel is checked for twenty seconds of idle time. Radio startup waits for WonderTap readiness, and a failed preparation is cleaned up before retrying. Active peers, probes, requests, and transfers keep the current channel. The service returns to the preferred channel when idle after scanning. Opening the home screen alone does not start a scan. The PLC110 monitor uses a stable, locally administered address derived from its persistent TLS identity. Each session advances the service update index. The radio also uses the AWDL BSSID filter, a TCP MSS of 1024, and three transmissions of unicast data frames. The service discovers peers through the radio and the AirDrop discovery exchange. The service reports packet-socket receive counts by AWDL frame type and transmit write results every 15 seconds. Accepted writes do not confirm over-the-air delivery. Received files appear in `Download/Owly`.
 
 ## Build
 
@@ -27,7 +27,7 @@ The sender includes the receiver's IPv6 authority in the HTTP/1.1 Host header fo
 
 Upload requests report the sum of the offered files' uncompressed sizes in TotalBytes.
 
-Discovery requests include the configured sender computer name, model name and ID. The receiver requests a maximum TCP segment size of 512 bytes. The sender requests up to 1024 bytes within the AWDL MTU to reduce per-frame overhead. Both limits require validation on the device.
+Discovery requests include the configured sender computer name, model name and ID. The sender and receiver request a maximum TCP segment size of 1024 bytes within the AWDL MTU to reduce per-frame overhead. The larger receive limit requires validation on the device.
 
 A refused connection to an inferred endpoint is retried after a 15-second cooldown. An advertised endpoint or a new discovery session clears that cooldown. Radio peers without a confirmed receiver do not prevent the share-sheet channel scan from continuing.
 
@@ -71,7 +71,7 @@ The TCP retry tracker also observes selective acknowledgements. It stops replayi
 
 The driver assigns MAC and AWDL data sequence numbers immediately before injection. Queued originals and retries share the same sequence space, including for multicast data.
 
-TCP data and retries are scheduled in activity windows learned from received peer frames over multiple AWDL periods. The history expires after eight periods and transmission falls back to the normal scheduler when no recent window is known. The PLC110 TCP MSS is 512.
+TCP data and retries are scheduled in activity windows learned from received peer frames over multiple AWDL periods. The history expires after eight periods and transmission falls back to the normal scheduler when no recent window is known. The PLC110 TCP MSS is bounded at 1024 bytes.
 
 TCP retries sweep the full channel-visit cycle without being restricted to previously learned receive windows. A kernel retransmission updates the stored frame while preserving the radio sweep's progress and deadline. The timestamp is refreshed from the latest kernel frame. Cloud tests cover replacement and sequence handling.
 

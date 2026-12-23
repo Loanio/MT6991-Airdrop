@@ -85,40 +85,29 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
 diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src/driver/segment.rs
 --- a/crates/owly-airdrop/src/driver/segment.rs
 +++ b/crates/owly-airdrop/src/driver/segment.rs
-@@ -8,12 +8,15 @@
- /// Bounds TCP segments for the PLC110 radio link.
- const MAX_SEGMENT: u32 = 512;
+@@ -6,7 +6,7 @@
+ use tokio::net::TcpSocket;
  
-+/// Outgoing segments fit within the PLC110 AWDL MTU while reducing per-frame overhead.
-+const SEND_MAX_SEGMENT: u32 = 1024;
+ /// Bounds TCP segments for the PLC110 radio link.
+-const MAX_SEGMENT: u32 = 512;
++const MAX_SEGMENT: u32 = 1024;
+ 
  /// Bounds queued data so a slow AWDL link can drain before the next write.
  const SEND_BUFFER_BYTES: usize = 16 << 10;
- 
- /// Creates a sender socket with a bounded TCP write queue.
- pub(super) fn sender_socket() -> io::Result<TcpSocket> {
-     let socket = socket()?;
-+    SockRef::from(&socket).set_tcp_mss(SEND_MAX_SEGMENT)?;
-     SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
-     Ok(socket)
- }
-@@ -37,6 +40,20 @@
+@@ -37,6 +37,7 @@
          assert!(size <= SEND_BUFFER_BYTES * 2, "unexpected send buffer {size}");
      }
  
-+    /// Verifies the larger outgoing segment limit on an established connection.
-+    #[tokio::test]
-+    async fn bounds_sender_segment() {
-+        let listener = TcpSocket::new_v6().unwrap();
-+        listener.bind("[::1]:0".parse().unwrap()).unwrap();
-+        let listener = listener.listen(16).unwrap();
-+        let address = listener.local_addr().unwrap();
-+        let (client, accepted) = tokio::join!(sender_socket().unwrap().connect(address), listener.accept());
-+        let client = client.unwrap();
-+        let _server = accepted.unwrap();
-+        let mss = SockRef::from(&client).tcp_mss().unwrap();
-+        assert!(mss > MAX_SEGMENT && mss <= SEND_MAX_SEGMENT, "unexpected MSS {mss}");
-+    }
-+
++    /// Verifies the bounded MSS on both ends of an established connection.
      #[tokio::test]
      async fn bounds_both_sides_of_a_connection() {
          let listener = socket().unwrap();
+@@ -48,7 +49,7 @@
+         let (server, _) = accepted.unwrap();
+         for stream in [&client, &server] {
+             let mss = SockRef::from(stream).tcp_mss().unwrap();
+-            assert!(mss > 0 && mss <= MAX_SEGMENT, "unexpected MSS {mss}");
++            assert!(mss > MAX_SEGMENT / 2 && mss <= MAX_SEGMENT, "unexpected MSS {mss}");
+         }
+     }
+ }
