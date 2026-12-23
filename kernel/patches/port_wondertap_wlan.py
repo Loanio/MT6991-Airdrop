@@ -193,29 +193,79 @@ def use_wonder_unicast_tx(path: Path) -> None:
 
 
 def enable_wonder_peer_tx(path: Path) -> None:
-    """Queue peer setup while retaining BMC transmission until activation."""
+    """Queue at most one bounded peer setup while retaining BMC until activation."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    include = '#include "precomp.h"'
+    if source.count(include) != 1:
+        raise SystemExit("Unexpected Wonder include layout")
+    source = source.replace(
+        include, include + "\n#include <linux/atomic.h>\n#include <linux/jiffies.h>", 1
+    )
+    start = source.index("uint32_t wonPeerAddImpl(")
+    helpers = """/* PLC110: serialize station requests and bound shared WLAN resources. */
+static atomic_t plc110_won_peer_pending = ATOMIC_INIT(0);
+static unsigned long plc110_won_next_peer;
+
+/**
+ * @brief Check whether a Wonder BSS has room for another station.
+ * @param adapter WLAN adapter.
+ * @param bss BSS index.
+ * @return True when fewer than four Wonder stations are allocated.
+ */
+static bool plc110_won_peer_slot_available(struct ADAPTER *adapter, uint8_t bss)
+{
+\tunsigned int i, count = 0;
+
+\tfor (i = 0; i < CFG_STA_REC_NUM; i++) {
+\t\tstruct STA_RECORD *sta = &adapter->arStaRec[i];
+
+\t\tif (sta->fgIsInUse && sta->ucBssIndex == bss &&
+\t\t    sta->eStaType == STA_TYPE_WON)
+\t\t\tcount++;
+\t}
+\treturn count < 4;
+}
+
+/**
+ * @brief Request station creation without flooding the WLAN mailbox.
+ * @param adapter WLAN adapter.
+ * @param bss Wonder BSS index.
+ * @param address Unicast peer address.
+ */
+static void plc110_won_queue_peer(struct ADAPTER *adapter, uint8_t bss, uint8_t *address)
+{
+\tstruct MSG_WON_TX *msg;
+\tunsigned long next = READ_ONCE(plc110_won_next_peer);
+
+\tif (cnmGetStaRecByAddress(adapter, bss, address) ||
+\t    !plc110_won_peer_slot_available(adapter, bss) ||
+\t    (next && time_before(jiffies, next)) ||
+\t    atomic_cmpxchg(&plc110_won_peer_pending, 0, 1))
+\t\treturn;
+\tWRITE_ONCE(plc110_won_next_peer, jiffies + msecs_to_jiffies(100));
+\tmsg = cnmMemAlloc(adapter, RAM_TYPE_MSG, sizeof(struct MSG_WON_TX));
+\tif (!msg) {
+\t\tatomic_set(&plc110_won_peer_pending, 0);
+\t\treturn;
+\t}
+\tmsg->rMsgHdr.eMsgId = MID_WON_DATA_MGMT_TX;
+\tmsg->eIsDataMgmtFrame = WON_MSG_TX_DATA;
+\tmsg->prMsduInfo = NULL;
+\tCOPY_MAC_ADDR(msg->addr1, address);
+\tmsg->ucBssIndex = bss;
+\tmboxSendMsg(adapter, MBOX_ID_0, (struct MSG_HDR *)msg, MSG_SEND_METHOD_BUF);
+}
+
+"""
+    source = source[:start] + helpers + source[start:]
     start = source.index("static netdev_tx_t __wonHardStartXmit(")
     end = source.index("\nnetdev_tx_t wonHardStartXmit(", start)
     body = source[start:end]
     anchor = "\t\tGLUE_SET_PKT_FLAG(prSkb, ENUM_PKT_802_11);"
     if body.count(anchor) != 1:
         raise SystemExit("Unexpected Wonder data transmit layout")
-    insert = """\t\tif (!IS_BMCAST_MAC_ADDR(hdr->addr1) &&
-\t\t    !cnmGetStaRecByAddress(prAdapter, ucBssIndex, hdr->addr1)) {
-\t\t\tstruct MSG_WON_TX *msg = cnmMemAlloc(prAdapter,
-\t\t\t\tRAM_TYPE_MSG, sizeof(struct MSG_WON_TX));
-
-\t\t\tif (msg) {
-\t\t\t\tmsg->rMsgHdr.eMsgId = MID_WON_DATA_MGMT_TX;
-\t\t\t\tmsg->eIsDataMgmtFrame = WON_MSG_TX_DATA;
-\t\t\t\tmsg->prMsduInfo = NULL;
-\t\t\t\tCOPY_MAC_ADDR(msg->addr1, hdr->addr1);
-\t\t\t\tmsg->ucBssIndex = ucBssIndex;
-\t\t\t\tmboxSendMsg(prAdapter, MBOX_ID_0,
-\t\t\t\t\t(struct MSG_HDR *)msg, MSG_SEND_METHOD_BUF);
-\t\t\t}
-\t\t}
+    insert = """\t\tif (!IS_BMCAST_MAC_ADDR(hdr->addr1))
+\t\t\tplc110_won_queue_peer(prAdapter, ucBssIndex, hdr->addr1);
 """
     body = body.replace(anchor, insert + anchor, 1)
     source = source[:start] + body + source[end:]
@@ -225,24 +275,14 @@ def enable_wonder_peer_tx(path: Path) -> None:
     anchor = "\tprStaRec = cnmStaRecAlloc("
     if body.count(anchor) != 1:
         raise SystemExit("Unexpected Wonder station allocation layout")
-    insert = """\t/* Bound station use to protect the shared WLAN provider. */
-\t{
-\t\tunsigned int i, count = 0;
-
-\t\tfor (i = 0; i < CFG_STA_REC_NUM; i++) {
-\t\t\tstruct STA_RECORD *sta = &prAdapter->arStaRec[i];
-
-\t\t\tif (sta->fgIsInUse && sta->ucBssIndex == ucBssIndex &&
-\t\t\t    sta->eStaType == STA_TYPE_WON)
-\t\t\t\tcount++;
-\t\t}
-\t\tif (count >= 4)
-\t\t\treturn WONDERTAP_STATUS_FAIL;
-\t}
-
-"""
-    body = body.replace(anchor, insert + anchor, 1)
+    body = body.replace(anchor,
+        "\tif (!plc110_won_peer_slot_available(prAdapter, ucBssIndex))\n"
+        "\t\treturn WONDERTAP_STATUS_FAIL;\n\n" + anchor, 1)
     source = source[:start] + body + source[end:]
+    anchor = "\t\twonPeerAdd(prAdapter, ucBssIndex, prMsgWonTx->addr1, FALSE);"
+    if source.count(anchor) != 1:
+        raise SystemExit("Unexpected Wonder peer message completion layout")
+    source = source.replace(anchor, anchor + "\n\t\tatomic_set(&plc110_won_peer_pending, 0);", 1)
     start = source.index("uint32_t wonSetupStaRec(")
     end = source.index("\nuint32_t wonPeerAddImpl(", start)
     body = source[start:end]

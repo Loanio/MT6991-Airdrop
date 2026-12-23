@@ -24,6 +24,10 @@ void qmDetermineStaRecIndex(struct ADAPTER *prAdapter, struct MSDU_INFO *prMsduI
 """
 
 GL = """
+#include "precomp.h"
+void wonTxDataMgmt(void) {
+		wonPeerAdd(prAdapter, ucBssIndex, prMsgWonTx->addr1, FALSE);
+}
 uint32_t wonSetupStaRec(void) {
 	ucPeerBW = 80;
 }
@@ -92,10 +96,12 @@ int main(void) {
             path.write_text(GL)
             PORT.enable_wonder_peer_tx(path)
             result = path.read_text()
-            self.assertIn("!cnmGetStaRecByAddress(prAdapter, ucBssIndex, hdr->addr1)", result)
+            self.assertIn("cnmGetStaRecByAddress(adapter, bss, address)", result)
             self.assertIn("msg->prMsduInfo = NULL", result)
-            self.assertLess(result.index("mboxSendMsg("), result.index("GLUE_SET_PKT_FLAG("))
-            self.assertIn("count >= 4", result)
+            self.assertIn("atomic_cmpxchg(&plc110_won_peer_pending, 0, 1)", result)
+            self.assertIn("atomic_set(&plc110_won_peer_pending, 0)", result)
+            self.assertIn("return count < 4;", result)
+            self.assertIn("plc110_won_queue_peer(prAdapter, ucBssIndex, hdr->addr1)", result)
             self.assertIn("ucPeerBW = 20;", result)
 
     def test_unexpected_layout_is_unchanged(self):
