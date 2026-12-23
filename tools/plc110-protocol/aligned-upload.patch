@@ -1,0 +1,223 @@
+diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -12,6 +12,7 @@
+ use std::time::{Duration, Instant as SeenAt, SystemTime};
+ 
+ use flate2::Compression;
++use socket2::SockRef;
+ use tokio::io::{AsyncReadExt, AsyncWriteExt};
+ use tokio::net::TcpStream;
+ use tokio::sync::mpsc;
+@@ -249,7 +250,9 @@
+                         eprintln!("PLC110 protocol /Upload starting");
+                         let head = request_with_host(head, addr)?;
+                         let file = archive.as_mut().expect("a file share has an archive");
+-                        match upload(&mut tls, &head, file, events.as_ref()).await {
++                        let block = upload_block(&tls);
++                        eprintln!("PLC110 upload block={block}");
++                        match upload(&mut tls, &head, file, block, events.as_ref()).await {
+                             Ok(()) => {
+                                 eprintln!("PLC110 protocol /Upload written");
+                                 transfer.upload_sent();
+@@ -302,28 +305,70 @@
+     }
+ }
+ 
+-/// Upload one small block per AWDL slot so the radio can drain between writes.
++/// Fallback block size when record overhead or the TCP MSS is unavailable.
+ const UPLOAD_BLOCK: usize = 2 << 10;
+-/// One AWDL scheduling slot.
+-const UPLOAD_SLOT: std::time::Duration = std::time::Duration::from_micros(16_384);
+-
++/// Minimum spacing between upload writes, half an AWDL period.
++const UPLOAD_SLOT: std::time::Duration = std::time::Duration::from_micros(8_192);
++/// TLS 1.2 AES-GCM record header, explicit nonce, and authentication tag.
++const TLS12_GCM_OVERHEAD: usize = 5 + 8 + 16;
++
++/// Chooses a bounded plaintext block that fills two TCP segments.
++///
++/// @param mss The negotiated TCP maximum segment size.
++/// @param overhead The known TLS record overhead, if available.
++/// @return A block size, or the fallback for unknown or unusual paths.
++fn record_block(mss: usize, overhead: Option<usize>) -> usize {
++    match overhead {
++        Some(overhead) if (512..=1500).contains(&mss) && overhead < mss => 2 * mss - overhead,
++        _ => UPLOAD_BLOCK,
++    }
++}
++
++/// Selects the upload block using the established connection's TLS and TCP settings.
++///
++/// @param stream The established TLS stream.
++/// @return The plaintext block size for each write.
++fn upload_block(stream: &TlsStream<TcpStream>) -> usize {
++    let (tcp, session) = stream.get_ref();
++    let overhead = match session.negotiated_cipher_suite().map(|suite| suite.suite()) {
++        Some(tls::rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)
++        | Some(tls::rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384)
++        | Some(tls::rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
++        | Some(tls::rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384) => {
++            Some(TLS12_GCM_OVERHEAD)
++        }
++        _ => None,
++    };
++    record_block(SockRef::from(tcp).tcp_mss().unwrap_or(0) as usize, overhead)
++}
++
++/// Streams a prepared archive with bounded writes and progress notifications.
++///
++/// @param stream The destination transport.
++/// @param head The HTTP upload request headers.
++/// @param file The prepared archive.
++/// @param block The maximum plaintext bytes per write.
++/// @param events The optional progress channel.
++/// @return Success or a transport or file error.
+ async fn upload<S: AsyncWriteExt + Unpin>(
+     stream: &mut S,
+     head: &[u8],
+     file: &mut tokio::fs::File,
++    block: usize,
+     events: Option<&mpsc::UnboundedSender<Event>>,
+ ) -> io::Result<()> {
+     let total = file.metadata().await?.len();
+     write(stream, head).await?;
+-    let mut buf = vec![0; UPLOAD_BLOCK];
++    if block == 0 {
++        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty upload block"));
++    }
++    let mut buf = vec![0; block];
+     let mut sent = 0;
+     let mut next_write = None;
+     let mut last_report = None;
+-    loop {
+-        let n = file.read(&mut buf).await?;
+-        if n == 0 {
+-            break;
+-        }
++    while sent < total {
++        let n = (total - sent).min(block as u64) as usize;
++        file.read_exact(&mut buf[..n]).await?;
+         if let Some(deadline) = next_write {
+             sleep_until(deadline).await;
+         }
+@@ -605,6 +650,17 @@
+     use super::*;
+     use tokio::io::AsyncReadExt;
+ 
++    /// Verifies TLS record alignment and fallback bounds.
++    #[test]
++    fn aligns_records_to_two_segments() {
++        assert_eq!(record_block(1332, Some(TLS12_GCM_OVERHEAD)), 2635);
++        assert_eq!(record_block(600, Some(TLS12_GCM_OVERHEAD)), 1171);
++        assert_eq!(record_block(1332, None), UPLOAD_BLOCK);
++        assert_eq!(record_block(0, Some(TLS12_GCM_OVERHEAD)), UPLOAD_BLOCK);
++        assert_eq!(record_block(9000, Some(TLS12_GCM_OVERHEAD)), UPLOAD_BLOCK);
++        assert_eq!(record_block(512, Some(512)), UPLOAD_BLOCK);
++    }
++
+     /// Creates a unique input file for the upload tests.
+     async fn input() -> (std::path::PathBuf, tokio::fs::File) {
+         let path = std::env::temp_dir().join(format!("plc110-upload-{}", uuid_v4().unwrap()));
+@@ -619,7 +675,7 @@
+         let (mut tx, mut rx) = tokio::io::duplex(UPLOAD_BLOCK * 4);
+         let (events, mut progress) = mpsc::unbounded_channel();
+         let start = Instant::now();
+-        upload(&mut tx, b"head", &mut file, Some(&events)).await.unwrap();
++        upload(&mut tx, b"head", &mut file, UPLOAD_BLOCK, Some(&events)).await.unwrap();
+         assert!(Instant::now() - start >= UPLOAD_SLOT * 2);
+         let mut received = vec![0; 4 + UPLOAD_BLOCK * 3];
+         rx.read_exact(&mut received).await.unwrap();
+@@ -638,12 +694,12 @@
+     #[tokio::test(start_paused = true)]
+     async fn reports_intermediate_progress() {
+         let path = std::env::temp_dir().join(format!("plc110-upload-{}", uuid_v4().unwrap()));
+-        let total = UPLOAD_BLOCK * 40;
++        let total = UPLOAD_BLOCK * 100;
+         tokio::fs::write(&path, vec![9; total]).await.unwrap();
+         let mut file = tokio::fs::File::open(&path).await.unwrap();
+         let (mut tx, _rx) = tokio::io::duplex(total + 4);
+         let (events, mut progress) = mpsc::unbounded_channel();
+-        upload(&mut tx, b"head", &mut file, Some(&events)).await.unwrap();
++        upload(&mut tx, b"head", &mut file, UPLOAD_BLOCK, Some(&events)).await.unwrap();
+         let mut reports = Vec::new();
+         while let Ok(Event::Progress(p)) = progress.try_recv() { reports.push(p); }
+         assert_eq!(reports.len(), 3);
+@@ -659,7 +715,8 @@
+         let (path, mut file) = input().await;
+         let (mut tx, rx) = tokio::io::duplex(128);
+         drop(rx);
+-        assert!(upload(&mut tx, b"head", &mut file, None).await.is_err());
++        assert!(upload(&mut tx, b"head", &mut file, 0, None).await.is_err());
++        assert!(upload(&mut tx, b"head", &mut file, UPLOAD_BLOCK, None).await.is_err());
+         drop(file);
+         tokio::fs::remove_file(path).await.unwrap();
+     }
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -43,12 +43,9 @@
+ const STATS_EVERY: Duration = Duration::from_secs(10);
+ /// Separates data injections when the PLC110 sends multiple copies.
+ const UNICAST_GAP_US: u64 = 2_000;
+-/// Pacing for large TCP frames sent at 24 Mbit/s or an advertised HT rate.
+-#[cfg(feature = "plc110-data-probe")]
+-const BULK_FAST_GAP_US: u64 = 1_000;
+-/// Pacing for large TCP frames retried at the basic rate.
+-#[cfg(feature = "plc110-data-probe")]
+-const BULK_BASIC_GAP_US: u64 = 1_500;
++/// Separates bulk TCP injections even when the radio ignores requested rates.
++#[cfg(feature = "plc110-data-probe")]
++const BULK_GAP_US: u64 = 1_500;
+ /// Time between copies within an observed channel visit, in microseconds.
+ const COPY_INTERVAL_US: u64 = 2_500;
+ /// Spacing for SYN copies across a complete fixed-channel visit cycle.
+@@ -307,7 +304,7 @@
+     Some(DataSpan { key: p.key, end: p.key.sequence.wrapping_add(p.payload) })
+ }
+ 
+-/// Chooses a conservative injection interval for the frame and its requested rate.
++/// Chooses an injection interval from the traffic type.
+ ///
+ /// @param frame The frame about to be injected.
+ /// @return The minimum interval before the next unicast injection.
+@@ -316,11 +313,7 @@
+     if !frame.to.is_multicast() && data_span(&frame.bytes).is_some_and(|span|
+         span.end.wrapping_sub(span.key.sequence) >= 1000)
+     {
+-        return match frame.rate {
+-            crate::TxRate::Legacy(rate) if rate >= 48 => BULK_FAST_GAP_US,
+-            crate::TxRate::Ht { .. } => BULK_FAST_GAP_US,
+-            _ => BULK_BASIC_GAP_US,
+-        };
++        return BULK_GAP_US;
+     }
+     let _ = frame;
+     UNICAST_GAP_US
+@@ -1548,9 +1541,9 @@
+ mod link_ack_tests {
+     use super::*;
+ 
+-    /// Verifies rate-aware pacing and the default for control traffic.
++    /// Verifies bulk pacing independent of the requested rate and the control default.
+     #[test]
+-    fn paces_bulk_frames_by_rate() {
++    fn paces_bulk_frames_by_traffic_type() {
+         let src = MacAddr([2, 0, 0, 0, 0, 1]);
+         let dst = MacAddr([2, 0, 0, 0, 0, 2]);
+         let mut ip = alloc::vec![0u8; 40 + 20 + 1000];
+@@ -1563,11 +1556,11 @@
+             bytes: frame::data_frame(src, dst, 1, 1, &ip),
+             to: dst, rate: crate::TxRate::BASIC, no_ack: false,
+         };
+-        assert_eq!(unicast_gap(&frame), BULK_BASIC_GAP_US);
++        assert_eq!(unicast_gap(&frame), BULK_GAP_US);
+         frame.rate = crate::TxRate::Legacy(48);
+-        assert_eq!(unicast_gap(&frame), BULK_FAST_GAP_US);
++        assert_eq!(unicast_gap(&frame), BULK_GAP_US);
+         frame.rate = crate::TxRate::Ht { mcs: 7, sgi: false };
+-        assert_eq!(unicast_gap(&frame), BULK_FAST_GAP_US);
++        assert_eq!(unicast_gap(&frame), BULK_GAP_US);
+         frame.to = MacAddr::BROADCAST;
+         assert_eq!(unicast_gap(&frame), UNICAST_GAP_US);
+         frame.to = dst;

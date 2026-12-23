@@ -90,7 +90,7 @@ terminal results and returns a requested result after a reconnect or event
 backlog. The frontend ignores results from older requests to the same peer.
 Cancellation is scoped to the active request.
 
-Uploads start each 2 KiB block at least one AWDL slot after the preceding block began. A slow write consumes its slot. Progress reports are limited to twice per second and include the final byte count.
+Uploads use a half-period minimum interval. A slow write consumes its interval. Progress reports are limited to twice per second and include the final byte count. For TLS 1.2 AES-GCM, the sender aligns each plaintext block to two negotiated TCP segments. Other suites and unusual MSS values retain the 2 KiB fallback.
 
 The radio advances the first retry of an unacknowledged TCP segment when a later SACK indicates a gap. A 20 ms grace period allows reordered data to arrive. Later retries retain the existing schedule. Unit tests cover sequence wrap, flow isolation, overlap and retry timing.
 
@@ -102,4 +102,4 @@ When SACK identifies several missing ranges in one flow, the radio permits one e
 
 PLC110 requests HT MCS 7 when the peer advertises support. Large TCP data frames without an advertised HT rate request 24 Mbit/s, and software retries use the 12 Mbit/s basic rate. Radio captures and completed transfers are needed to verify the actual rate and throughput.
 
-Large TCP frames use a rate-aware injection interval of 1 ms at 24 Mbit/s or HT and 1.5 ms at the basic rate. Control traffic retains the 2 ms interval. Tests cover the rate and traffic type bounds.
+Large TCP frames use a 1.5 ms injection interval. Control traffic retains the 2 ms interval. The MediaTek WonderTap transmit path can discard radiotap rate requests, so pacing does not assume that the requested PHY rate is applied. Tests cover the traffic type and record-size bounds.

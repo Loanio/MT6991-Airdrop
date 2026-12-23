@@ -123,3 +123,7 @@ git -C "$destination" apply "$here/bulk-rate.patch"
 
 git -C "$destination" apply --check "$here/rate-pacing.patch"
 git -C "$destination" apply "$here/rate-pacing.patch"
+
+# @brief Align TLS upload records and pace bulk traffic independently of requested PHY rates.
+git -C "$destination" apply --check "$here/aligned-upload.patch"
+git -C "$destination" apply "$here/aligned-upload.patch"
