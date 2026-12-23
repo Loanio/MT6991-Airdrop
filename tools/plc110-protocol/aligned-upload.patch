@@ -24,7 +24,7 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
      }
  }
  
--/// Upload one small block per AWDL slot so the radio can drain between writes.
+-/// Upload a bulk block per AWDL slot while preserving the bounded AWDL write cadence.
 +/// Fallback block size when record overhead or the TCP MSS is unavailable.
  const UPLOAD_BLOCK: usize = 16 << 10;
 -/// One AWDL scheduling slot.
@@ -42,7 +42,7 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
 +/// @return A block size, or the fallback for unknown or unusual paths.
 +fn record_block(mss: usize, overhead: Option<usize>) -> usize {
 +    match overhead {
-+        Some(overhead) if (512..=1500).contains(&mss) && overhead < mss => 2 * mss - overhead,
++        Some(overhead) if (512..=1500).contains(&mss) && overhead < mss => 8 * mss - overhead,
 +        _ => UPLOAD_BLOCK,
 +    }
 +}
