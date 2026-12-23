@@ -1,0 +1,54 @@
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -97,7 +97,7 @@
+     }
+ 
+     async fn connect(&self, addr: SocketAddrV6) -> io::Result<TlsStream<TcpStream>> {
+-        let stream = timeout(CONNECT_TIMEOUT, segment::socket()?.connect(addr.into()))
++        let stream = timeout(CONNECT_TIMEOUT, segment::sender_socket()?.connect(addr.into()))
+             .await
+             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP connect timed out"))?
+             .map_err(|error| io::Error::new(error.kind(), format!("TCP connect: {error}")))?;
+@@ -323,7 +323,7 @@
+     };
+     timeout(WRITE_TIMEOUT, written)
+         .await
+-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the receiver stopped reading"))?
++        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "transport write timed out"))?
+ }
+ 
+ /// A fresh transfer ID: an uppercase UUID v4 (§6.4).
+--- a/crates/owly-airdrop/src/driver/segment.rs
++++ b/crates/owly-airdrop/src/driver/segment.rs
+@@ -7,6 +7,16 @@
+ 
+ /// Maximum TCP payload used on the project AWDL link.
+ const MAX_SEGMENT: u32 = 512;
++
++/// Bounds queued data so a slow AWDL link can drain before the next write.
++const SEND_BUFFER_BYTES: usize = 16 << 10;
++
++/// Creates a sender socket with a bounded TCP write queue.
++pub(super) fn sender_socket() -> io::Result<TcpSocket> {
++    let socket = socket()?;
++    SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
++    Ok(socket)
++}
+ 
+ /// Creates an IPv6 socket with bounded outgoing and advertised TCP segments.
+ pub(super) fn socket() -> io::Result<TcpSocket> {
+@@ -18,6 +28,14 @@
+ #[cfg(all(test, target_os = "linux"))]
+ mod tests {
+     use super::*;
++
++    /// The sender cannot queue a megabyte before the radio drains it.
++    #[test]
++    fn bounds_sender_queue() {
++        let socket = sender_socket().unwrap();
++        let size = SockRef::from(&socket).send_buffer_size().unwrap();
++        assert!(size <= SEND_BUFFER_BYTES * 2, "unexpected send buffer {size}");
++    }
+ 
+     #[tokio::test]
+     async fn bounds_both_sides_of_a_connection() {
