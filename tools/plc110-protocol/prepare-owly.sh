@@ -96,3 +96,6 @@ git -C "$destination" apply "$here/retry-phase-continuity.patch"
 
 git -C "$destination" apply --check "$here/fixed-radio-election.patch"
 git -C "$destination" apply "$here/fixed-radio-election.patch"
+
+git -C "$destination" apply --check "$here/election-counter.patch"
+git -C "$destination" apply "$here/election-counter.patch"

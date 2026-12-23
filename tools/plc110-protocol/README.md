@@ -76,3 +76,5 @@ TCP data and retries are scheduled in activity windows learned from received pee
 TCP retries sweep the full channel-visit cycle without being restricted to previously learned receive windows. A kernel retransmission updates the stored frame while preserving the radio sweep's progress and deadline. The timestamp is refreshed from the latest kernel frame. Cloud tests cover replacement and sequence handling.
 
 Fixed-channel radios advertise an AWDL 3.x election metric of 536, within the observed 505–536 range. Shared radios retain the initial metric of 60. This allows a fixed radio to become the synchronization master when management-frame reception is unavailable. Higher-metric peers can still be followed.
+
+The radio driver supplies a randomized initial election counter. The node advances it while it is the master, using the interval observed in Apple action-frame captures. Counter wrap and transitions to a follower are covered by cloud tests.

@@ -1,0 +1,129 @@
+diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -180,6 +180,8 @@
+ const PEER_TIMEOUT_US: u64 = 5_000_000;
+ /// How often the peer table is swept and the election run.
+ const TICK_US: u64 = 1_000_000;
++/// Observed interval between increments of the AWDL election counter.
++const ELECTION_COUNTER_PERIOD_US: u64 = 3_145_728;
+ /// How often each valid peer gets an ICMPv6 echo.
+ const ECHO_US: u64 = 3_000_000;
+ /// The echoes' identifier and payload.
+@@ -242,6 +244,8 @@
+     cfg: Config,
+     clock: Clock,
+     election: Election,
++    /// Time of the most recent election counter increment.
++    counter_at: Time,
+     sequence: Sequence,
+     peers: BTreeMap<MacAddr, Peer>,
+     unicast: VecDeque<Queued>,
+@@ -264,14 +268,32 @@
+ }
+ 
+ impl Node {
++    /// Creates a node with a deterministic initial election counter.
++    ///
++    /// @param cfg The radio and node configuration.
++    /// @param now The current monotonic time.
++    /// @return A new node.
+     pub fn new(cfg: Config, now: Time) -> Node {
++        Self::with_election_counter(cfg, now, 0)
++    }
++
++    /// Creates a node with a caller-supplied initial election counter.
++    ///
++    /// @param cfg The radio and node configuration.
++    /// @param now The current monotonic time.
++    /// @param counter The initial counter chosen by the host.
++    /// @return A new node.
++    pub fn with_election_counter(cfg: Config, now: Time, counter: u32) -> Node {
+         let clock = Clock::new(now);
+-        let election = match cfg.radio.presence {
++        let mut election = match cfg.radio.presence {
+             Presence::Fixed => Election::fixed_radio(cfg.addr),
+             Presence::Share => Election::own(cfg.addr),
+         };
++        election.self_counter = counter;
++        election.master_counter = counter;
+         Node {
+             election,
++            counter_at: now,
+             sequence: Sequence::fixed(cfg.radio.channel),
+             next_psf: now.plus(PSF_INTERVAL_TU as u64 * TU),
+             next_mif: now,
+@@ -720,7 +742,22 @@
+         queue.push_back(Queued { packet, at: now });
+     }
+ 
++    /// Advances the local election counter while this node is the master.
++    ///
++    /// @param now The current monotonic time.
++    fn advance_election_counter(&mut self, now: Time) {
++        if !self.election.is_master() {
++            self.counter_at = now;
++            return;
++        }
++        let ticks = now.since(self.counter_at) / ELECTION_COUNTER_PERIOD_US;
++        self.election.self_counter = self.election.self_counter.wrapping_add(ticks as u32);
++        self.election.master_counter = self.election.self_counter;
++        self.counter_at = self.counter_at.plus(ticks * ELECTION_COUNTER_PERIOD_US);
++    }
++
+     fn service(&mut self, now: Time, out: &mut Vec<Action>) {
++        self.advance_election_counter(now);
+         if now >= self.next_tick {
+             self.tick(now, out);
+             while self.next_tick <= now {
+@@ -1055,6 +1092,28 @@
+ mod radio_election_tests {
+     use super::*;
+ 
++    /// Verifies counter progression, wrap and suspension while following.
++    #[test]
++    fn election_counter_advances_only_while_master() {
++        let addr = MacAddr([2, 0, 0, 0, 0, 1]);
++        let cfg = Config::new(addr, "PLC110", RadioConstraints {
++            channel: Channel(6), presence: Presence::Fixed,
++        });
++        let mut node = Node::with_election_counter(cfg, Time(0), u32::MAX);
++        let period = ELECTION_COUNTER_PERIOD_US;
++        node.advance_election_counter(Time(period - 1));
++        assert_eq!(node.election.self_counter, u32::MAX);
++        node.advance_election_counter(Time(period));
++        assert_eq!(node.election.self_counter, 0);
++        assert_eq!(node.election.master_counter, 0);
++        node.election.sync = MacAddr([2, 0, 0, 0, 0, 2]);
++        node.advance_election_counter(Time(5 * period));
++        assert_eq!(node.election.self_counter, 0);
++        node.election.sync = addr;
++        node.advance_election_counter(Time(6 * period));
++        assert_eq!(node.election.self_counter, 1);
++    }
++
+     /// Verifies that shared radios retain the normal initial metric.
+     #[test]
+     fn fixed_and_shared_radios_use_different_election_metrics() {
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -17,6 +17,7 @@
+ use std::collections::BTreeMap;
+ use std::future::Future;
+ use std::io;
++use std::hash::BuildHasher;
+ use std::string::{String, ToString};
+ use std::time::{Duration, Instant};
+ use std::vec::Vec;
+@@ -587,7 +588,9 @@
+             };
+             let result = rt.block_on(run(Driver {
+                 node: {
+-                    let mut node = Node::new(cfg, Time(1));
++                    // RandomState is seeded by the host's random source.
++                    let counter = std::collections::hash_map::RandomState::new().hash_one(()) as u32;
++                    let mut node = Node::with_election_counter(cfg, Time(1), counter);
+                     node.defer_data_sequence();
+                     node
+                 },
