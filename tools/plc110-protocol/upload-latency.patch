@@ -1,0 +1,124 @@
+diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -317,18 +317,28 @@
+     write(stream, head).await?;
+     let mut buf = vec![0; UPLOAD_BLOCK];
+     let mut sent = 0;
++    let mut next_write = None;
++    let mut last_report = None;
+     loop {
+         let n = file.read(&mut buf).await?;
+         if n == 0 {
+             break;
+         }
++        if let Some(deadline) = next_write {
++            sleep_until(deadline).await;
++        }
++        // Count time spent writing toward the slot. A blocked write must not
++        // add another full slot after the transport has already drained.
++        let started = Instant::now();
+         write(stream, &buf[..n]).await?;
++        next_write = Some(started + UPLOAD_SLOT);
+         sent += n as u64;
+-        if let Some(events) = events {
+-            let _ = events.send(Event::Progress(Progress { sent, total }));
+-        }
+-        if sent < total {
+-            tokio::time::sleep(UPLOAD_SLOT).await;
++        let now = Instant::now();
++        if sent == total || last_report.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500)) {
++            if let Some(events) = events {
++                let _ = events.send(Event::Progress(Progress { sent, total }));
++            }
++            last_report = Some(now);
+         }
+     }
+     Ok(())
+@@ -603,20 +613,43 @@
+         (path, file)
+     }
+ 
+-    #[tokio::test]
+-    async fn reports_each_bounded_block() {
++    #[tokio::test(start_paused = true)]
++    async fn reports_first_and_final_progress_with_slot_spacing() {
+         let (path, mut file) = input().await;
+         let (mut tx, mut rx) = tokio::io::duplex(UPLOAD_BLOCK * 4);
+         let (events, mut progress) = mpsc::unbounded_channel();
++        let start = Instant::now();
+         upload(&mut tx, b"head", &mut file, Some(&events)).await.unwrap();
++        assert!(Instant::now() - start >= UPLOAD_SLOT * 2);
+         let mut received = vec![0; 4 + UPLOAD_BLOCK * 3];
+         rx.read_exact(&mut received).await.unwrap();
+         assert_eq!(&received[..4], b"head");
+-        for block in 1..=3 {
++        for block in [1, 3] {
+             let Some(Event::Progress(p)) = progress.recv().await else { panic!("missing progress") };
+             assert_eq!(p.sent, (UPLOAD_BLOCK * block) as u64);
+             assert_eq!(p.total, (UPLOAD_BLOCK * 3) as u64);
+         }
++        assert!(progress.try_recv().is_err());
++        drop(file);
++        tokio::fs::remove_file(path).await.unwrap();
++    }
++
++    /// Verifies bounded intermediate progress during a longer upload.
++    #[tokio::test(start_paused = true)]
++    async fn reports_intermediate_progress() {
++        let path = std::env::temp_dir().join(format!("plc110-upload-{}", uuid_v4().unwrap()));
++        let total = UPLOAD_BLOCK * 40;
++        tokio::fs::write(&path, vec![9; total]).await.unwrap();
++        let mut file = tokio::fs::File::open(&path).await.unwrap();
++        let (mut tx, _rx) = tokio::io::duplex(total + 4);
++        let (events, mut progress) = mpsc::unbounded_channel();
++        upload(&mut tx, b"head", &mut file, Some(&events)).await.unwrap();
++        let mut reports = Vec::new();
++        while let Ok(Event::Progress(p)) = progress.try_recv() { reports.push(p); }
++        assert_eq!(reports.len(), 3);
++        assert_eq!(reports[0].sent, UPLOAD_BLOCK as u64);
++        assert_eq!(reports[2].sent, total as u64);
++        assert!(reports[1].sent > reports[0].sent && reports[1].sent < reports[2].sent);
+         drop(file);
+         tokio::fs::remove_file(path).await.unwrap();
+     }
+diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src/driver/segment.rs
+--- a/crates/owly-airdrop/src/driver/segment.rs
++++ b/crates/owly-airdrop/src/driver/segment.rs
+@@ -8,12 +8,15 @@
+ /// Bounds TCP segments for the PLC110 radio link.
+ const MAX_SEGMENT: u32 = 512;
+ 
++/// Outgoing segments fit within the PLC110 AWDL MTU while reducing per-frame overhead.
++const SEND_MAX_SEGMENT: u32 = 1024;
+ /// Bounds queued data so a slow AWDL link can drain before the next write.
+ const SEND_BUFFER_BYTES: usize = 16 << 10;
+ 
+ /// Creates a sender socket with a bounded TCP write queue.
+ pub(super) fn sender_socket() -> io::Result<TcpSocket> {
+     let socket = socket()?;
++    SockRef::from(&socket).set_tcp_mss(SEND_MAX_SEGMENT)?;
+     SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
+     Ok(socket)
+ }
+@@ -37,6 +40,20 @@
+         assert!(size <= SEND_BUFFER_BYTES * 2, "unexpected send buffer {size}");
+     }
+ 
++    /// Verifies the larger outgoing segment limit on an established connection.
++    #[tokio::test]
++    async fn bounds_sender_segment() {
++        let listener = TcpSocket::new_v6().unwrap();
++        listener.bind("[::1]:0".parse().unwrap()).unwrap();
++        let listener = listener.listen(16).unwrap();
++        let address = listener.local_addr().unwrap();
++        let (client, accepted) = tokio::join!(sender_socket().unwrap().connect(address), listener.accept());
++        let client = client.unwrap();
++        let _server = accepted.unwrap();
++        let mss = SockRef::from(&client).tcp_mss().unwrap();
++        assert!(mss > MAX_SEGMENT && mss <= SEND_MAX_SEGMENT, "unexpected MSS {mss}");
++    }
++
+     #[tokio::test]
+     async fn bounds_both_sides_of_a_connection() {
+         let listener = socket().unwrap();

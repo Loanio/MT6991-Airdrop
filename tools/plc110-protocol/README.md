@@ -27,7 +27,7 @@ The sender includes the receiver's IPv6 authority in the HTTP/1.1 Host header fo
 
 Upload requests report the sum of the offered files' uncompressed sizes in TotalBytes.
 
-Discovery requests include the configured sender computer name, model name and ID. The TCP sockets used by the sender and receiver request a maximum segment size of 512 bytes. This bounds outgoing segments and advertises a small receive MSS on Linux. The setting addresses observed AWDL retransmissions and needs validation on the device.
+Discovery requests include the configured sender computer name, model name and ID. The receiver requests a maximum TCP segment size of 512 bytes. The sender requests up to 1024 bytes within the AWDL MTU to reduce per-frame overhead. Both limits require validation on the device.
 
 A refused connection to an inferred endpoint is retried after a 15-second cooldown. An advertised endpoint or a new discovery session clears that cooldown. Radio peers without a confirmed receiver do not prevent the share-sheet channel scan from continuing.
 
@@ -89,3 +89,5 @@ Each Android send carries a request identifier. The service keeps the last 64
 terminal results and returns a requested result after a reconnect or event
 backlog. The frontend ignores results from older requests to the same peer.
 Cancellation is scoped to the active request.
+
+Uploads start each 2 KiB block at least one AWDL slot after the preceding block began. A slow write consumes its slot. Progress reports are limited to twice per second and include the final byte count.

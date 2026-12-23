@@ -102,3 +102,6 @@ git -C "$destination" apply "$here/election-counter.patch"
 
 git -C "$destination" apply --check "$here/receive-progress.patch"
 git -C "$destination" apply "$here/receive-progress.patch"
+
+git -C "$destination" apply --check "$here/upload-latency.patch"
+git -C "$destination" apply "$here/upload-latency.patch"
