@@ -1,0 +1,158 @@
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -249,6 +249,7 @@
+     held: VecDeque<Queued>,
+     seq: u16,
+     awdl_seq: u16,
++    defer_data_sequence: bool,
+     echo_seq: u16,
+     next_psf: Time,
+     next_mif: Time,
+@@ -280,6 +281,7 @@
+             held: VecDeque::new(),
+             seq: 0,
+             awdl_seq: 0,
++            defer_data_sequence: false,
+             echo_seq: 0,
+             resume: None,
+             no_overlap: None,
+@@ -398,6 +400,24 @@
+         self.no_overlap
+     }
+ 
++    /// Defers data sequence allocation until the driver injects the frame.
++    /// The driver must call `repeat_data` immediately before each injection.
++    pub fn defer_data_sequence(&mut self) {
++        self.defer_data_sequence = true;
++    }
++
++    /// Allocates sequence numbers for a data frame or leaves them for the driver.
++    ///
++    /// @param count The number of IPv6 packets in the frame.
++    /// @return The MAC and first AWDL sequence numbers.
++    fn data_sequences(&mut self, count: u16) -> (u16, u16) {
++        if self.defer_data_sequence { return (0, 0); }
++        let seq = self.next_seq();
++        let awdl_seq = self.awdl_seq;
++        self.awdl_seq = self.awdl_seq.wrapping_add(count);
++        (seq, awdl_seq)
++    }
++
+     fn next_seq(&mut self) -> u16 {
+         let s = self.seq;
+         self.seq = (s + 1) & 0x0fff;
+@@ -415,7 +435,7 @@
+         let Received::Data { header, amsdu, body } = frame::parse(&original.bytes).ok()? else {
+             return None;
+         };
+-        if original.to.is_multicast() || header.src != self.cfg.addr || header.dst != original.to {
++        if header.src != self.cfg.addr || header.dst != original.to {
+             return None;
+         }
+         let msdus = frame::msdus(&header, amsdu, body).ok()?;
+@@ -918,9 +938,7 @@
+     fn send_multicast(&mut self, now: Time, sent: &mut usize, out: &mut Vec<Action>) {
+         while *sent < BURST && !self.multicast.is_empty() && self.multicast_wait(now) == 0 {
+             let q = self.multicast.pop_front().expect("not empty");
+-            let seq = self.next_seq();
+-            let awdl_seq = self.awdl_seq;
+-            self.awdl_seq = self.awdl_seq.wrapping_add(1);
++            let (seq, awdl_seq) = self.data_sequences(1);
+             let bytes =
+                 frame::data_frame(self.cfg.addr, q.packet.dst, seq, awdl_seq, &q.packet.data);
+             self.stats.tx_multicast += 1;
+@@ -980,9 +998,7 @@
+                 }
+                 items = rest;
+             }
+-            let seq = self.next_seq();
+-            let awdl_seq = self.awdl_seq;
+-            self.awdl_seq = self.awdl_seq.wrapping_add(batch.len() as u16);
++            let (seq, awdl_seq) = self.data_sequences(batch.len() as u16);
+             let bytes = if batch.len() == 1 {
+                 frame::data_frame(self.cfg.addr, dst, seq, awdl_seq, &batch[0].packet.data)
+             } else {
+@@ -1120,6 +1136,34 @@
+ #[cfg(test)]
+ mod repeat_data_tests {
+     use super::*;
++
++    /// Verifies queued frames and retries are numbered in injection order, including wrap.
++    #[test]
++    fn sequences_are_allocated_at_injection() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let peer = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut node = Node::new(Config::new(local, "PLC110", RadioConstraints {
++            channel: Channel(6), presence: Presence::Fixed,
++        }), Time(0));
++        node.defer_data_sequence();
++        node.seq = 4095;
++        node.awdl_seq = u16::MAX;
++        assert_eq!(node.data_sequences(1), (0, 0));
++        assert_eq!(node.data_sequences(2), (0, 0));
++        let packet = [0x60; 40];
++        let queued = Frame { bytes: frame::data_frame(local, peer, 0, 0, &packet),
++            to: peer, rate: TxRate::BASIC, no_ack: true };
++        let first = node.repeat_data(&queued).unwrap();
++        let retry = node.repeat_data(&first).unwrap();
++        let last = node.repeat_data(&queued).unwrap();
++        for (frame, mac, awdl) in [(&first, 4095, 65535), (&retry, 0, 0), (&last, 1, 1)] {
++            assert_eq!(u16::from_le_bytes([frame.bytes[22], frame.bytes[23]]) >> 4, mac);
++            assert_eq!(u16::from_le_bytes([frame.bytes[36], frame.bytes[37]]), awdl);
++        }
++        let broadcast = Frame { bytes: frame::data_frame(local, MacAddr::BROADCAST, 0, 0, &packet),
++            to: MacAddr::BROADCAST, ..queued };
++        assert!(node.repeat_data(&broadcast).is_some());
++    }
+ 
+     /// Verifies independent copies retain their packets and advance both sequences.
+     #[test]
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -421,7 +421,11 @@
+                 }
+             };
+             let result = rt.block_on(run(Driver {
+-                node: Node::new(cfg, Time(1)),
++                node: {
++                    let mut node = Node::new(cfg, Time(1));
++                    node.defer_data_sequence();
++                    node
++                },
+                 epoch: Instant::now(),
+                 air,
+                 netif,
+@@ -626,6 +630,10 @@
+             self.multicast.push_back((at, frame));
+             return;
+         }
++        let Some(frame) = self.node.repeat_data(&frame) else {
++            self.tx.dropped += 1;
++            return;
++        };
+         if let Err(frame) = self.air.send(frame) {
+             self.full = true;
+             self.tx.again += 1;
+@@ -720,6 +728,11 @@
+                 transmission_wait(now, Time(0), self.next_unicast, node.send_wait(frame.to, now)) == Some(0));
+             let Some(index) = ready else { return; };
+             let (at, frame) = self.unicast.remove(index).expect("frame exists");
++            // Original frames and retries share one sequence space. Allocate at injection.
++            let Some(frame) = self.node.repeat_data(&frame) else {
++                self.tx.dropped += 1;
++                return;
++            };
+             #[cfg(feature = "plc110-data-probe")]
+             let data = data_span(&frame.bytes).and_then(|span| {
+                 copy_frame(&frame).map(|frame| (span, frame))
+@@ -801,6 +814,10 @@
+                 self.tx.dropped += 1;
+                 continue;
+             }
++            let Some(frame) = self.node.repeat_data(&frame) else {
++                self.tx.dropped += 1;
++                continue;
++            };
+             if let Err(frame) = self.air.send(frame) {
+                 self.multicast.push_front((at, frame));
+                 self.full = true;
