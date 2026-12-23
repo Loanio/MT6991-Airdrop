@@ -1,0 +1,93 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -297,6 +297,17 @@
+     Some(DataSpan { key: p.key, end: p.key.sequence.wrapping_add(p.payload) })
+ }
+ 
++/// Requests link acknowledgements for directed TCP data during a transfer.
++/// Discovery and other traffic retain the configured acknowledgement policy.
++///
++/// @param frame The frame about to be injected.
++#[cfg(feature = "plc110-data-probe")]
++fn acknowledge_tcp_data(frame: &mut Frame) {
++    if !frame.to.is_multicast() && data_span(&frame.bytes).is_some() {
++        frame.no_ack = false;
++    }
++}
++
+ /// Checks a cumulative ACK against a data segment, including sequence wrap.
+ ///
+ /// @param span The transmitted range.
+@@ -824,7 +835,10 @@
+                 return;
+             };
+             #[cfg(feature = "plc110-data-probe")]
+-            refresh_retry_timestamp(&mut frame.bytes, now.since(copy.created));
++            {
++                refresh_retry_timestamp(&mut frame.bytes, now.since(copy.created));
++                acknowledge_tcp_data(&mut frame);
++            }
+             match self.air.send(frame) {
+                 Ok(()) => {
+                     self.tx.copies += 1;
+@@ -855,6 +869,7 @@
+                 let mut pending = self.pending_data.remove(index).expect("pending data exists");
+                 if let Some(mut frame) = self.node.repeat_data(&pending.frame) {
+                     refresh_retry_timestamp(&mut frame.bytes, now.since(pending.created));
++                    acknowledge_tcp_data(&mut frame);
+                     match self.air.send(frame) {
+                         Ok(()) => {
+                             pending.attempts += 1;
+@@ -882,11 +897,14 @@
+             let Some(index) = ready else { return; };
+             let (at, frame) = self.unicast.remove(index).expect("frame exists");
+             // Original frames and retries share one sequence space. Allocate at injection.
+-            let Some(frame) = self.node.repeat_data(&frame) else {
++            #[allow(unused_mut)]
++            let Some(mut frame) = self.node.repeat_data(&frame) else {
+                 self.tx.dropped += 1;
+                 return;
+             };
+             #[cfg(feature = "plc110-data-probe")]
++            acknowledge_tcp_data(&mut frame);
++            #[cfg(feature = "plc110-data-probe")]
+             let data = data_span(&frame.bytes).and_then(|span| {
+                 copy_frame(&frame).map(|frame| (span, frame))
+             });
+@@ -1304,3 +1322,36 @@
+         assert_eq!(tcp_checksum(ip), 0);
+     }
+ }
++
++#[cfg(all(test, feature = "plc110-data-probe"))]
++mod link_ack_tests {
++    use super::*;
++
++    /// Verifies that only unicast TCP data requests a link acknowledgement.
++    #[test]
++    fn requests_ack_for_tcp_payload_only() {
++        let src = MacAddr([2, 0, 0, 0, 0, 1]);
++        let dst = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut ip = [0u8; 61];
++        ip[0] = 0x60;
++        ip[4..6].copy_from_slice(&21u16.to_be_bytes());
++        ip[6] = 6;
++        ip[52] = 0x50;
++        ip[53] = 0x10;
++        let mut frame = Frame {
++            bytes: frame::data_frame(src, dst, 1, 1, &ip),
++            to: dst, rate: crate::TxRate::BASIC, no_ack: true,
++        };
++        acknowledge_tcp_data(&mut frame);
++        assert!(!frame.no_ack);
++        frame.no_ack = true;
++        frame.to = MacAddr::BROADCAST;
++        acknowledge_tcp_data(&mut frame);
++        assert!(frame.no_ack);
++        frame.to = dst;
++        ip[6] = 17;
++        frame.bytes = frame::data_frame(src, dst, 1, 1, &ip);
++        acknowledge_tcp_data(&mut frame);
++        assert!(frame.no_ack);
++    }
++}
