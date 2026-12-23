@@ -1,7 +1,7 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-wondertap-v165
-PREVIOUS=/metadata/airdrop/ksu-wondertap-v163
+STAGE=/metadata/airdrop/ksu-wondertap-v166
+PREVIOUS=/metadata/airdrop/ksu-wondertap-v165
 UPDATE_ROOT=/data/adb/modules_update
 
 # @brief Reject an unexpected staging path before cleaning project-owned files.
