@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,23 +18,21 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,11 +40,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.airdrop.android.daemon.Hub
 import com.airdrop.android.ui.DeviceAvatar
 import com.airdrop.android.ui.AirDropTheme
-import kotlinx.coroutines.launch
 
 private data class SharedPayload(val uris: List<Uri>, val text: String) {
     val isEmpty: Boolean get() = uris.isEmpty() && text.isBlank()
@@ -53,8 +54,8 @@ private data class SharedPayload(val uris: List<Uri>, val text: String) {
 class ShareTargetActivity : ComponentActivity() {
     private val discoveryOwner = "share-sheet"
     private val pending = mutableStateOf(SharedPayload(emptyList(), ""))
+    private val selection = ShareSelection()
 
-    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         refreshShare(intent)
@@ -66,75 +67,92 @@ class ShareTargetActivity : ComponentActivity() {
                 val share = pending.value
                 val peers by Hub.peers.collectAsStateWithLifecycle()
                 val connected by Hub.connected.collectAsStateWithLifecycle()
-                val scope = rememberCoroutineScope()
-                ModalBottomSheet(
+                // Keep the share UI visible until the user selects a peer or dismisses it.
+                Dialog(
                     onDismissRequest = { finish() },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
                 ) {
-                    Column(
-                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.share_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        when {
-                            !connected -> {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                    shape = MaterialTheme.shapes.large,
-                                    color = MaterialTheme.colorScheme.errorContainer,
+                    Box(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxSize().clickable { finish() })
+                        Surface(
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        stringResource(R.string.share_noradio),
-                                        modifier = Modifier.padding(16.dp),
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        stringResource(R.string.share_title),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        modifier = Modifier,
                                     )
+                                    TextButton(onClick = { finish() }) { Text(stringResource(R.string.cancel)) }
                                 }
-                            }
-                            peers.isEmpty() -> {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    CircularProgressIndicator(strokeWidth = 3.dp, modifier = Modifier.size(22.dp))
-                                    Text(stringResource(R.string.searching), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            else -> peers.forEachIndexed { index, p ->
-                                if (index > 0) {
-                                    HorizontalDivider(
-                                        Modifier.padding(start = 80.dp, end = 16.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant,
-                                    )
-                                }
-                                ListItem(
-                                    modifier = Modifier.clickable { scope.launch { Hub.send(p.mac, share.uris, share.text); finish() } },
-                                    leadingContent = { DeviceAvatar(p.model, p.mac) },
-                                    headlineContent = {
-                                        Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    },
-                                    supportingContent = {
-                                        Text(
-                                            p.model.ifBlank { stringResource(R.string.apple_device) },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                Spacer(Modifier.height(8.dp))
+                                when {
+                                    !connected -> {
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                            shape = MaterialTheme.shapes.large,
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.share_noradio),
+                                                modifier = Modifier.padding(16.dp),
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                        }
+                                    }
+                                    peers.isEmpty() -> {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            CircularProgressIndicator(strokeWidth = 3.dp, modifier = Modifier.size(22.dp))
+                                            Text(stringResource(R.string.searching), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    else -> peers.forEachIndexed { index, p ->
+                                        if (index > 0) {
+                                            HorizontalDivider(
+                                                Modifier.padding(start = 80.dp, end = 16.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant,
+                                            )
+                                        }
+                                        ListItem(
+                                            modifier = Modifier.clickable {
+                                                if (selection.select { Hub.send(p.mac, share.uris, share.text) }) finish()
+                                            },
+                                            leadingContent = { DeviceAvatar(p.model, p.mac) },
+                                            headlineContent = {
+                                                Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            },
+                                            supportingContent = {
+                                                Text(
+                                                    p.model.ifBlank { stringResource(R.string.apple_device) },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            trailingContent = {
+                                                Icon(
+                                                    Icons.AutoMirrored.Rounded.Send,
+                                                    stringResource(R.string.send),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            },
+                                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                         )
-                                    },
-                                    trailingContent = {
-                                        Icon(
-                                            Icons.AutoMirrored.Rounded.Send,
-                                            stringResource(R.string.send),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    },
-                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                )
+                                    }
+                                }
                             }
                         }
                     }
@@ -146,6 +164,7 @@ class ShareTargetActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        selection.reset()
         refreshShare(intent)
         if (pending.value.isEmpty) { finish(); return }
         Hub.discover(true, wake = discoveryOwner)
