@@ -278,7 +278,7 @@
                              });
                          } else {
                              self.tx.copies_skipped += 1;
-@@ -719,6 +837,37 @@
+@@ -719,6 +837,38 @@
          assert!(syn_key(&[0u8; 2], false).is_none());
      }
  
@@ -300,6 +300,7 @@
 +        let span = data_span(&bytes).unwrap();
 +        assert_eq!(span.end, 3);
 +        assert!(data_span(&[0u8; 2]).is_none());
++        ip[5] = 20;
 +        ip[40..44].copy_from_slice(&[0x22, 0x42, 0x12, 0x34]);
 +        ip[48..52].copy_from_slice(&3u32.to_be_bytes());
 +        ip[53] = 0x10;
