@@ -25,7 +25,7 @@ diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src
 +    /// Verifies that sender segments fit the AWDL link with maximum TCP options.
 +    #[test]
 +    fn sender_segments_fit_link() {
-+        assert!(MAX_SENDER_SEGMENT + 40 + 60 <= 1500);
++        assert!(MAX_SENDER_SEGMENT + 40 + 60 <= 1450);
 +    }
 +
 +    /// Verifies the larger outgoing MSS against an unrestricted peer.
