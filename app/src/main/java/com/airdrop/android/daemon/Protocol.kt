@@ -17,6 +17,7 @@ data class Outgoing(
     val error: String = "",
     /** Smoothed bytes per second while sending; 0 until there is a measurement. */
     val speed: Long = 0,
+    val requestId: String = "",
 ) {
     val fraction: Float get() = if (total > 0) (sent.toFloat() / total).coerceIn(0f, 1f) else 0f
     val active: Boolean get() = state == SendState.Asking || state == SendState.Sending
@@ -56,6 +57,7 @@ sealed interface Event {
     data class UrlsReceived(val id: Long, val urls: List<String>) : Event
     data class Withdrawn(val id: Long) : Event
     data object Wake : Event
+    data object Resync : Event
     data class Failed(val id: Long, val reason: String) : Event
     data class Status(
         val state: String = "off",
@@ -117,6 +119,7 @@ fun parseEvent(o: JSONObject): Event = when (o.optString("ev")) {
             sent = o.optLong("sent"),
             total = o.optLong("total"),
             error = o.optString("error"),
+            requestId = o.optString("request_id"),
         )
     )
     "incoming" -> Event.IncomingAsk(
@@ -136,6 +139,7 @@ fun parseEvent(o: JSONObject): Event = when (o.optString("ev")) {
     "urls" -> Event.UrlsReceived(o.getLong("id"), o.optJSONArray("urls").strings())
     "withdrawn" -> Event.Withdrawn(o.getLong("id"))
     "wake" -> Event.Wake
+    "resync" -> Event.Resync
     "failed" -> Event.Failed(o.getLong("id"), o.optString("reason"))
     "status" -> {
         val c = o.optJSONObject("coex")
@@ -177,10 +181,14 @@ object Cmd {
     fun wake() = JSONObject().put("cmd", "wake")
     fun answer(id: Long, accept: Boolean) =
         JSONObject().put("cmd", "answer").put("id", id).put("accept", accept)
-    fun cancel(mac: String) = JSONObject().put("cmd", "cancel").put("mac", mac)
-    fun send(mac: String, paths: List<String>, urls: List<String>) =
-        JSONObject().put("cmd", "send").put("mac", mac)
+    fun cancel(mac: String, requestId: String = "") =
+        JSONObject().put("cmd", "cancel").put("mac", mac).put("request_id", requestId)
+    fun send(mac: String, paths: List<String>, urls: List<String>, requestId: String = "") =
+        JSONObject().put("cmd", "send").put("mac", mac).put("request_id", requestId)
             .put("paths", JSONArray(paths)).put("urls", JSONArray(urls))
+    /** Requests the terminal result for a previously dispatched transfer. */
+    fun transferStatus(requestId: String) =
+        JSONObject().put("cmd", "transfer_status").put("request_id", requestId)
     fun inbox() = JSONObject().put("cmd", "inbox")
     fun status() = JSONObject().put("cmd", "reconcile")
     fun openShareSettings() = JSONObject().put("cmd", "open_share_settings")
@@ -213,3 +221,8 @@ object Ipc {
     const val EXTRA_NAME = "name"
     const val EXTRA_JSON = "json"
 }
+
+
+/** Rejects stale results from an earlier transfer to the same peer. */
+internal fun matchesTransferRequest(expected: String?, actual: String): Boolean =
+    actual.isEmpty() || expected == actual

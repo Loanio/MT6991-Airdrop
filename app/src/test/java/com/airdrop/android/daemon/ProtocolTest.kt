@@ -37,6 +37,19 @@ class ProtocolTest {
         assertFalse(odd.active)
     }
 
+    @Test fun transferResultsKeepTheirRequestIdentity() {
+        val out = (parse("""{"ev":"transfer","mac":"aa","state":"delivered","request_id":"new"}""") as Event.Transfer).out
+        assertEquals("new", out.requestId)
+        assertTrue(matchesTransferRequest("new", out.requestId))
+        assertFalse(matchesTransferRequest("old", out.requestId))
+        assertFalse(matchesTransferRequest(null, out.requestId))
+        assertTrue(matchesTransferRequest("old", ""))
+        assertEquals(Event.Resync, parse("""{"ev":"resync"}"""))
+        assertEquals("new", Cmd.transferStatus("new").getString("request_id"))
+        assertEquals("new", Cmd.send("aa", emptyList(), emptyList(), "new").getString("request_id"))
+        assertEquals("new", Cmd.cancel("aa", "new").getString("request_id"))
+    }
+
     @Test fun fractionIsBoundedAndSafeWithoutATotal() {
         assertEquals(0f, Outgoing("aa", SendState.Sending, 5, 0).fraction, 0f)
         assertEquals(1f, Outgoing("aa", SendState.Sending, 50, 10).fraction, 0f)

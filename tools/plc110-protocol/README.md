@@ -84,3 +84,8 @@ keeps clients connected when old broadcast events are skipped. The receiver
 reports bytes written to staging with the offered uncompressed size when known.
 A missing or overflowing offered size is reported as unknown. Unit tests cover
 progress timing, size accounting, and a lagging bridge client.
+
+Each Android send carries a request identifier. The service keeps the last 64
+terminal results and returns a requested result after a reconnect or event
+backlog. The frontend ignores results from older requests to the same peer.
+Cancellation is scoped to the active request.

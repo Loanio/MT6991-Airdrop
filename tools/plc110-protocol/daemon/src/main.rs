@@ -1,9 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::SocketAddrV6;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use owly_airdrop::driver::{
@@ -229,6 +230,50 @@ fn configured_channel() -> u8 {
     channel
 }
 
+/// A running send and the frontend request that owns it.
+struct ActiveSend {
+    request_id: String,
+    task: JoinHandle<()>,
+}
+
+/// An empty identifier supports older local clients.
+fn same_request(active: &str, requested: &str) -> bool {
+    requested.is_empty() || active == requested
+}
+
+/// Retains recent terminal results so a resumed frontend can reconcile its transfers.
+#[derive(Clone, Default)]
+struct CompletedTransfers(Arc<Mutex<VecDeque<(String, Value)>>>);
+
+impl CompletedTransfers {
+    /// Stores a result under its frontend request identifier, keeping the cache bounded.
+    fn remember(&self, id: &str, event: &Value) {
+        if id.is_empty() { return; }
+        let mut entries = self.0.lock().unwrap();
+        entries.retain(|(key, _)| key != id);
+        if entries.len() >= 64 { entries.pop_front(); }
+        entries.push_back((id.to_owned(), event.clone()));
+    }
+
+    /// Returns a result only for the requested transfer.
+    fn get(&self, id: &str) -> Option<Value> {
+        self.0.lock().unwrap().iter().find(|(key, _)| key == id).map(|(_, event)| event.clone())
+    }
+}
+
+/// Associates a transfer event with the frontend request that started it.
+fn transfer_event(id: &str, mut event: Value) -> Value {
+    if !id.is_empty() { event["request_id"] = json!(id); }
+    event
+}
+
+/// Retains and publishes a terminal transfer result.
+fn finish_transfer(events: &broadcast::Sender<Value>, completed: &CompletedTransfers, id: &str, event: Value) {
+    let event = transfer_event(id, event);
+    completed.remember(id, &event);
+    emit(events, event);
+}
+
 /// Reports progress at most twice per second while preserving the final byte count.
 fn report_progress(last: &mut Option<Instant>, now: Instant, sent: u64, total: u64) -> bool {
     if sent == total || last.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(500)) {
@@ -289,6 +334,8 @@ async fn serve_client(stream: UnixStream, commands: mpsc::Sender<Value>, events:
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     eprintln!("PLC110 client skipped {skipped} stale events");
+                    // Ask the frontend to reconcile terminal results by request identifier.
+                    if write.write_all(b"{\"ev\":\"resync\"}\n").await.is_err() { break; }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
@@ -548,7 +595,7 @@ enum Internal {
     ServiceLost(String),
     DiscoveryRefused(u32, MacAddr, u16),
     DiscoveryFailed(u32, MacAddr, u16),
-    Finished(String),
+    Finished(String, String),
 }
 
 fn status(active: bool, error: &str) -> Value {
@@ -682,13 +729,14 @@ fn update_endpoint_flags(endpoints: &mut HashMap<String, PeerEndpoint>, mac: Mac
 }
 
 /// Sends the selected payload using the receiver's advertised capabilities.
-async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
-                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, internal: mpsc::Sender<Internal>) {
+async fn send_file(mac: String, request_id: String, address: MacAddr, addr: SocketAddrV6, radio_peers: watch::Receiver<Vec<PeerInfo>>,
+                   flags: u32, payload: Payload, events: broadcast::Sender<Value>, completed: CompletedTransfers, internal: mpsc::Sender<Internal>) {
     eprintln!("PLC110 send started");
     eprintln!("PLC110 send target {mac} -> {addr}");
     let (tx, mut rx) = mpsc::unbounded_channel();
     let progress_events = events.clone();
     let progress_mac = mac.clone();
+    let progress_id = request_id.clone();
     let progress = tokio::spawn(async move {
         let mut last_report = None;
         while let Some(event) = rx.recv().await {
@@ -702,7 +750,7 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
                     ("sending", p.sent, p.total)
                 }
             };
-            emit(&progress_events, json!({"ev":"transfer","mac":progress_mac,"state":state,"sent":sent,"total":total}));
+            emit(&progress_events, transfer_event(&progress_id, json!({"ev":"transfer","mac":progress_mac,"state":state,"sent":sent,"total":total})));
         }
     });
     let ready = tokio::time::timeout(Duration::from_secs(15), wait_for_peer(radio_peers, address))
@@ -730,8 +778,8 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
         Err(error) => ("failed", error.to_string()),
     };
     eprintln!("PLC110 send {state}: {error}");
-    emit(&events, json!({"ev":"transfer","mac":mac,"state":state,"error":error}));
-    let _ = internal.send(Internal::Finished(mac)).await;
+    finish_transfer(&events, &completed, &request_id, json!({"ev":"transfer","mac":mac,"state":state,"error":error}));
+    let _ = internal.send(Internal::Finished(mac, request_id)).await;
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -741,6 +789,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (commands_tx, mut commands) = mpsc::channel(32);
     let (internal_tx, mut internal) = mpsc::channel(128);
     let (events, _) = broadcast::channel(256);
+    let completed = CompletedTransfers::default();
     let mut session: Option<Session> = None;
     let mut pending: HashMap<u64, Request> = HashMap::new();
     let mut receiving: HashSet<u64> = HashSet::new();
@@ -752,7 +801,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut refused: HashMap<(MacAddr, u16), Instant> = HashMap::new();
     let mut discovery_in_flight: HashMap<(MacAddr, u16), JoinHandle<()>> = HashMap::new();
     let mut neighbors: HashMap<MacAddr, (Instant, bool)> = HashMap::new();
-    let mut sends: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let mut sends: HashMap<String, ActiveSend> = HashMap::new();
     let mut discovering = false;
     let mut scan_since: Option<Instant> = None;
     let mut scan_channel: Option<u8> = None;
@@ -774,6 +823,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             command = commands.recv() => if let Some(command) = command {
                 match command["cmd"].as_str().unwrap_or("") {
+                    "transfer_status" => if let Some(id) = command["request_id"].as_str() {
+                        if let Some(event) = completed.get(id) { emit(&events, event); }
+                    },
                     "reconcile" => emit(&events, status(session.is_some(), &error)),
                     "inbox" => emit(&events, inbox()),
                     "discover" => {
@@ -819,32 +871,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     },
                     "cancel" => if let Some(mac) = command["mac"].as_str() {
-                        if let Some(task) = sends.remove(mac) { task.abort(); }
-                        emit(&events, json!({"ev":"transfer","mac":mac,"state":"cancelled"}));
+                        let id = command["request_id"].as_str().unwrap_or("");
+                        if sends.get(mac).is_some_and(|send| !same_request(&send.request_id, id)) { continue; }
+                        if let Some(send) = sends.remove(mac) { send.task.abort(); }
+                        finish_transfer(&events, &completed, id, json!({"ev":"transfer","mac":mac,"state":"cancelled"}));
                     },
                     "send" => if let Some(mac) = command["mac"].as_str() {
+                        let request_id = command["request_id"].as_str().filter(|id| id.len() <= 64).unwrap_or("").to_owned();
                         let address = match mac.parse::<MacAddr>() {
                             Ok(address) => address,
                             Err(error) => {
                                 eprintln!("PLC110 send rejected mac={mac}: invalid MAC address: {error}");
-                                emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Invalid target MAC address"}));
+                                finish_transfer(&events, &completed, &request_id, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Invalid target MAC address"}));
                                 continue;
                             }
                         };
                         let Some((index, radio_peers)) = session.as_ref().map(|s| (s.native.index, s.peers.clone())) else {
                             eprintln!("PLC110 send rejected mac={mac}: session is not active");
-                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Transfer session is not active"}));
+                            finish_transfer(&events, &completed, &request_id, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Transfer session is not active"}));
                             continue;
                         };
-                        if sends.contains_key(mac) {
+                        if let Some(active) = sends.get(mac) {
+                            if !request_id.is_empty() && active.request_id == request_id { continue; }
                             eprintln!("PLC110 send busy mac={mac}: transfer already in progress");
+                            finish_transfer(&events, &completed, &request_id, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Transfer already in progress"}));
                             continue;
                         }
                         let payload = match valid_payload(&command) {
                             Ok(payload) => payload,
                             Err(reason) => {
                                 eprintln!("PLC110 send rejected mac={mac}: invalid payload: {reason}");
-                                emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":format!("Invalid transfer payload: {reason}")}));
+                                finish_transfer(&events, &completed, &request_id, json!({"ev":"transfer","mac":mac,"state":"failed","error":format!("Invalid transfer payload: {reason}")}));
                                 continue;
                             }
                         };
@@ -853,7 +910,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .filter(|(_, seen)| endpoint_current(*seen, Instant::now())) else {
                             eprintln!("PLC110 send rejected mac={mac}: receiver unavailable (known_peer={} port={:?})",
                                 peers.contains_key(mac), peer_endpoints.get(mac));
-                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
+                            finish_transfer(&events, &completed, &request_id, json!({"ev":"transfer","mac":mac,"state":"failed","error":"Receiver is unavailable"}));
                             continue;
                         };
                         let port = endpoint.port;
@@ -866,11 +923,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             attempted.insert(key, Instant::now());
                         }
                         eprintln!("PLC110 reserved radio for transfer to {mac}");
-                        emit(&events, json!({"ev":"transfer","mac":mac,"state":"asking"}));
+                        emit(&events, transfer_event(&request_id, json!({"ev":"transfer","mac":mac,"state":"asking"})));
                         let flags = endpoint.flags.unwrap_or(0);
-                        let task = tokio::spawn(send_file(mac.to_string(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
-                            radio_peers, flags, payload, events.clone(), internal_tx.clone()));
-                        sends.insert(mac.to_string(), task);
+                        let task = tokio::spawn(send_file(mac.to_string(), request_id.clone(), address, SocketAddrV6::new(address.link_local(), port, 0, index),
+                            radio_peers, flags, payload, events.clone(), completed.clone(), internal_tx.clone()));
+                        sends.insert(mac.to_string(), ActiveSend { request_id, task });
                     },
                     _ => {}
                 }
@@ -959,7 +1016,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Some(Internal::ServiceLost(instance)) => { services.remove(&instance); }
-                Some(Internal::Finished(mac)) => { sends.remove(&mac); }
+                Some(Internal::Finished(mac, id)) => {
+                    if sends.get(&mac).is_some_and(|send| send.request_id == id) { sends.remove(&mac); }
+                }
                 _ => {}
             },
             _ = tick.tick() => {
@@ -986,7 +1045,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 } else if !wanted {
                     if let Some(s) = session.take() {
-                        for (_, task) in sends.drain() { task.abort(); }
+                        for (mac, send) in sends.drain() {
+                            send.task.abort();
+                            finish_transfer(&events, &completed, &send.request_id,
+                                json!({"ev":"transfer","mac":mac,"state":"cancelled"}));
+                        }
                         for (_, task) in discovery_in_flight.drain() { task.abort(); }
                         pending.clear();
                         receiving.clear();
@@ -1012,9 +1075,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if cellular_failed || s.native.failed().borrow().is_some() {
                         let reason = if cellular_failed { "Cellular transport unavailable" } else { "Radio stopped" };
                         for (_, task) in discovery_in_flight.drain() { task.abort(); }
-                        for (mac, task) in sends.drain() {
-                            task.abort();
-                            emit(&events, json!({"ev":"transfer","mac":mac,"state":"failed","error":reason}));
+                        for (mac, send) in sends.drain() {
+                            send.task.abort();
+                            finish_transfer(&events, &completed, &send.request_id,
+                                json!({"ev":"transfer","mac":mac,"state":"failed","error":reason}));
                         }
                         peers.clear();
                         peer_endpoints.clear();
@@ -1164,6 +1228,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// An old cancellation cannot stop a newer send to the same peer.
+    #[test]
+    fn matches_only_the_active_request() {
+        assert!(super::same_request("new", "new"));
+        assert!(!super::same_request("new", "old"));
+        assert!(super::same_request("new", ""));
+    }
+
+    /// Retains only the most recent results and keeps requests independent.
+    #[test]
+    fn caches_terminal_results_by_request() {
+        let completed = super::CompletedTransfers::default();
+        let event = super::transfer_event("first", serde_json::json!({"state":"delivered"}));
+        completed.remember("", &event);
+        assert!(completed.get("").is_none());
+        completed.remember("first", &event);
+        assert_eq!(completed.get("first").unwrap()["request_id"], "first");
+        assert!(completed.get("other").is_none());
+        for i in 0..64 { completed.remember(&i.to_string(), &event); }
+        assert!(completed.get("first").is_none());
+        completed.remember("63", &serde_json::json!({"state":"cancelled"}));
+        assert_eq!(completed.get("63").unwrap()["state"], "cancelled");
+    }
+
     /// Checks that progress is bounded and the final count is always reported.
     #[test]
     fn reports_progress_at_a_bounded_rate() {

@@ -125,6 +125,7 @@ async fn exercise_native_sender(accept: bool) {
     let server = tokio::spawn(receiver.run());
     let client = std::thread::spawn(move || native_sender(address, accept));
 
+    let mut last_progress = 0;
     let received = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match events.recv().await.expect("receiver remains available") {
@@ -149,7 +150,15 @@ async fn exercise_native_sender(accept: bool) {
                         return None;
                     }
                 }
-                ReceiverEvent::Received { paths, .. } => return Some(paths),
+                ReceiverEvent::Progress { received, total, .. } => {
+                    assert_eq!(total, 65_536);
+                    assert!(received >= last_progress && received <= total);
+                    last_progress = received;
+                }
+                ReceiverEvent::Received { paths, .. } => {
+                    assert!(last_progress > 0);
+                    return Some(paths);
+                }
                 ReceiverEvent::Failed { reason, .. } => panic!("receiver failed: {reason}"),
                 other => panic!("unexpected receiver event: {other:?}"),
             }

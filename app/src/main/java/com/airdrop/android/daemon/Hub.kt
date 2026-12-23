@@ -427,6 +427,8 @@ object Hub {
     private class SendWatch(
         @Volatile var lastEventAt: Long, @Volatile var acked: Boolean = false,
         val preparation: SendPreparation = SendPreparation(),
+        val requestId: String = UUID.randomUUID().toString(),
+        var queried: Boolean = false,
     )
     private val sendWatches = ConcurrentHashMap<String, SendWatch>()
 
@@ -450,7 +452,13 @@ object Hub {
             when (Watchdog.sendTimeout(cur.state, w.acked, now - w.lastEventAt)) {
                 Watchdog.SendTimeout.NoResponse -> failSend(mac, ctx.getString(R.string.err_send_noresponse))
                 Watchdog.SendTimeout.NoAnswer -> failSend(mac, ctx.getString(R.string.err_no_answer))
-                Watchdog.SendTimeout.Stalled -> failSend(mac, ctx.getString(R.string.err_stalled))
+                Watchdog.SendTimeout.Stalled -> {
+                    if (RadioInstaller.isPlc110() && !w.queried) {
+                        w.queried = true
+                        w.lastEventAt = now
+                        client.send(Cmd.transferStatus(w.requestId))
+                    } else failSend(mac, ctx.getString(R.string.err_stalled))
+                }
                 null -> Unit
             }
         }
@@ -496,7 +504,10 @@ object Hub {
         askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
         stopSendDiscovery(mac)
         stagedOutgoing.remove(mac)?.deleteRecursively()
-        _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = why)) }
+        _outgoing.update {
+            val previous = it[mac] ?: Outgoing(mac, SendState.Failed)
+            it + (mac to previous.copy(state = SendState.Failed, error = why))
+        }
         updateFastSendMarker()
     }
 
@@ -719,9 +730,10 @@ object Hub {
     @Synchronized fun cancel(mac: String) {
         sendWatches.remove(mac)?.preparation?.cancel()
         stopSendDiscovery(mac)
-        askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
+        if (RadioInstaller.isPlc110()) client.send(Cmd.cancel(mac, _outgoing.value[mac]?.requestId.orEmpty()))
+        else askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
         cancelledAt[mac] = System.currentTimeMillis()
-        _outgoing.update { m -> if (m[mac]?.active == true) m + (mac to Outgoing(mac, SendState.Cancelled)) else m }
+        _outgoing.update { m -> if (m[mac]?.active == true) m + (mac to m.getValue(mac).copy(state = SendState.Cancelled)) else m }
         stagedOutgoing.remove(mac)?.deleteRecursively()
         updateFastSendMarker()
     }
@@ -752,9 +764,9 @@ object Hub {
                 mime = uris.lastOrNull()?.let { u -> runCatching { ctx.contentResolver.getType(u) }.getOrNull() },
             ))
         }
-        _outgoing.update { it + (mac to Outgoing(mac, SendState.Asking)) }
-        startSendDiscovery(mac)
         val watch = SendWatch(0L)
+        _outgoing.update { it + (mac to Outgoing(mac, SendState.Asking, requestId = watch.requestId)) }
+        startSendDiscovery(mac)
         sendWatches[mac] = watch
         dispatchSend(mac, uris, t, watch)
     }
@@ -807,7 +819,7 @@ object Hub {
                     val published = watch.preparation.dispatch(System.currentTimeMillis()) {
                         watch.lastEventAt = watch.preparation.dispatchedAt!!
                         stagedOutgoing.put(mac, box)?.deleteRecursively()
-                        if (RadioInstaller.isPlc110()) client.send(Cmd.send(mac, stagedFiles, listOfNotNull(directUrl)))
+                        if (RadioInstaller.isPlc110()) client.send(Cmd.send(mac, stagedFiles, listOfNotNull(directUrl), watch.requestId))
                         else askModule(i)
                     }
                     if (!published) box.deleteRecursively()
@@ -851,12 +863,22 @@ object Hub {
 
     @Volatile private var linkGeneration = 0
 
+    /** Recovers terminal results that may have arrived while the app was suspended. */
+    private fun requestTransferResults() {
+        if (!RadioInstaller.isPlc110()) return
+        _outgoing.value.values.asSequence()
+            .filter { it.requestId.isNotEmpty() && (it.active || it.state == SendState.Failed) }
+            .take(64)
+            .forEach { client.send(Cmd.transferStatus(it.requestId)) }
+    }
+
     private fun onConnected(up: Boolean) {
         val generation = ++linkGeneration // only the reader thread calls this
         if (up) {
             _connected.value = true
             lastSeenAt = System.currentTimeMillis()
             markRadioInstalled()
+            requestTransferResults()
             pushPolicy()
             if (_discovering.value) askDiscover(true)
         } else policyScope.launch {
@@ -953,14 +975,22 @@ object Hub {
                 _peers.value = e.peers
             }
             is Event.Transfer -> synchronized(this) {
-                if (cancelledAt.containsKey(e.out.mac) && !sendWatches.containsKey(e.out.mac)) return
-                if (sendWatches[e.out.mac]?.preparation?.dispatchedAt == null && sendWatches.containsKey(e.out.mac)) return
-                sendWatches[e.out.mac]?.let { w -> w.lastEventAt = System.currentTimeMillis(); w.acked = true }
                 val before = _outgoing.value[e.out.mac]
+                if (!matchesTransferRequest(before?.requestId, e.out.requestId)) return
+                if (before?.state == SendState.Cancelled && e.out.state != SendState.Cancelled) return
+                if (cancelledAt.containsKey(e.out.mac) && !sendWatches.containsKey(e.out.mac)) {
+                    val recovered = before?.state == SendState.Failed &&
+                        e.out.requestId.isNotEmpty() && e.out.requestId == before?.requestId && !e.out.active
+                    if (!recovered) return
+                }
+                if (sendWatches[e.out.mac]?.preparation?.dispatchedAt == null && sendWatches.containsKey(e.out.mac)) return
+                sendWatches[e.out.mac]?.let { w ->
+                    w.lastEventAt = System.currentTimeMillis(); w.acked = true; w.queried = false
+                }
                 if (before != null && !before.active && e.out.state == SendState.Asking) return
                 val now = System.currentTimeMillis()
                 if (e.out.active && now - (cancelledAt[e.out.mac] ?: 0L) < 4_000L) return
-                var out = e.out
+                var out = if (e.out.requestId.isEmpty()) e.out.copy(requestId = before?.requestId.orEmpty()) else e.out
                 if (out.state == SendState.Sending) {
                     // The same progress arrives from the socket and from the module with different byte
                     // counts; taking both makes the bar jump back and forth.
@@ -1061,6 +1091,7 @@ object Hub {
                 }
                 Notifier.cancelAsk(e.id)
             }
+            Event.Resync -> requestTransferResults()
             is Event.Status -> {
                 _status.value = e
                 if (!RadioInstaller.isPlc110()) keepMode(e)
