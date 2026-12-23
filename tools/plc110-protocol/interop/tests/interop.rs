@@ -85,6 +85,7 @@ async fn opa_to_owly(dvzip_enabled: bool) {
     let server = tokio::spawn(receiver.run());
     let client = tokio::task::spawn_blocking(move || opa_send(address, dvzip_enabled));
     let paths = tokio::time::timeout(DEADLINE, async {
+        let mut last_progress = 0;
         loop {
             match events.recv().await.expect("receiver remains available") {
                 ReceiverEvent::Discovered { .. } => {}
@@ -95,7 +96,15 @@ async fn opa_to_owly(dvzip_enabled: bool) {
                     assert_eq!(files[0].size, Some(contents().len() as u64));
                     request.accept();
                 }
-                ReceiverEvent::Received { paths, .. } => break paths,
+                ReceiverEvent::Progress { received, total, .. } => {
+                    assert_eq!(total, contents().len() as u64);
+                    assert!(received >= last_progress && received <= total);
+                    last_progress = received;
+                }
+                ReceiverEvent::Received { paths, .. } => {
+                    assert!(last_progress > 0);
+                    break paths;
+                }
                 ReceiverEvent::Failed { reason, .. } => panic!("receive failed: {reason}"),
                 other => panic!("unexpected event: {other:?}"),
             }
