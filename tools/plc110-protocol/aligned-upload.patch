@@ -101,13 +101,14 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
          if let Some(deadline) = next_write {
              sleep_until(deadline).await;
          }
-@@ -605,6 +650,17 @@
+@@ -605,6 +650,18 @@
      use super::*;
      use tokio::io::AsyncReadExt;
  
-+    /// Verifies TLS record alignment and fallback bounds.
++    /// Verifies eight-segment TLS record sizing and fallback bounds.
 +    #[test]
-+    fn aligns_records_to_two_segments() {
++    fn bounds_eight_segment_tls_records() {
++        assert_eq!(UPLOAD_BLOCK, 16 << 10);
 +        assert_eq!(record_block(1332, Some(TLS12_GCM_OVERHEAD)), 10627);
 +        assert_eq!(record_block(600, Some(TLS12_GCM_OVERHEAD)), 4771);
 +        assert_eq!(record_block(1332, None), UPLOAD_BLOCK);

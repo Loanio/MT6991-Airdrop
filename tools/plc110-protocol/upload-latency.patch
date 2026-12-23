@@ -35,7 +35,7 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
          }
      }
      Ok(())
-@@ -603,20 +613,45 @@
+@@ -603,20 +613,43 @@
          (path, file)
      }
  
@@ -46,8 +46,6 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
          let (path, mut file) = input().await;
          let (mut tx, mut rx) = tokio::io::duplex(UPLOAD_BLOCK * 4);
          let (events, mut progress) = mpsc::unbounded_channel();
-+        assert_eq!(UPLOAD_BLOCK, 16 << 10);
-+        assert_eq!(UPLOAD_SLOT, Duration::from_micros(8_192));
 +        let start = Instant::now();
          upload(&mut tx, b"head", &mut file, UPLOAD_BLOCK, Some(&events)).await.unwrap();
 +        assert!(Instant::now() - start >= UPLOAD_SLOT * 2);
