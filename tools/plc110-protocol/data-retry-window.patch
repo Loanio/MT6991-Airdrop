@@ -1,0 +1,135 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -57,6 +57,9 @@
+ /// Delay before retrying unacknowledged TCP data on the radio.
+ #[cfg(feature = "plc110-data-probe")]
+ const DATA_RETRY_START_US: u64 = 100_000;
++/// Number of retries that may use a recently observed peer activity window.
++#[cfg(feature = "plc110-data-probe")]
++const PHASE_AWARE_DATA_RETRIES: u64 = 2;
+ /// Allows a reordered segment to arrive before the first SACK-triggered retry.
+ #[cfg(feature = "plc110-data-probe")]
+ const DATA_SACK_GRACE_US: u64 = 20_000;
+@@ -395,6 +398,21 @@
+             (end.wrapping_sub(start) as i32) > 0 && (start.wrapping_sub(span.end) as i32) >= 0)
+ }
+ 
++/// Applies a learned activity window to a bounded number of data retries.
++///
++/// @param wait The delay already required by the radio and retry schedule.
++/// @param window The delay until the peer's next observed activity window.
++/// @param attempts The number of retries already sent.
++/// @return The earliest permitted retry delay.
++#[cfg(feature = "plc110-data-probe")]
++fn data_window_wait(wait: u64, window: Option<u64>, attempts: u64) -> u64 {
++    if attempts < PHASE_AWARE_DATA_RETRIES {
++        wait.max(window.unwrap_or(0))
++    } else {
++        wait
++    }
++}
++
+ /// A transmitted frame awaiting a cumulative TCP acknowledgement.
+ #[cfg(feature = "plc110-data-probe")]
+ struct PendingData {
+@@ -425,6 +443,14 @@
+             self.ready = self.ready.min(received.plus(DATA_SACK_GRACE_US));
+         }
+         true
++    }
++
++    /// Records a data retry without using the high-frequency SYN sweep.
++    ///
++    /// @param now The time the retry was injected.
++    fn mark_retried(&mut self, now: Time) {
++        self.attempts += 1;
++        self.ready = now.plus(DATA_RETRY_START_US);
+     }
+ 
+     /// Updates a kernel retransmission while retaining the radio sweep schedule.
+@@ -979,14 +1005,8 @@
+                     acknowledge_tcp_data(&mut frame, true);
+                     match self.send_unicast(frame, now) {
+                         Ok(()) => {
+-                            pending.attempts += 1;
++                            pending.mark_retried(now);
+                             self.tx.copies += 1;
+-                            let delay = if pending.attempts < u64::from(SYN_SWEEP_COPIES) {
+-                                SYN_SWEEP_INTERVAL_US
+-                            } else {
+-                                DATA_RETRY_START_US
+-                            };
+-                            pending.ready = now.plus(delay);
+                         }
+                         Err(_) => { self.full = true; self.tx.again += 1; }
+                     }
+@@ -1078,17 +1098,19 @@
+         Some(wait)
+     }
+ 
+-    /// Schedules a pending TCP retry without constraining its sweep to a learned window.
++    /// Schedules a data retry using recent peer windows for the first attempts.
+     ///
+-    /// The peer's transmit phase can change before a missing segment is received.
+-    /// Keep peer validity, pacing and advertised slot checks while sweeping.
++    /// Later attempts can explore other phases if the peer's schedule changed.
+     ///
+     /// @param pending The TCP frame awaiting acknowledgement.
+-    /// @param now The current time.
++    /// @param now The current driver time.
+     /// @return The delay in microseconds, or None if the peer has left.
+     #[cfg(feature = "plc110-data-probe")]
+     fn data_retry_wait(&self, pending: &PendingData, now: Time) -> Option<u64> {
+-        transmission_wait(now, pending.ready, self.next_unicast, self.node.send_wait(pending.frame.to, now))
++        let wait = transmission_wait(now, pending.ready, self.next_unicast,
++            self.node.send_wait(pending.frame.to, now))?;
++        let window = self.peer_windows.get(&pending.frame.to).and_then(|windows| windows.wait(now));
++        Some(data_window_wait(wait, window, pending.attempts))
+     }
+ 
+     /// Finds a TCP frame whose acknowledgement has not arrived.
+@@ -1350,6 +1372,31 @@
+         assert_eq!(pending.created, Time(100));
+         assert_eq!(pending.frame_at, Time(350));
+         assert_eq!(pending.attempts, 17);
++    }
++
++    /// Verifies data retries use observed windows before exploring other phases.
++    #[cfg(feature = "plc110-data-probe")]
++    #[test]
++    fn data_retries_use_bounded_window_waits() {
++        assert_eq!(data_window_wait(10, Some(30), 0), 30);
++        assert_eq!(data_window_wait(40, Some(30), 1), 40);
++        assert_eq!(data_window_wait(10, None, 1), 10);
++        assert_eq!(data_window_wait(10, Some(30), PHASE_AWARE_DATA_RETRIES), 10);
++
++        let src = MacAddr([2, 0, 0, 0, 0, 1]);
++        let dst = MacAddr([2, 0, 0, 0, 0, 2]);
++        let key = SynKey { local: src, remote: dst, local_port: 1, remote_port: 2, sequence: 3 };
++        let frame = Frame { bytes: alloc::vec![1], to: dst, rate: crate::TxRate::BASIC, no_ack: false };
++        let mut pending = PendingData {
++            span: DataSpan { key, end: 4 }, frame, ready: Time(0), created: Time(0),
++            frame_at: Time(0), attempts: 0, sack_gap: false,
++        };
++        pending.mark_retried(Time(100));
++        assert_eq!(pending.attempts, 1);
++        assert_eq!(pending.ready, Time(100 + DATA_RETRY_START_US));
++        pending.mark_retried(Time(200));
++        assert_eq!(pending.attempts, 2);
++        assert_eq!(pending.ready, Time(200 + DATA_RETRY_START_US));
+     }
+ 
+     /// Allows each SACK-confirmed gap one retry while retaining ordinary flow ordering.
+diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/driver/sender.rs
+--- a/crates/owly-airdrop/src/driver/sender.rs
++++ b/crates/owly-airdrop/src/driver/sender.rs
+@@ -307,7 +307,7 @@
+ 
+ /// Fallback block size when record overhead or the TCP MSS is unavailable.
+ const UPLOAD_BLOCK: usize = 2 << 10;
+-/// Minimum spacing between upload writes, half an AWDL period.
++/// Minimum spacing between upload writes, half an AWDL availability window.
+ const UPLOAD_SLOT: std::time::Duration = std::time::Duration::from_micros(8_192);
+ /// TLS 1.2 AES-GCM record header, explicit nonce, and authentication tag.
+ const TLS12_GCM_OVERHEAD: usize = 5 + 8 + 16;

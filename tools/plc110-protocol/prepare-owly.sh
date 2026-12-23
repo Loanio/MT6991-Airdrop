@@ -127,3 +127,7 @@ git -C "$destination" apply "$here/rate-pacing.patch"
 # @brief Align TLS upload records and pace bulk traffic independently of requested PHY rates.
 git -C "$destination" apply --check "$here/aligned-upload.patch"
 git -C "$destination" apply "$here/aligned-upload.patch"
+
+# @brief Pace TCP data retries separately from the SYN sweep.
+git -C "$destination" apply --check "$here/data-retry-window.patch"
+git -C "$destination" apply "$here/data-retry-window.patch"
