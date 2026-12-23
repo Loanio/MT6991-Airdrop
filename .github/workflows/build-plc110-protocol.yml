@@ -2,7 +2,7 @@ name: Build PLC110 protocol and APK
 on:
   workflow_dispatch:
   push:
-    branches: ["codex/plc110-tx-peer-20261219", main]
+    branches: ["codex/plc110-tx-peer-20261219", "codex/plc110-wonder-unicast-20261223", main]
     paths:
       - "tools/plc110-protocol/**"
       - "kernel/patches/**"

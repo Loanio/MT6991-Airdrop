@@ -28,6 +28,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
+mod monitor_health;
+use monitor_health::MonitorHealth;
+
 const STATE: &str = "/data/adb/owly/plc110-state";
 const ENABLED: &str = "/data/adb/owly/plc110-enabled";
 const APP_UID: &str = "/data/adb/owly/plc110-app-uid";
@@ -35,6 +38,12 @@ const INBOX: &str = "/storage/emulated/0/Download/Owly";
 const OUTGOING: &str = "/data/user/0/com.owly.android/cache/outgoing";
 const SESSION_SCRIPT: &str = "/data/adb/o13/bin/plc110-session.sh";
 const SOCKET: &[u8] = b"owly-android";
+/// Reads the current WonderTap interface state without changing the device.
+fn monitor_is_up() -> bool {
+    std::fs::read_to_string("/sys/class/net/wondertap0/operstate")
+        .is_ok_and(|state| state.trim() == "up")
+}
+
 /// Formats the SHA-256 fingerprint of the certificate used by the AirDrop listener.
 fn certificate_fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect()
@@ -815,6 +824,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut retry_after = Instant::now();
     let mut radio_gate = RadioStartGate::default();
     let mut cellular_guard = CellularGuard::default();
+    let mut monitor_health = MonitorHealth::default();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
@@ -1071,11 +1081,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut switch_to = None;
                 if !wanted {
                     cellular_guard = CellularGuard::default();
+                    monitor_health = MonitorHealth::default();
+                }
+                if session.is_none() {
+                    monitor_health.clear_observation();
                 }
                 let cellular_failed = session.is_some() && cellular_guard.failed().await;
+                let monitor_failed = session.is_some() &&
+                    monitor_health.observe(monitor_is_up(), Instant::now());
                 if let Some(s) = session.as_ref() {
-                    if cellular_failed || s.native.failed().borrow().is_some() {
-                        let reason = if cellular_failed { "Cellular transport unavailable" } else { "Radio stopped" };
+                    let native_failed = s.native.failed().borrow().is_some();
+                    if cellular_failed || native_failed || monitor_failed {
+                        let reason = if cellular_failed { "Cellular transport unavailable" }
+                            else if native_failed { "Radio stopped" }
+                            else { "WonderTap interface went down" };
+                        let recover_monitor = monitor_failed && !cellular_failed && !native_failed &&
+                            monitor_health.allow_recovery(Instant::now());
                         for (_, task) in discovery_in_flight.drain() { task.abort(); }
                         for (mac, send) in sends.drain() {
                             send.task.abort();
@@ -1091,7 +1112,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         attempted.clear();
                         if let Some(s) = session.take() { s.stop(); }
                         neighbors.clear();
-                        radio_gate.block();
+                        if recover_monitor {
+                            // Recover discovery without replaying the failed transfer.
+                            retry_after = Instant::now() + Duration::from_secs(5);
+                            eprintln!("PLC110 monitor down; restarting session after cooldown");
+                        } else {
+                            radio_gate.block();
+                        }
                         error = reason.into();
                         emit(&events, status(false, &error));
                         continue;

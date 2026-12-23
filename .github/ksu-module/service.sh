@@ -48,7 +48,7 @@ if [ -f "$PENDING" ]; then
     . "$MODDIR/plc110-boot-health.sh"
     boot_confirmed() {
         [ "$(getprop sys.boot_completed)" = 1 ] &&
-            [ -n "$(getprop gsm.version.baseband)" ] && [ -d /sys/class/net/wlan0 ] &&
+            [ -n "$(getprop gsm.version.baseband)" ] && plc110_wlan_ready /sys/class/net/wlan0 &&
             plc110_cellular_ready
     }
     if ! plc110_wait_for_stable_boot boot_confirmed || ! rm -f "$PENDING"; then

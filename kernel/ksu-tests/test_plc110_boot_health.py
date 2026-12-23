@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,6 +44,33 @@ plc110_cellular_ready
 '''
         return subprocess.run(["sh", "-c", script, "sh", str(HEALTH)], env=env,
                               capture_output=True, text=True, check=False).returncode == 0
+
+    def test_wlan_ready(self):
+        """Require an up interface when Wi-Fi is enabled."""
+        script = r'''
+settings() { printf '%s\n' "$WIFI_ON"; }
+. "$1"
+plc110_wlan_ready "$2"
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            flags = Path(directory) / "flags"
+            for value, wifi, ready in (
+                ("0x1203", "1", True), ("0x1002", "1", False),
+                ("0x1002", "2", False), ("0x1002", "0", True),
+                ("0x1002", "3", True), ("invalid", "1", False),
+                ("0x1003", "", False), ("", "0", False),
+            ):
+                with self.subTest(flags=value, wifi=wifi):
+                    flags.write_text(value)
+                    result = subprocess.run(
+                        ["sh", "-c", script, "sh", str(HEALTH), directory],
+                        env=dict(os.environ, WIFI_ON=wifi), capture_output=True, check=False,
+                    )
+                    self.assertEqual(result.returncode == 0, ready)
+            flags.unlink()
+            result = subprocess.run(["sh", "-c", script, "sh", str(HEALTH), directory],
+                                    env=dict(os.environ, WIFI_ON="0"), capture_output=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
 
     def test_stable_boot_window(self):
         """Require consecutive readiness checks and stop after a bounded wait."""

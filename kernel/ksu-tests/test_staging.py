@@ -33,6 +33,7 @@ class ProviderStagingTests(unittest.TestCase):
         self.symbols.write_text("0 T stock_provider\n")
         self.wlan = self.root / "wlan0"
         self.wlan.mkdir()
+        (self.wlan / "flags").write_text("0x1003")
         self.properties = {}
         (self.module / "plc110-ksu-hot-cleanup.sh").write_text(
             (MODULE / "plc110-ksu-hot-cleanup.sh").read_text().replace("/data/adb/modules_update", str(self.module.parent))
@@ -168,23 +169,32 @@ class ProviderStagingTests(unittest.TestCase):
             'esac\n'
         )
         getprop.chmod(0o755)
+        settings = commands / "settings"
+        settings.write_text('#!/bin/sh\necho "${WIFI_ON-1}"\n')
+        settings.chmod(0o755)
         self.assertEqual(self.run_stage(commands).returncode, 0)
         pending = self.stage / "boot-pending"
         pending.write_bytes(b"")
-        for properties in ({"BOOT_COMPLETED": "0"}, {"BASEBAND": ""}, {"CCCI": "not-ready"}):
+        for properties in ({"BOOT_COMPLETED": "0"}, {"BASEBAND": ""}, {"CCCI": "not-ready"}, {"WIFI_ON": ""}):
             with self.subTest(properties=properties):
                 self.properties = properties
                 self.assertNotEqual(self.run_stage(commands).returncode, 0)
                 self.assertTrue(pending.exists())
         self.properties = {}
+        (self.wlan / "flags").write_text("0x1002")
+        self.assertNotEqual(self.run_stage(commands).returncode, 0)
+        self.assertTrue(pending.exists())
+        (self.wlan / "flags").write_text("0x1003")
         self.symbols.write_text("0 R dhd_wonder_priv\n")
         self.assertNotEqual(self.run_stage(commands).returncode, 0)
         self.assertTrue(pending.exists())
         self.symbols.write_text("0 T stock_provider\n")
+        (self.wlan / "flags").unlink()
         self.wlan.rmdir()
         self.assertNotEqual(self.run_stage(commands).returncode, 0)
         self.assertTrue(pending.exists())
         self.wlan.mkdir()
+        (self.wlan / "flags").write_text("0x1003")
         self.assertEqual(self.run_stage(commands).returncode, 0)
         self.assertFalse(pending.exists())
         self.assert_previous_unchanged()

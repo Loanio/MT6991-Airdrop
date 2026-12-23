@@ -1,5 +1,20 @@
 #!/system/bin/sh
 
+# @brief Confirm the WLAN interface when Android reports Wi-Fi enabled.
+# @param $1 WLAN sysfs directory, defaulting to wlan0.
+# @return Zero when the interface and reported Wi-Fi state agree.
+plc110_wlan_ready() {
+    wlan_dir=${1:-/sys/class/net/wlan0}
+    flags=$(cat "$wlan_dir/flags" 2>/dev/null) || return 1
+    case "$flags" in 0x*) hex=${flags#0x} ;; *) return 1 ;; esac
+    case "$hex" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+    case "$(settings get global wifi_on 2>/dev/null)" in
+        1|2) [ "$((flags & 1))" -eq 1 ] ;;
+        0|3) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # @brief Check the RIL service or the PLC110 MediaTek RIL process and CCCI state.
 # @return Zero when the radio interface is ready.
 plc110_ril_ready() {

@@ -83,9 +83,11 @@ stage_provider || plc110_abort "Could not safely stage the WLAN provider"
 # @return Abort the installation when the previous boot cannot be safely re-armed.
 if [ -f "$STAGE/boot-pending" ]; then
     rearm_ready() {
+        [ -r "$MODPATH/plc110-boot-health.sh" ] || return 1
+        . "$MODPATH/plc110-boot-health.sh"
         [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] &&
             [ -n "$(getprop gsm.version.baseband 2>/dev/null)" ] &&
-            [ -d /sys/class/net/wlan0 ] &&
+            plc110_wlan_ready /sys/class/net/wlan0 &&
             [ -r /proc/kallsyms ] &&
             [ -r "$MODPATH/plc110-boot-health.sh" ] || return 1
         # @brief Keep the pending marker while the project provider is active.
@@ -94,7 +96,6 @@ if [ -f "$STAGE/boot-pending" ]; then
         else
             [ "$?" = 1 ] || return 1
         fi
-        . "$MODPATH/plc110-boot-health.sh"
         plc110_cellular_ready
     }
     rearm_ready || plc110_abort "Previous WLAN boot is unconfirmed; complete a healthy stock boot before reinstalling"
