@@ -90,3 +90,6 @@ git -C "$destination" apply --check "$here/track-acked-data.patch"
 git -C "$destination" apply "$here/track-acked-data.patch"
 git -C "$destination" apply --check "$here/monitor-down-backoff.patch"
 git -C "$destination" apply "$here/monitor-down-backoff.patch"
+
+git -C "$destination" apply --check "$here/rx-synchronized-mif.patch"
+git -C "$destination" apply "$here/rx-synchronized-mif.patch"

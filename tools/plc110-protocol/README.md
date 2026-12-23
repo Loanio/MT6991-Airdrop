@@ -72,3 +72,5 @@ The TCP retry tracker also observes selective acknowledgements. It stops replayi
 The driver assigns MAC and AWDL data sequence numbers immediately before injection. Queued originals and retries share the same sequence space, including for multicast data.
 
 TCP data and retries are scheduled in activity windows learned from received peer frames over multiple AWDL periods. The history expires after eight periods and transmission falls back to the normal scheduler when no recent window is known. The PLC110 TCP MSS is 512.
+
+During directed IPv6 traffic, PLC110 sends a rate-limited master indication immediately after receiving a valid peer frame. The additional indication uses an observed peer activity window. Periodic advertisements continue independently. A cloud unit test covers the rate limit and rejects unknown peers and multicast traffic. Device testing is needed to establish whether this prevents peer-cache expiry during long transfers.
