@@ -220,7 +220,7 @@
                          } else {
                              retry_delay(&self.node, copy.frame.to, now)
                          };
-@@ -497,21 +582,52 @@
+@@ -497,21 +582,54 @@
                  transmission_wait(now, Time(0), self.next_unicast, node.send_wait(frame.to, now)) == Some(0));
              let Some(index) = ready else { return; };
              let (at, frame) = self.unicast.remove(index).expect("frame exists");
@@ -270,14 +270,15 @@
                              self.copies.push_back(PendingCopy {
                                  ready: now.plus(COPY_INTERVAL_US), created: now, frame, remaining,
                                  #[cfg(feature = "plc110-data-probe")]
--                                syn,
-+                                syn, data,
+                                 syn,
++                                #[cfg(feature = "plc110-data-probe")]
++                                data,
 +                                #[cfg(feature = "plc110-data-probe")]
 +                                sweep: retransmitted,
                              });
                          } else {
                              self.tx.copies_skipped += 1;
-@@ -719,6 +835,37 @@
+@@ -719,6 +837,37 @@
          assert!(syn_key(&[0u8; 2], false).is_none());
      }
  
