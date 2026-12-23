@@ -120,3 +120,6 @@ git -C "$destination" apply "$here/sack-parallel-retry.patch"
 
 git -C "$destination" apply --check "$here/bulk-rate.patch"
 git -C "$destination" apply "$here/bulk-rate.patch"
+
+git -C "$destination" apply --check "$here/rate-pacing.patch"
+git -C "$destination" apply "$here/rate-pacing.patch"

@@ -1,0 +1,133 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -43,6 +43,12 @@
+ const STATS_EVERY: Duration = Duration::from_secs(10);
+ /// Separates data injections when the PLC110 sends multiple copies.
+ const UNICAST_GAP_US: u64 = 2_000;
++/// Pacing for large TCP frames sent at 24 Mbit/s or an advertised HT rate.
++#[cfg(feature = "plc110-data-probe")]
++const BULK_FAST_GAP_US: u64 = 1_000;
++/// Pacing for large TCP frames retried at the basic rate.
++#[cfg(feature = "plc110-data-probe")]
++const BULK_BASIC_GAP_US: u64 = 1_500;
+ /// Time between copies within an observed channel visit, in microseconds.
+ const COPY_INTERVAL_US: u64 = 2_500;
+ /// Spacing for SYN copies across a complete fixed-channel visit cycle.
+@@ -299,6 +305,25 @@
+         return None;
+     }
+     Some(DataSpan { key: p.key, end: p.key.sequence.wrapping_add(p.payload) })
++}
++
++/// Chooses a conservative injection interval for the frame and its requested rate.
++///
++/// @param frame The frame about to be injected.
++/// @return The minimum interval before the next unicast injection.
++fn unicast_gap(frame: &Frame) -> u64 {
++    #[cfg(feature = "plc110-data-probe")]
++    if !frame.to.is_multicast() && data_span(&frame.bytes).is_some_and(|span|
++        span.end.wrapping_sub(span.key.sequence) >= 1000)
++    {
++        return match frame.rate {
++            crate::TxRate::Legacy(rate) if rate >= 48 => BULK_FAST_GAP_US,
++            crate::TxRate::Ht { .. } => BULK_FAST_GAP_US,
++            _ => BULK_BASIC_GAP_US,
++        };
++    }
++    let _ = frame;
++    UNICAST_GAP_US
+ }
+ 
+ /// Requests link acknowledgements and selects the rate for directed TCP data.
+@@ -877,6 +902,20 @@
+         }
+     }
+ 
++    /// Injects a unicast frame and records its next permitted send time.
++    ///
++    /// @param frame The frame to inject.
++    /// @param now The current driver time.
++    /// @return The frame on failure, or success after injection.
++    fn send_unicast(&mut self, frame: Frame, now: Time) -> Result<(), Frame> {
++        let gap = unicast_gap(&frame);
++        let result = self.air.send(frame);
++        if result.is_ok() && self.copy_count > 1 {
++            self.next_unicast = now.plus(gap);
++        }
++        result
++    }
++
+     /// Sends at most one unicast frame when its slot and pacing allow it.
+     fn flush_unicast(&mut self, now: Time) {
+         let node = &self.node;
+@@ -914,7 +953,7 @@
+                 refresh_retry_timestamp(&mut frame.bytes, now.since(copy.created));
+                 acknowledge_tcp_data(&mut frame, true);
+             }
+-            match self.air.send(frame) {
++            match self.send_unicast(frame, now) {
+                 Ok(()) => {
+                     self.tx.copies += 1;
+                     if copy.remaining > 1 {
+@@ -945,7 +984,7 @@
+                 if let Some(mut frame) = self.node.repeat_data(&pending.frame) {
+                     refresh_retry_timestamp(&mut frame.bytes, now.since(pending.frame_at));
+                     acknowledge_tcp_data(&mut frame, true);
+-                    match self.air.send(frame) {
++                    match self.send_unicast(frame, now) {
+                         Ok(()) => {
+                             pending.attempts += 1;
+                             self.tx.copies += 1;
+@@ -982,7 +1021,7 @@
+             #[cfg(feature = "plc110-data-probe")]
+             let data = tracked_data(&frame);
+             let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten();
+-            match self.air.send(frame) {
++            match self.send_unicast(frame, now) {
+                 Ok(()) => {
+                     #[cfg(feature = "plc110-data-probe")]
+                     if let Some((span, frame)) = data {
+@@ -1027,7 +1066,6 @@
+                 }
+             }
+         }
+-        if self.copy_count > 1 { self.next_unicast = now.plus(UNICAST_GAP_US); }
+     }
+ 
+     /// Finds the next transmission time, including learned peer activity windows.
+@@ -1510,6 +1548,34 @@
+ mod link_ack_tests {
+     use super::*;
+ 
++    /// Verifies rate-aware pacing and the default for control traffic.
++    #[test]
++    fn paces_bulk_frames_by_rate() {
++        let src = MacAddr([2, 0, 0, 0, 0, 1]);
++        let dst = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut ip = alloc::vec![0u8; 40 + 20 + 1000];
++        ip[0] = 0x60;
++        ip[4..6].copy_from_slice(&1020u16.to_be_bytes());
++        ip[6] = 6;
++        ip[52] = 0x50;
++        ip[53] = 0x10;
++        let mut frame = Frame {
++            bytes: frame::data_frame(src, dst, 1, 1, &ip),
++            to: dst, rate: crate::TxRate::BASIC, no_ack: false,
++        };
++        assert_eq!(unicast_gap(&frame), BULK_BASIC_GAP_US);
++        frame.rate = crate::TxRate::Legacy(48);
++        assert_eq!(unicast_gap(&frame), BULK_FAST_GAP_US);
++        frame.rate = crate::TxRate::Ht { mcs: 7, sgi: false };
++        assert_eq!(unicast_gap(&frame), BULK_FAST_GAP_US);
++        frame.to = MacAddr::BROADCAST;
++        assert_eq!(unicast_gap(&frame), UNICAST_GAP_US);
++        frame.to = dst;
++        ip[6] = 17;
++        frame.bytes = frame::data_frame(src, dst, 1, 1, &ip);
++        assert_eq!(unicast_gap(&frame), UNICAST_GAP_US);
++    }
++
+     /// Verifies the bulk rate, basic retry rate, and unchanged control traffic.
+     #[test]
+     fn bulk_data_uses_faster_rate_with_basic_retries() {

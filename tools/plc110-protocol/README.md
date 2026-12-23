@@ -101,3 +101,5 @@ PLC110 outgoing file sockets request a TCP MSS of 1344 bytes to reduce radio fra
 When SACK identifies several missing ranges in one flow, the radio permits one early retry for each confirmed gap after the existing reordering grace. Subsequent retries retain the per-flow ordering. Tests cover multiple gaps and kernel retransmission replacement.
 
 PLC110 requests HT MCS 7 when the peer advertises support. Large TCP data frames without an advertised HT rate request 24 Mbit/s, and software retries use the 12 Mbit/s basic rate. Radio captures and completed transfers are needed to verify the actual rate and throughput.
+
+Large TCP frames use a rate-aware injection interval of 1 ms at 24 Mbit/s or HT and 1.5 ms at the basic rate. Control traffic retains the 2 ms interval. Tests cover the rate and traffic type bounds.
