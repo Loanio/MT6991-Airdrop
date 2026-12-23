@@ -217,7 +217,9 @@ module_param_cb(plc110_won_bmc_fallback, &plc110_won_tx_count_ops, &plc110_won_b
 	if (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
 	    prMsduInfo->fgIs802_11) {
 		/* A station is usable only after firmware and the TX queue are ready. */
-		if (!IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr)) {
+		/* Keep discovery and small control frames on the proven BMC path. */
+		if (kalQueryPacketLength(prMsduInfo->prPacket) >= 1000 &&
+		    !IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr)) {
 			prTempStaRec = cnmGetStaRecByAddress(prAdapter,
 				prMsduInfo->ucBssIndex, prMsduInfo->aucEthDestAddr);
 			if (prTempStaRec && prTempStaRec->eStaType == STA_TYPE_WON &&
@@ -238,8 +240,9 @@ module_param_cb(plc110_won_bmc_fallback, &plc110_won_tx_count_ops, &plc110_won_b
     template_anchor = "\t/* Check the Tx descriptor template is valid */"
     template_guard = """#if CFG_SUPPORT_WONDERTAP
 	if (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
-	    prMsduInfo->fgIs802_11) {
-		/* Raw AWDL headers must be composed per frame. */
+	    prMsduInfo->fgIs802_11 &&
+	    prMsduInfo->ucStaRecIndex != STA_REC_INDEX_BMCAST) {
+		/* Raw unicast AWDL headers must be composed per frame. */
 		prMsduInfo->fgIsTXDTemplateValid = FALSE;
 		prMsduInfo->u4Option |= MSDU_OPT_NO_AGGREGATE;
 		return;
@@ -285,7 +288,7 @@ def update_wonder_peer_glue(source: str) -> str:
         raise ValueError("Unexpected Wonder data peer message")
     replacement = """#if CFG_SUPPORT_WONDERTAP
 		/* Keep sending through BMC until the asynchronous peer is ready. */
-		if (!IS_BMCAST_MAC_ADDR(hdr->addr1) &&
+		if (prSkb->len >= 1000 && !IS_BMCAST_MAC_ADDR(hdr->addr1) &&
 		    !cnmGetStaRecByAddress(prAdapter, ucBssIndex, hdr->addr1) &&
 		    atomic_cmpxchg(&plc110_won_peer_pending, 0, 1) == 0) {
 			prMsgWonTx = (struct MSG_WON_TX *)cnmMemAlloc(

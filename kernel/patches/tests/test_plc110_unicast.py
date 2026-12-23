@@ -57,8 +57,9 @@ struct kernel_param_ops { int (*get)(char *, const struct kernel_param *); };
 struct STA_RECORD { int eStaType, fgIsValid, fgIsTxAllowed, ucStaState, ucIndex; };
 struct BSS_INFO { int eCurrentOPMode; };
 struct ADAPTER { struct BSS_INFO bss; struct STA_RECORD *peer; };
-struct MSDU_INFO { int ucBssIndex, fgIs802_11, ucStaRecIndex; unsigned char aucEthDestAddr[6]; int fgIsTXDTemplateValid, u4Option; };
+struct MSDU_INFO { int ucBssIndex, fgIs802_11, ucStaRecIndex; unsigned char aucEthDestAddr[6]; int fgIsTXDTemplateValid, u4Option, prPacket; };
 #define MSDU_OPT_NO_AGGREGATE 4
+static int kalQueryPacketLength(int length) { return length; }
 static struct STA_RECORD *cnmGetStaRecByAddress(struct ADAPTER *a, int b, unsigned char *c)
 {
     (void)b; (void)c;
@@ -70,16 +71,21 @@ int main(void)
 {
     struct STA_RECORD peer = {STA_TYPE_WON, 1, 1, STA_STATE_3, 7};
     struct ADAPTER adapter = {{0}, &peer};
-    struct MSDU_INFO frame = {1, 1, 0, {2}};
+    struct MSDU_INFO frame = {1, 1, 7, {2}, 0, 0, 1200};
     qmSetTxPacketDescTemplate(&adapter, &frame);
 #if CFG_SUPPORT_WONDERTAP
     assert(!frame.fgIsTXDTemplateValid && frame.u4Option == MSDU_OPT_NO_AGGREGATE);
+    frame.ucStaRecIndex = STA_REC_INDEX_BMCAST; frame.u4Option = 0;
+    qmSetTxPacketDescTemplate(&adapter, &frame);
+    assert(frame.fgIsTXDTemplateValid && !frame.u4Option);
 #else
     assert(frame.fgIsTXDTemplateValid);
 #endif
     qmDetermineStaRecIndex(&adapter, &frame);
 #if CFG_SUPPORT_WONDERTAP
     assert(frame.ucStaRecIndex == 7);
+    frame.prPacket = 100; qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
+    frame.prPacket = 1200;
     peer.fgIsValid = 0;
     qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
     peer.fgIsValid = 1; peer.fgIsTxAllowed = 0;
@@ -129,6 +135,7 @@ netdev_tx_t wonHardStartXmit(void) {}
         result = PORT.update_wonder_peer_glue(source)
         self.assertIn("qmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE)", result)
         self.assertIn("atomic_cmpxchg(&plc110_won_peer_pending, 0, 1)", result)
+        self.assertIn("prSkb->len >= 1000", result)
         self.assertIn("prMsgWonTx->prMsduInfo = NULL", result)
         self.assertEqual(result.count("atomic_set(&plc110_won_peer_pending, 0)"), 2)
         self.assertIn("transmit();", result)
