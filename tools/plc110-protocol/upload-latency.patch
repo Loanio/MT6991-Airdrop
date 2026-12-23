@@ -49,7 +49,7 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
 +        assert_eq!(UPLOAD_BLOCK, 16 << 10);
 +        assert_eq!(UPLOAD_SLOT, Duration::from_micros(8_192));
 +        let start = Instant::now();
-         upload(&mut tx, b"head", &mut file, Some(&events)).await.unwrap();
+         upload(&mut tx, b"head", &mut file, UPLOAD_BLOCK, Some(&events)).await.unwrap();
 +        assert!(Instant::now() - start >= UPLOAD_SLOT * 2);
          let mut received = vec![0; 4 + UPLOAD_BLOCK * 3];
          rx.read_exact(&mut received).await.unwrap();
@@ -74,7 +74,7 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
 +        let mut file = tokio::fs::File::open(&path).await.unwrap();
 +        let (mut tx, _rx) = tokio::io::duplex(total + 4);
 +        let (events, mut progress) = mpsc::unbounded_channel();
-+        upload(&mut tx, b"head", &mut file, Some(&events)).await.unwrap();
++        upload(&mut tx, b"head", &mut file, UPLOAD_BLOCK, Some(&events)).await.unwrap();
 +        let mut reports = Vec::new();
 +        while let Ok(Event::Progress(p)) = progress.try_recv() { reports.push(p); }
 +        assert_eq!(reports.len(), 3);
