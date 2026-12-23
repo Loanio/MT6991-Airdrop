@@ -1,0 +1,225 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -13,6 +13,8 @@
+ //! how late they fire.
+ 
+ use std::collections::VecDeque;
++#[cfg(feature = "plc110-data-probe")]
++use std::collections::BTreeMap;
+ use std::future::Future;
+ use std::io;
+ use std::string::{String, ToString};
+@@ -54,6 +56,69 @@
+ /// Maximum time to keep a TCP frame without a cumulative acknowledgement.
+ #[cfg(feature = "plc110-data-probe")]
+ const DATA_RETRY_HOLD_US: u64 = 10_000_000;
++/// Number of bins used to learn a peer's activity within an AWDL period.
++#[cfg(feature = "plc110-data-probe")]
++const PHASE_BINS: usize = 64;
++/// Number of periods for which an observed activity window remains useful.
++#[cfg(feature = "plc110-data-probe")]
++const PHASE_HISTORY: u64 = 8;
++/// Maximum number of peers with learned activity windows.
++#[cfg(feature = "plc110-data-probe")]
++const MAX_PHASE_PEERS: usize = 64;
++
++/// Remembers the periods in which the peer sent TCP traffic in each phase bin.
++#[cfg(feature = "plc110-data-probe")]
++struct PeerWindows {
++    seen: [Option<u64>; PHASE_BINS],
++    first: Option<u64>,
++    last: Option<Time>,
++}
++
++#[cfg(feature = "plc110-data-probe")]
++impl PeerWindows {
++    /// Creates an empty activity history.
++    fn new() -> Self { Self { seen: [None; PHASE_BINS], first: None, last: None } }
++
++    /// Records the phase of a received frame.
++    ///
++    /// @param now The receive time in the driver's clock.
++    fn observe(&mut self, now: Time) {
++        let period = crate::sync::PERIOD_US;
++        if self.last.is_some_and(|last| now.since(last) > PHASE_HISTORY * period) {
++            *self = Self::new();
++        }
++        let cycle = now.0 / period;
++        let bin = ((now.0 % period) / (period / PHASE_BINS as u64)) as usize;
++        self.first.get_or_insert(cycle);
++        self.last = Some(now);
++        self.seen[bin] = Some(cycle);
++    }
++
++    /// Computes the wait until a recently observed activity window.
++    ///
++    /// @param now The current driver time.
++    /// @return None until multiple periods are observed, or after history expires.
++    fn wait(&self, now: Time) -> Option<u64> {
++        let period = crate::sync::PERIOD_US;
++        let cycle = now.0 / period;
++        let last = self.last?;
++        if now.since(last) > PHASE_HISTORY * period || last.0 / period <= self.first? { return None; }
++        let width = period / PHASE_BINS as u64;
++        let phase = now.0 % period;
++        let bin = (phase / width) as usize;
++        // Include adjacent bins to allow for receive scheduling and radio latency.
++        let active = |b: usize| [b, (b + 1) % PHASE_BINS, (b + PHASE_BINS - 1) % PHASE_BINS]
++            .into_iter().any(|i| self.seen[i].is_some_and(|c| cycle.saturating_sub(c) <= PHASE_HISTORY));
++        if active(bin) { return Some(0); }
++        for step in 1..=PHASE_BINS {
++            if active((bin + step) % PHASE_BINS) {
++                return Some(step as u64 * width - phase % width);
++            }
++        }
++        None
++    }
++}
++
+ /// Maximum number of unacknowledged data frames retained for radio retries.
+ #[cfg(feature = "plc110-data-probe")]
+ const MAX_PENDING_DATA: usize = 256;
+@@ -435,6 +500,8 @@
+                 copies: VecDeque::new(),
+                 #[cfg(feature = "plc110-data-probe")]
+                 pending_data: VecDeque::new(),
++                #[cfg(feature = "plc110-data-probe")]
++                peer_windows: BTreeMap::new(),
+                 copy_count: std::env::var("PLC110_TX_COPIES").ok()
+                     .and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4),
+                 next_unicast: Time(0),
+@@ -521,6 +588,9 @@
+     /// TCP frames retained until the peer acknowledges them.
+     #[cfg(feature = "plc110-data-probe")]
+     pending_data: VecDeque<PendingData>,
++    /// Recent TCP receive phases, grouped by peer.
++    #[cfg(feature = "plc110-data-probe")]
++    peer_windows: BTreeMap<MacAddr, PeerWindows>,
+     /// Total transmissions requested for each unicast data frame.
+     copy_count: u8,
+     /// Earliest time for the next unicast injection.
+@@ -545,6 +615,23 @@
+     }
+ 
+     fn handle(&mut self, input: Input) {
++        #[cfg(feature = "plc110-data-probe")]
++        if let Input::Frame { rx_time, bytes, .. } = &input {
++            if let Some(packet) = tcp_packet(bytes) {
++                let peer = packet.key.local;
++                if packet.key.remote == self.node.config().addr
++                    && self.node.send_wait(peer, *rx_time).is_some()
++                {
++                    if self.peer_windows.len() >= MAX_PHASE_PEERS && !self.peer_windows.contains_key(&peer) {
++                        self.peer_windows.retain(|_, w| w.last.is_some_and(|t|
++                            rx_time.since(t) <= PHASE_HISTORY * crate::sync::PERIOD_US));
++                    }
++                    if self.peer_windows.len() < MAX_PHASE_PEERS || self.peer_windows.contains_key(&peer) {
++                        self.peer_windows.entry(peer).or_insert_with(PeerWindows::new).observe(*rx_time);
++                    }
++                }
++            }
++        }
+         #[cfg(feature = "plc110-data-probe")]
+         if !self.pending_data.is_empty() {
+             if let Input::Frame { bytes, .. } = &input {
+@@ -666,7 +753,7 @@
+         if self.full || now < self.next_unicast { return; }
+ 
+         let ready_copy = self.copies.iter().position(|copy|
+-            transmission_wait(now, copy.ready, self.next_unicast, node.send_wait(copy.frame.to, now)) == Some(0));
++            self.scheduled_wait(&copy.frame, copy.ready, now) == Some(0));
+         if let Some(index) = ready_copy {
+             let mut copy = self.copies.remove(index).expect("copy exists");
+             let Some(frame) = self.node.repeat_data(&copy.frame) else {
+@@ -725,7 +812,7 @@
+             let _ = index;
+         } else {
+             let ready = self.unicast.iter().position(|(_, frame)|
+-                transmission_wait(now, Time(0), self.next_unicast, node.send_wait(frame.to, now)) == Some(0));
++                self.scheduled_wait(frame, Time(0), now) == Some(0));
+             let Some(index) = ready else { return; };
+             let (at, frame) = self.unicast.remove(index).expect("frame exists");
+             // Original frames and retries share one sequence space. Allocate at injection.
+@@ -784,6 +871,23 @@
+         if self.copy_count > 1 { self.next_unicast = now.plus(UNICAST_GAP_US); }
+     }
+ 
++    /// Finds the next transmission time, including learned peer activity windows.
++    ///
++    /// @param frame The frame to transmit.
++    /// @param ready Its earliest scheduled time.
++    /// @param now The current time.
++    /// @return The wait in microseconds, or None if the peer has left.
++    fn scheduled_wait(&self, frame: &Frame, ready: Time, now: Time) -> Option<u64> {
++        let wait = transmission_wait(now, ready, self.next_unicast, self.node.send_wait(frame.to, now))?;
++        #[cfg(feature = "plc110-data-probe")]
++        if let Some(windows) = self.peer_windows.get(&frame.to) {
++            if data_span(&frame.bytes).is_some() {
++                return Some(wait.max(windows.wait(now).unwrap_or(0)));
++            }
++        }
++        Some(wait)
++    }
++
+     /// Finds a TCP frame whose acknowledgement has not arrived.
+     ///
+     /// @param now The current time.
+@@ -791,8 +895,7 @@
+     #[cfg(feature = "plc110-data-probe")]
+     fn ready_data(&self, now: Time) -> Option<usize> {
+         data_heads(&self.pending_data).find_map(|(i, p)| {
+-            (transmission_wait(now, p.ready, self.next_unicast,
+-                    self.node.send_wait(p.frame.to, now)) == Some(0)).then_some(i)
++            (self.scheduled_wait(&p.frame, p.ready, now) == Some(0)).then_some(i)
+         })
+     }
+ 
+@@ -835,13 +938,12 @@
+         }
+         let now = self.now();
+         let originals = self.unicast.iter().map(|(_, frame)|
+-            transmission_wait(now, Time(0), self.next_unicast, self.node.send_wait(frame.to, now)).unwrap_or(0));
++            self.scheduled_wait(frame, Time(0), now).unwrap_or(0));
+         let copies = self.copies.iter().map(|copy|
+-            transmission_wait(now, copy.ready, self.next_unicast, self.node.send_wait(copy.frame.to, now)).unwrap_or(0));
++            self.scheduled_wait(&copy.frame, copy.ready, now).unwrap_or(0));
+         #[cfg(feature = "plc110-data-probe")]
+         let data = data_heads(&self.pending_data)
+-            .map(|(_, p)| transmission_wait(now, p.ready, self.next_unicast,
+-                self.node.send_wait(p.frame.to, now)).unwrap_or(0));
++            .map(|(_, p)| self.scheduled_wait(&p.frame, p.ready, now).unwrap_or(0));
+         #[cfg(not(feature = "plc110-data-probe"))]
+         let data = core::iter::empty::<u64>();
+         let wait = originals.chain(copies).chain(data).min()?;
+@@ -1006,6 +1108,24 @@
+         ip[6] = 17;
+         assert!(syn_key(&frame::data_frame(remote, local, 5, 5, &ip), true).is_none());
+         assert!(syn_key(&[0u8; 2], false).is_none());
++    }
++
++    /// Verifies learned windows, history expiry and period wrap.
++    #[cfg(feature = "plc110-data-probe")]
++    #[test]
++    fn peer_windows_require_multiple_periods() {
++        let period = crate::sync::PERIOD_US;
++        let width = period / PHASE_BINS as u64;
++        let mut windows = PeerWindows::new();
++        assert_eq!(windows.wait(Time(1)), None);
++        windows.observe(Time(width * 10 + 10));
++        assert_eq!(windows.wait(Time(period + width * 10)), None);
++        windows.observe(Time(period + width * 10 + 10));
++        assert_eq!(windows.wait(Time(period + width * 10)), Some(0));
++        assert_eq!(windows.wait(Time(period + width * 20)), Some(width * 53));
++        assert_eq!(windows.wait(Time(period * (PHASE_HISTORY + 3))), None);
++        windows.observe(Time(period * (PHASE_HISTORY + 3)));
++        assert_eq!(windows.wait(Time(period * (PHASE_HISTORY + 4))), None);
+     }
+ 
+     /// Verifies acknowledgement, overlap and flow ordering across sequence wrap.
+--- a/crates/owly-airdrop/src/driver/segment.rs
++++ b/crates/owly-airdrop/src/driver/segment.rs
+@@ -8,3 +8,3 @@
+ /// Bounds TCP segments for the PLC110 radio link.
+-const MAX_SEGMENT: u32 = 256;
++const MAX_SEGMENT: u32 = 512;
+ 
