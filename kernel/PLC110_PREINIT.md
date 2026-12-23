@@ -26,6 +26,6 @@ The service checks the pending marker in the same versioned stage as preinit. So
 
 The boot guard requires six consecutive successful checks, five seconds apart, within 24 attempts. An interrupted sequence restarts the count. This observes initial stability and cannot guarantee later modem health.
 
-### Unicast transmit candidate
+## PLC110 1.64 firmware assertion
 
-The PLC110 WLAN port requests a Wonder station for directed data and uses its WTBL entry only after firmware activation and TX permission. Broadcast and unready peers use the BMC path. The port limits each Wonder BSS to four station records and uses 20 MHz peer bandwidth. Host tests cover the selection guards and source transformations. Hardware stability and sustained transfers require device validation; the boot guard cannot guarantee firmware stability.
+The 1.64 Wonder unicast station path caused a WLAN firmware assertion and reset on PLC110. The project returns to the 1.63 BMC descriptor path and disables automatic Wonder peer creation. The reset was observed approximately 180 ms after station creation. Do not enable station creation on this firmware without a validated MTK firmware implementation.

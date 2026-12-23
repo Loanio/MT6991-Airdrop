@@ -1,0 +1,52 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -306,6 +306,16 @@
+     if !frame.to.is_multicast() && data_span(&frame.bytes).is_some() {
+         frame.no_ack = false;
+     }
++}
++
++/// Retains TCP data for software retries regardless of the link ACK policy.
++///
++/// @param frame The outgoing AWDL frame.
++/// @return The TCP range and a copy, or None for other traffic.
++#[cfg(feature = "plc110-data-probe")]
++fn tracked_data(frame: &Frame) -> Option<(DataSpan, Frame)> {
++    if frame.to.is_multicast() { return None; }
++    data_span(&frame.bytes).map(|span| (span, frame.clone()))
+ }
+ 
+ /// Checks a cumulative ACK against a data segment, including sequence wrap.
+@@ -905,9 +915,7 @@
+             #[cfg(feature = "plc110-data-probe")]
+             acknowledge_tcp_data(&mut frame);
+             #[cfg(feature = "plc110-data-probe")]
+-            let data = data_span(&frame.bytes).and_then(|span| {
+-                copy_frame(&frame).map(|frame| (span, frame))
+-            });
++            let data = tracked_data(&frame);
+             let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten();
+             match self.air.send(frame) {
+                 Ok(()) => {
+@@ -1344,14 +1352,21 @@
+         };
+         acknowledge_tcp_data(&mut frame);
+         assert!(!frame.no_ack);
++        let (span, saved) = tracked_data(&frame).expect("ACK-requested TCP must be retained");
++        assert_eq!(span.end, span.key.sequence.wrapping_add(1));
++        assert_eq!(saved.bytes, frame.bytes);
++        assert!(!saved.no_ack);
+         frame.no_ack = true;
++        assert!(tracked_data(&frame).is_some());
+         frame.to = MacAddr::BROADCAST;
+         acknowledge_tcp_data(&mut frame);
+         assert!(frame.no_ack);
++        assert!(tracked_data(&frame).is_none());
+         frame.to = dst;
+         ip[6] = 17;
+         frame.bytes = frame::data_frame(src, dst, 1, 1, &ip);
+         acknowledge_tcp_data(&mut frame);
+         assert!(frame.no_ack);
++        assert!(tracked_data(&frame).is_none());
+     }
+ }

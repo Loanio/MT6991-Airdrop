@@ -85,3 +85,8 @@ git -C "$destination" apply "$here/tcp-link-ack.patch"
 
 git -C "$destination" apply --check "$here/monitor-reconnect.patch"
 git -C "$destination" apply "$here/monitor-reconnect.patch"
+
+git -C "$destination" apply --check "$here/track-acked-data.patch"
+git -C "$destination" apply "$here/track-acked-data.patch"
+git -C "$destination" apply --check "$here/monitor-down-backoff.patch"
+git -C "$destination" apply "$here/monitor-down-backoff.patch"

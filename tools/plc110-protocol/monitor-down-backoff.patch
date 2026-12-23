@@ -1,0 +1,100 @@
+--- a/crates/owly-radio/src/native.rs
++++ b/crates/owly-radio/src/native.rs
+@@ -80,6 +80,7 @@
+                     fd: register(air)?,
+                     name: monitor_name,
+                     last_reopen: None,
++                    down_until: None,
+                     last_error_log: None,
+                     buf: vec![0; 16 * 1024],
+                     local: mac,
+@@ -116,6 +117,8 @@
+     fd: AsyncFd<OwnedFd>,
+     name: String,
+     last_reopen: Option<Instant>,
++    /// Avoids repeatedly writing while the monitor is down.
++    down_until: Option<Instant>,
+     last_error_log: Option<Instant>,
+     buf: Vec<u8>,
+     local: MacAddr,
+@@ -124,7 +127,7 @@
+ 
+ /// Whether the packet socket lost its bound network device.
+ fn monitor_disconnected(errno: i32) -> bool {
+-    matches!(errno, nix::libc::ENXIO | nix::libc::ENODEV | nix::libc::ENETDOWN)
++    matches!(errno, nix::libc::ENXIO | nix::libc::ENODEV)
+ }
+ 
+ impl Monitor {
+@@ -136,7 +139,6 @@
+         self.last_reopen = Some(Instant::now());
+         let fd = register(open(&self.name)?)?;
+         self.fd = fd;
+-        eprintln!("PLC110 reopened monitor socket on {}", self.name);
+         Ok(())
+     }
+ 
+@@ -244,6 +246,9 @@
+                     }
+                     self.stats.invalid += 1;
+                     self.stats.report();
++                }
++                Ok(Err(e)) if e.raw_os_error() == Some(nix::libc::ENETDOWN) => {
++                    tokio::time::sleep(Duration::from_millis(250)).await;
+                 }
+                 Ok(Err(e)) if e.raw_os_error().is_some_and(monitor_disconnected) => {
+                     while self.reopen().is_err() {
+@@ -262,6 +267,9 @@
+     }
+ 
+     fn send(&mut self, frame: Frame) -> Result<(), Frame> {
++        if self.down_until.is_some_and(|until| Instant::now() < until) {
++            return Err(frame);
++        }
+         let mut buf = radiotap::tx_header(frame.rate, frame.no_ack);
+         buf.extend_from_slice(&frame.bytes);
+         self.stats.report();
+@@ -279,6 +287,12 @@
+                 self.stats.busy += 1;
+                 Err(frame)
+             }
++            Err(e) if e as i32 == nix::libc::ENETDOWN => {
++                self.stats.failed += 1;
++                self.write_error(e);
++                self.down_until = Some(Instant::now() + Duration::from_millis(250));
++                Err(frame)
++            }
+             Err(e) if monitor_disconnected(e as i32) => {
+                 self.stats.failed += 1;
+                 self.write_error(e);
+@@ -517,7 +531,7 @@
+     fn only_device_errors_require_rebinding() {
+         assert!(monitor_disconnected(nix::libc::ENXIO));
+         assert!(monitor_disconnected(nix::libc::ENODEV));
+-        assert!(monitor_disconnected(nix::libc::ENETDOWN));
++        assert!(!monitor_disconnected(nix::libc::ENETDOWN));
+         assert!(!monitor_disconnected(nix::libc::ENOBUFS));
+         assert!(!monitor_disconnected(nix::libc::EINVAL));
+     }
+@@ -530,6 +544,7 @@
+             fd: register(old.into()).unwrap(),
+             name: "test-monitor".into(),
+             last_reopen: None,
++            down_until: None,
+             last_error_log: None,
+             buf: vec![0; 64],
+             local: MacAddr([0; 6]),
+@@ -552,5 +567,13 @@
+         nix::unistd::write(monitor.fd.get_ref(), b"old").unwrap();
+         assert_eq!(peer.recv(&mut buf).unwrap(), 3);
+         assert_eq!(&buf, b"old");
++        monitor.down_until = Some(Instant::now() + Duration::from_secs(1));
++        let frame = Frame {
++            bytes: vec![1, 2, 3],
++            to: MacAddr([2, 0, 0, 0, 0, 1]),
++            rate: owly_awdl::TxRate::BASIC,
++            no_ack: true,
++        };
++        assert!(monitor.send(frame).is_err());
+     }
+ }

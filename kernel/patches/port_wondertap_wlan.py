@@ -163,8 +163,8 @@ def patch_wonder_data_tx(wlan_path: Path, tx_path: Path) -> None:
     tx_path.write_bytes(tx.encode("utf-8", errors="surrogateescape"))
 
 
-def use_wonder_unicast_tx(path: Path) -> None:
-    """Select an activated Wonder station for unicast, with a BMC fallback."""
+def use_wonder_bmc_tx(path: Path) -> None:
+    """Use the Wonder BMC descriptor while preserving the 802.11 destination."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
     start = source.index("void qmDetermineStaRecIndex(")
     anchor = "\tswitch (prBssInfo->eCurrentOPMode) {"
@@ -172,124 +172,12 @@ def use_wonder_unicast_tx(path: Path) -> None:
     insert = """#if CFG_SUPPORT_WONDERTAP
 \tif (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
 \t    prMsduInfo->fgIs802_11) {
-\t\tstruct STA_RECORD *sta = NULL;
-
-\t\tif (!IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr))
-\t\t\tsta = cnmGetStaRecByAddress(prAdapter,
-\t\t\t\tprMsduInfo->ucBssIndex, prMsduInfo->aucEthDestAddr);
-\t\t/* Firmware activation must complete before using the WTBL entry. */
-\t\tif (sta && sta->eStaType == STA_TYPE_WON && sta->fgIsValid &&
-\t\t    sta->fgIsTxAllowed && sta->ucStaState == STA_STATE_3 &&
-\t\t    sta->ucWlanIndex != WTBL_RESERVED_ENTRY)
-\t\t\tprMsduInfo->ucStaRecIndex = sta->ucIndex;
-\t\telse
-\t\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
+\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
 \t\treturn;
 \t}
 #endif
 """
     source = source[:pos] + insert + source[pos:]
-    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
-
-
-def enable_wonder_peer_tx(path: Path) -> None:
-    """Queue at most one bounded peer setup while retaining BMC until activation."""
-    source = path.read_text(encoding="utf-8", errors="surrogateescape")
-    include = '#include "precomp.h"'
-    if source.count(include) != 1:
-        raise SystemExit("Unexpected Wonder include layout")
-    source = source.replace(
-        include, include + "\n#include <linux/atomic.h>\n#include <linux/jiffies.h>", 1
-    )
-    start = source.index("uint32_t wonPeerAddImpl(")
-    helpers = """/* PLC110: serialize station requests and bound shared WLAN resources. */
-static atomic_t plc110_won_peer_pending = ATOMIC_INIT(0);
-static unsigned long plc110_won_next_peer;
-
-/**
- * @brief Check whether a Wonder BSS has room for another station.
- * @param adapter WLAN adapter.
- * @param bss BSS index.
- * @return True when fewer than four Wonder stations are allocated.
- */
-static bool plc110_won_peer_slot_available(struct ADAPTER *adapter, uint8_t bss)
-{
-\tunsigned int i, count = 0;
-
-\tfor (i = 0; i < CFG_STA_REC_NUM; i++) {
-\t\tstruct STA_RECORD *sta = &adapter->arStaRec[i];
-
-\t\tif (sta->fgIsInUse && sta->ucBssIndex == bss &&
-\t\t    sta->eStaType == STA_TYPE_WON)
-\t\t\tcount++;
-\t}
-\treturn count < 4;
-}
-
-/**
- * @brief Request station creation without flooding the WLAN mailbox.
- * @param adapter WLAN adapter.
- * @param bss Wonder BSS index.
- * @param address Unicast peer address.
- */
-static void plc110_won_queue_peer(struct ADAPTER *adapter, uint8_t bss, uint8_t *address)
-{
-\tstruct MSG_WON_TX *msg;
-\tunsigned long next = READ_ONCE(plc110_won_next_peer);
-
-\tif (cnmGetStaRecByAddress(adapter, bss, address) ||
-\t    !plc110_won_peer_slot_available(adapter, bss) ||
-\t    (next && time_before(jiffies, next)) ||
-\t    atomic_cmpxchg(&plc110_won_peer_pending, 0, 1))
-\t\treturn;
-\tWRITE_ONCE(plc110_won_next_peer, jiffies + msecs_to_jiffies(100));
-\tmsg = cnmMemAlloc(adapter, RAM_TYPE_MSG, sizeof(struct MSG_WON_TX));
-\tif (!msg) {
-\t\tatomic_set(&plc110_won_peer_pending, 0);
-\t\treturn;
-\t}
-\tmsg->rMsgHdr.eMsgId = MID_WON_DATA_MGMT_TX;
-\tmsg->eIsDataMgmtFrame = WON_MSG_TX_DATA;
-\tmsg->prMsduInfo = NULL;
-\tCOPY_MAC_ADDR(msg->addr1, address);
-\tmsg->ucBssIndex = bss;
-\tmboxSendMsg(adapter, MBOX_ID_0, (struct MSG_HDR *)msg, MSG_SEND_METHOD_BUF);
-}
-
-"""
-    source = source[:start] + helpers + source[start:]
-    start = source.index("static netdev_tx_t __wonHardStartXmit(")
-    end = source.index("\nnetdev_tx_t wonHardStartXmit(", start)
-    body = source[start:end]
-    anchor = "\t\tGLUE_SET_PKT_FLAG(prSkb, ENUM_PKT_802_11);"
-    if body.count(anchor) != 1:
-        raise SystemExit("Unexpected Wonder data transmit layout")
-    insert = """\t\tif (!IS_BMCAST_MAC_ADDR(hdr->addr1))
-\t\t\tplc110_won_queue_peer(prAdapter, ucBssIndex, hdr->addr1);
-"""
-    body = body.replace(anchor, insert + anchor, 1)
-    source = source[:start] + body + source[end:]
-    start = source.index("uint32_t wonPeerAddImpl(")
-    end = source.index("\nuint32_t wonPeerAddOid(", start)
-    body = source[start:end]
-    anchor = "\tprStaRec = cnmStaRecAlloc("
-    if body.count(anchor) != 1:
-        raise SystemExit("Unexpected Wonder station allocation layout")
-    body = body.replace(anchor,
-        "\tif (!plc110_won_peer_slot_available(prAdapter, ucBssIndex))\n"
-        "\t\treturn WONDERTAP_STATUS_FAIL;\n\n" + anchor, 1)
-    source = source[:start] + body + source[end:]
-    anchor = "\t\twonPeerAdd(prAdapter, ucBssIndex, prMsgWonTx->addr1, FALSE);"
-    if source.count(anchor) != 1:
-        raise SystemExit("Unexpected Wonder peer message completion layout")
-    source = source.replace(anchor, anchor + "\n\t\tatomic_set(&plc110_won_peer_pending, 0);", 1)
-    start = source.index("uint32_t wonSetupStaRec(")
-    end = source.index("\nuint32_t wonPeerAddImpl(", start)
-    body = source[start:end]
-    if body.count("\tucPeerBW = 80;") != 1:
-        raise SystemExit("Unexpected Wonder peer bandwidth layout")
-    body = body.replace("\tucPeerBW = 80;", "\tucPeerBW = 20;", 1)
-    source = source[:start] + body + source[end:]
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 
@@ -1872,9 +1760,8 @@ def main() -> None:
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
     patch_wonder_data_tx(base_root / "common/wlan_lib.c", base_root / "nic/nic_tx.c")
-    use_wonder_unicast_tx(base_root / "nic/que_mgt.c")
+    use_wonder_bmc_tx(base_root / "nic/que_mgt.c")
     disable_wonder_peer_add(base_root / "os/linux/gl_wondertap.c")
-    enable_wonder_peer_tx(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
     preserve_wonder_regulatory_domain(base_root / "os/linux/gl_wondertap.c")
