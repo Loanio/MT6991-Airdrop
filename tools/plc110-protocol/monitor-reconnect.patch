@@ -1,0 +1,163 @@
+diff --git a/crates/owly-radio/src/native.rs b/crates/owly-radio/src/native.rs
+index 4939aa0..07bebb0 100644
+--- a/crates/owly-radio/src/native.rs
++++ b/crates/owly-radio/src/native.rs
+@@ -72,11 +72,15 @@ impl Native {
+         rtnl.set_up(index, true)?;
+ 
+         let name = tap.to_string();
++        let monitor_name = monitor.to_string();
+         let running = driver::spawn(
+             cfg,
+             move || {
+                 let monitor = Monitor {
+                     fd: register(air)?,
++                    name: monitor_name,
++                    last_reopen: None,
++                    last_error_log: None,
+                     buf: vec![0; 16 * 1024],
+                     local: mac,
+                     stats: MonitorStats::new(),
+@@ -110,11 +114,46 @@ impl Native {
+ /// The monitor interface's packet socket.
+ struct Monitor {
+     fd: AsyncFd<OwnedFd>,
++    name: String,
++    last_reopen: Option<Instant>,
++    last_error_log: Option<Instant>,
+     buf: Vec<u8>,
+     local: MacAddr,
+     stats: MonitorStats,
+ }
+ 
++/// Whether the packet socket lost its bound network device.
++fn monitor_disconnected(errno: i32) -> bool {
++    matches!(errno, nix::libc::ENXIO | nix::libc::ENODEV | nix::libc::ENETDOWN)
++}
++
++impl Monitor {
++    /// Replace the receive descriptor after the monitor is recreated.
++    fn reopen_with(&mut self, open: impl FnOnce(&str) -> io::Result<OwnedFd>) -> io::Result<()> {
++        if self.last_reopen.is_some_and(|at| at.elapsed() < Duration::from_millis(250)) {
++            return Err(io::ErrorKind::WouldBlock.into());
++        }
++        self.last_reopen = Some(Instant::now());
++        let fd = register(open(&self.name)?)?;
++        self.fd = fd;
++        eprintln!("PLC110 reopened monitor socket on {}", self.name);
++        Ok(())
++    }
++
++    /// Resolve the current interface index when opening a replacement.
++    fn reopen(&mut self) -> io::Result<()> {
++        self.reopen_with(|name| packet_socket(if_index(name)?, false))
++    }
++
++    /// Report persistent injection errors without flooding the daemon log.
++    fn write_error(&mut self, error: impl std::fmt::Display) {
++        if self.last_error_log.is_none_or(|at| at.elapsed() >= Duration::from_secs(5)) {
++            eprintln!("PLC110 monitor {} write failed: {error}", self.name);
++            self.last_error_log = Some(Instant::now());
++        }
++    }
++}
++
+ /// Classifies frames delivered to the packet socket without inspecting payloads.
+ #[derive(Debug, PartialEq, Eq)]
+ enum FrameClass {
+@@ -192,6 +231,7 @@ impl Air for Monitor {
+         loop {
+             let mut guard = self.fd.readable().await?;
+             let read = guard.try_io(|fd| Ok(nix::unistd::read(fd.get_ref(), &mut self.buf)?));
++            drop(guard);
+             match read {
+                 Ok(Ok(n)) => {
+                     if let Some(rx) = radiotap::parse(&self.buf[..n]) {
+@@ -205,6 +245,11 @@ impl Air for Monitor {
+                     self.stats.invalid += 1;
+                     self.stats.report();
+                 }
++                Ok(Err(e)) if e.raw_os_error().is_some_and(monitor_disconnected) => {
++                    while self.reopen().is_err() {
++                        tokio::time::sleep(Duration::from_millis(250)).await;
++                    }
++                }
+                 Ok(Err(e)) => {
+                     return Err(io::Error::new(
+                         e.kind(),
+@@ -227,16 +272,22 @@ impl Air for Monitor {
+             }
+             Ok(n) => {
+                 self.stats.failed += 1;
+-                tracing::warn!("short monitor write: {n}/{}", buf.len());
++                self.write_error(format!("short write {n}/{}", buf.len()));
+                 Ok(())
+             }
+             Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::ENOBUFS) => {
+                 self.stats.busy += 1;
+                 Err(frame)
+             }
++            Err(e) if monitor_disconnected(e as i32) => {
++                self.stats.failed += 1;
++                self.write_error(e);
++                let _ = self.reopen();
++                Err(frame)
++            }
+             Err(e) => {
+                 self.stats.failed += 1;
+-                tracing::debug!("couldn't inject a frame: {e}");
++                self.write_error(e);
+                 Ok(())
+             }
+         }
+@@ -456,3 +507,50 @@ mod monitor_tests {
+         assert_eq!(stats.last_peer, Some(peer));
+     }
+ }
++
++#[cfg(test)]
++mod monitor_tests_reconnect {
++    use super::*;
++    use std::os::unix::net::UnixDatagram;
++
++    #[test]
++    fn only_device_errors_require_rebinding() {
++        assert!(monitor_disconnected(nix::libc::ENXIO));
++        assert!(monitor_disconnected(nix::libc::ENODEV));
++        assert!(monitor_disconnected(nix::libc::ENETDOWN));
++        assert!(!monitor_disconnected(nix::libc::ENOBUFS));
++        assert!(!monitor_disconnected(nix::libc::EINVAL));
++    }
++
++    #[tokio::test]
++    async fn reconnect_replaces_descriptors_and_limits_attempts() {
++        let (old, _old_peer) = UnixDatagram::pair().unwrap();
++        old.set_nonblocking(true).unwrap();
++        let mut monitor = Monitor {
++            fd: register(old.into()).unwrap(),
++            name: "test-monitor".into(),
++            last_reopen: None,
++            last_error_log: None,
++            buf: vec![0; 64],
++            local: MacAddr([0; 6]),
++            stats: MonitorStats::new(),
++        };
++        let (new, peer) = UnixDatagram::pair().unwrap();
++        new.set_nonblocking(true).unwrap();
++        monitor.reopen_with(|name| {
++            assert_eq!(name, "test-monitor");
++            Ok(new.into())
++        }).unwrap();
++        nix::unistd::write(monitor.fd.get_ref(), b"new").unwrap();
++        let mut buf = [0; 3];
++        assert_eq!(peer.recv(&mut buf).unwrap(), 3);
++        assert_eq!(&buf, b"new");
++        let error = monitor.reopen_with(|_| panic!("unexpected retry")).unwrap_err();
++        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
++        monitor.last_reopen = None;
++        assert!(monitor.reopen_with(|_| Err(io::ErrorKind::NotFound.into())).is_err());
++        nix::unistd::write(monitor.fd.get_ref(), b"old").unwrap();
++        assert_eq!(peer.recv(&mut buf).unwrap(), 3);
++        assert_eq!(&buf, b"old");
++    }
++}

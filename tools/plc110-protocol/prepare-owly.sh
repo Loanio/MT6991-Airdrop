@@ -82,3 +82,6 @@ git -C "$destination" apply --check "$here/retry-timestamp.patch"
 git -C "$destination" apply "$here/retry-timestamp.patch"
 git -C "$destination" apply --check "$here/tcp-link-ack.patch"
 git -C "$destination" apply "$here/tcp-link-ack.patch"
+
+git -C "$destination" apply --check "$here/monitor-reconnect.patch"
+git -C "$destination" apply "$here/monitor-reconnect.patch"
