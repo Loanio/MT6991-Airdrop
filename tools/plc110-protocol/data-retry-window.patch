@@ -127,7 +127,7 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
 @@ -307,7 +307,7 @@
  
  /// Fallback block size when record overhead or the TCP MSS is unavailable.
- const UPLOAD_BLOCK: usize = 2 << 10;
+ const UPLOAD_BLOCK: usize = 16 << 10;
 -/// Minimum spacing between upload writes, half an AWDL period.
 +/// Minimum spacing between upload writes, half an AWDL availability window.
  const UPLOAD_SLOT: std::time::Duration = std::time::Duration::from_micros(8_192);
