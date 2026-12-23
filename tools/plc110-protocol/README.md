@@ -62,3 +62,5 @@ Master indication frames carry complete AWDL Service Response descriptors derive
 Received complete AirDrop SRV descriptors can supply the peer TCP port before mDNS resolves. The radio retains the endpoint and reports changes to the daemon. Malformed and fragmented descriptors are ignored. A resolved mDNS endpoint remains authoritative.
 
 The AWDL DNS suffix encoding is checked against the public [service response fixtures](https://github.com/Pendia/Apple-AirDrop-AWDL-/tree/main/test_bins). Only complete SRV descriptors are used for endpoint discovery.
+
+For PLC110, a retransmitted TCP data segment is copied across an AWDL period until its cumulative ACK arrives. Ordinary data copies also stop on acknowledgement. The retry queue and tracked segments are bounded.
