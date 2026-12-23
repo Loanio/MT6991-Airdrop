@@ -163,159 +163,96 @@ def patch_wonder_data_tx(wlan_path: Path, tx_path: Path) -> None:
     tx_path.write_bytes(tx.encode("utf-8", errors="surrogateescape"))
 
 
+def patch_wonder_bulk_rate(path: Path) -> None:
+    """Request a conservative OFDM rate for eligible raw Wonder data descriptors."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    include = '#include "precomp.h"'
+    if source.count(include) != 1:
+        raise SystemExit("Unexpected TX descriptor includes")
+    counter = """
+#if CFG_SUPPORT_WONDERTAP
+#include <linux/atomic.h>
+#include <linux/module.h>
 
-def replace_in_function(source: str, signature: str, old: str, new: str) -> str:
-    """Replace one fragment in a pinned C function, rejecting unexpected layouts."""
+static atomic64_t plc110_won_bulk_rate = ATOMIC64_INIT(0);
+
+/**
+ * @brief Read the number of Wonder bulk descriptors requesting OFDM 24 Mb/s.
+ * @param buf Kernel output buffer.
+ * @param kp Read-only parameter containing the counter.
+ * @return Number of bytes written.
+ */
+static int plc110_won_bulk_rate_get(char *buf, const struct kernel_param *kp)
+{
+\treturn scnprintf(buf, 32, "%lld\\n", (long long)atomic64_read(kp->arg));
+}
+
+static const struct kernel_param_ops plc110_won_bulk_rate_ops = {
+\t.get = plc110_won_bulk_rate_get,
+};
+module_param_cb(plc110_won_bulk_rate, &plc110_won_bulk_rate_ops,
+\t&plc110_won_bulk_rate, 0444);
+#endif
+"""
+    source = source.replace(include, include + counter, 1)
+    signature = "void nic_txd_v3_set_pkt_fixed_rate_option("
     start = source.index(signature)
     end = source.index("\n}", start) + 2
     body = source[start:end]
-    if body.count(old) != 1:
-        raise ValueError(f"Unexpected PLC110 source layout in {signature}")
-    return source[:start] + body.replace(old, new, 1) + source[end:]
+    anchor = "\tucSpeIdx = getSpeIdx(prAdapter, prMsduInfo);\n"
+    if body.count(anchor) != 1 or "case RATE_OFDM_24M:" not in body:
+        raise SystemExit("Unexpected Connac3x fixed-rate layout")
+    selection = """
+#if CFG_SUPPORT_WONDERTAP
+\t/*
+\t * Keep vendor coexistence limits and special spatial-index rates.
+\t * Only raw, unicast 2.4 GHz data on the Wonder BMC path is eligible.
+\t */
+\tif (ucSpeIdx == 0 && prMsduInfo->ucRateMode == MSDU_RATE_MODE_MANUAL_DESC &&
+\t    prMsduInfo->ucStaRecIndex == STA_REC_INDEX_BMCAST &&
+\t    prMsduInfo->fgIs802_11 &&
+\t    IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
+\t    !IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr) &&
+\t    kalQueryPacketLength(prMsduInfo->prPacket) >= 512 &&
+\t    (u2RateCode == RATE_CCK_1M_LONG || u2RateCode == RATE_OFDM_6M ||
+\t     u2RateCode == RATE_OFDM_12M || u2RateCode == RATE_OFDM_18M)) {
+\t\tstruct BSS_INFO *prWonBssInfo = GET_BSS_INFO_BY_INDEX(
+\t\t\tprAdapter, prMsduInfo->ucBssIndex);
+\t\tuint8_t *pucFrame = NULL;
 
-
-def update_wonder_peer_queue(source: str) -> str:
-    """Select an active Wonder station for raw unicast data, retaining BMC fallback."""
-    include = '#include "precomp.h"'
-    if source.count(include) != 1:
-        raise ValueError("Unexpected queue includes")
-    source = source.replace(
-        include,
-        include + '\n#if CFG_SUPPORT_WONDERTAP\n'
-        '#include <linux/atomic.h>\n#include <linux/module.h>\n#endif',
-        1,
-    )
-    signature = "void qmDetermineStaRecIndex("
-    counters = """#if CFG_SUPPORT_WONDERTAP
-static atomic64_t plc110_won_unicast = ATOMIC64_INIT(0);
-static atomic64_t plc110_won_bmc_fallback = ATOMIC64_INIT(0);
-
-/**
- * @brief Read a PLC110 Wonder transmit-path counter.
- * @param buf Output buffer supplied by the kernel.
- * @param kp Parameter referring to the counter.
- * @return Number of bytes written.
- */
-static int plc110_won_tx_count_get(char *buf, const struct kernel_param *kp)
-{
-	return scnprintf(buf, 32, "%lld\\n", (long long)atomic64_read(kp->arg));
-}
-
-static const struct kernel_param_ops plc110_won_tx_count_ops = {
-	.get = plc110_won_tx_count_get,
-};
-module_param_cb(plc110_won_unicast, &plc110_won_tx_count_ops, &plc110_won_unicast, 0444);
-module_param_cb(plc110_won_bmc_fallback, &plc110_won_tx_count_ops, &plc110_won_bmc_fallback, 0444);
+\t\tif (prWonBssInfo && prWonBssInfo->eBand == BAND_2G4 &&
+\t\t    prWonBssInfo->u4CoexPhyRateLimit == 0) {
+\t\t\tkalGetPacketBuf(prMsduInfo->prPacket, &pucFrame);
+\t\t\t/* The first frame-control byte identifies 802.11 data frames. */
+\t\t\tif (pucFrame && (pucFrame[0] & 0x0c) == 0x08) {
+\t\t\t\tu2RateCode = RATE_OFDM_24M;
+\t\t\t\tatomic64_inc(&plc110_won_bulk_rate);
+\t\t\t}
+\t\t}
+\t}
 #endif
-
 """
-    if source.count(signature) != 1:
-        raise ValueError("Unexpected queue function")
-    source = source.replace(signature, counters + signature, 1)
+    body = body.replace(anchor, anchor + selection, 1)
+    source = source[:start] + body + source[end:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
+def use_wonder_bmc_tx(path: Path) -> None:
+    """Use the Wonder BMC descriptor while preserving the 802.11 destination."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("void qmDetermineStaRecIndex(")
     anchor = "\tswitch (prBssInfo->eCurrentOPMode) {"
+    pos = source.index(anchor, start)
     insert = """#if CFG_SUPPORT_WONDERTAP
-	if (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
-	    prMsduInfo->fgIs802_11) {
-		/* A station is usable only after firmware and the TX queue are ready. */
-		/* Keep discovery and small control frames on the proven BMC path. */
-		if (kalQueryPacketLength(prMsduInfo->prPacket) >= 1000 &&
-		    !IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr)) {
-			prTempStaRec = cnmGetStaRecByAddress(prAdapter,
-				prMsduInfo->ucBssIndex, prMsduInfo->aucEthDestAddr);
-			if (prTempStaRec && prTempStaRec->eStaType == STA_TYPE_WON &&
-			    prTempStaRec->fgIsValid && prTempStaRec->fgIsTxAllowed &&
-			    prTempStaRec->ucStaState == STA_STATE_3) {
-				prMsduInfo->ucStaRecIndex = prTempStaRec->ucIndex;
-				atomic64_inc(&plc110_won_unicast);
-				return;
-			}
-		}
-		prMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
-		atomic64_inc(&plc110_won_bmc_fallback);
-		return;
-	}
+\tif (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
+\t    prMsduInfo->fgIs802_11) {
+\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
+\t\treturn;
+\t}
 #endif
 """
-    source = replace_in_function(source, signature, anchor, insert + anchor)
-    template_anchor = "\t/* Check the Tx descriptor template is valid */"
-    template_guard = """#if CFG_SUPPORT_WONDERTAP
-	if (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
-	    prMsduInfo->fgIs802_11 &&
-	    prMsduInfo->ucStaRecIndex != STA_REC_INDEX_BMCAST) {
-		/* Raw unicast AWDL headers must be composed per frame. */
-		prMsduInfo->fgIsTXDTemplateValid = FALSE;
-		prMsduInfo->u4Option |= MSDU_OPT_NO_AGGREGATE;
-		return;
-	}
-#endif
-
-"""
-    return replace_in_function(
-        source, "void qmSetTxPacketDescTemplate(", template_anchor,
-        template_guard + template_anchor,
-    )
-
-
-def update_wonder_peer_glue(source: str) -> str:
-    """Queue at most one asynchronous peer creation while continuing TX via BMC."""
-    include = '#include "precomp.h"'
-    if source.count(include) != 1:
-        raise ValueError("Unexpected Wonder glue includes")
-    source = source.replace(
-        include,
-        include + "\n#if CFG_SUPPORT_WONDERTAP\n#include <linux/atomic.h>\n"
-        "/* Serialize asynchronous peer creation without blocking the TX path. */\n"
-        "static atomic_t plc110_won_peer_pending = ATOMIC_INIT(0);\n#endif",
-        1,
-    )
-    old = "\t\tcnmStaRecChangeState(prAdapter, prStaRec,\n\t\t\tSTA_STATE_3);"
-    source = replace_in_function(
-        source, "uint32_t wonPeerAddImpl(", old,
-        old + "\n\t\tqmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);",
-    )
-    old = "\t\twonPeerAdd(prAdapter, ucBssIndex, prMsgWonTx->addr1, FALSE);"
-    source = replace_in_function(
-        source, "void wonTxDataMgmt(", old,
-        old + "\n#if CFG_SUPPORT_WONDERTAP\n\t\tatomic_set(&plc110_won_peer_pending, 0);\n#endif",
-    )
-    start = source.index("static netdev_tx_t __wonHardStartXmit(")
-    end = source.index("\nnetdev_tx_t wonHardStartXmit(", start)
-    body = source[start:end]
-    begin = body.index("#if CFG_WONDERTAP_AUTO_ADD_STA")
-    finish = body.index("#endif", begin) + len("#endif")
-    block = body[begin:finish]
-    if block.count("WON_MSG_TX_DATA") != 1:
-        raise ValueError("Unexpected Wonder data peer message")
-    replacement = """#if CFG_SUPPORT_WONDERTAP
-		/* Keep sending through BMC until the asynchronous peer is ready. */
-		if (prSkb->len >= 1000 && !IS_BMCAST_MAC_ADDR(hdr->addr1) &&
-		    !cnmGetStaRecByAddress(prAdapter, ucBssIndex, hdr->addr1) &&
-		    atomic_cmpxchg(&plc110_won_peer_pending, 0, 1) == 0) {
-			prMsgWonTx = (struct MSG_WON_TX *)cnmMemAlloc(
-				prAdapter, RAM_TYPE_MSG, sizeof(struct MSG_WON_TX));
-			if (prMsgWonTx) {
-				prMsgWonTx->rMsgHdr.eMsgId = MID_WON_DATA_MGMT_TX;
-				prMsgWonTx->eIsDataMgmtFrame = WON_MSG_TX_DATA;
-				prMsgWonTx->prMsduInfo = NULL;
-				COPY_MAC_ADDR(prMsgWonTx->addr1, hdr->addr1);
-				prMsgWonTx->ucBssIndex = ucBssIndex;
-				mboxSendMsg(prAdapter, MBOX_ID_0,
-					(struct MSG_HDR *)prMsgWonTx, MSG_SEND_METHOD_BUF);
-			} else {
-				atomic_set(&plc110_won_peer_pending, 0);
-			}
-		}
-#endif"""
-    body = body[:begin] + replacement + body[finish:]
-    return source[:start] + body + source[end:]
-
-
-def apply_wonder_peer_tx(queue_path: Path, glue_path: Path) -> None:
-    """Apply the PLC110 peer path only after both pinned source layouts validate."""
-    queue = update_wonder_peer_queue(queue_path.read_text(encoding="utf-8", errors="surrogateescape"))
-    glue = update_wonder_peer_glue(glue_path.read_text(encoding="utf-8", errors="surrogateescape"))
-    queue_path.write_bytes(queue.encode("utf-8", errors="surrogateescape"))
-    glue_path.write_bytes(glue.encode("utf-8", errors="surrogateescape"))
+    source = source[:pos] + insert + source[pos:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 
 def map_wonder_sta_connection(path: Path) -> None:
@@ -640,6 +577,46 @@ def keep_wonder_bss_on_peer_add(path: Path) -> None:
     body = body.replace(old, "")
     path.write_bytes((source[:start] + body + source[end:]).encode(
         "utf-8", errors="surrogateescape"))
+
+
+def disable_wonder_peer_add(path: Path) -> None:
+    """Keep raw Wonder data on the BMC TX descriptor path."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("static netdev_tx_t __wonHardStartXmit(")
+    end = source.index("\nnetdev_tx_t wonHardStartXmit(", start)
+    body = source[start:end]
+    begin = body.index("#if CFG_WONDERTAP_AUTO_ADD_STA")
+    finish = body.index("#endif", begin) + len("#endif")
+    body = body[:begin] + body[finish:]
+    source = source[:start] + body + source[end:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
+def guard_wonder_tx_peer(path: Path) -> None:
+    """Queue peer creation before submitting its first unicast data frame."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("static netdev_tx_t __wonHardStartXmit(")
+    end = source.index("\nnetdev_tx_t wonHardStartXmit(", start)
+    body = source[start:end]
+    old = "if (!IS_BMCAST_MAC_ADDR(hdr->addr1)) {"
+    new = ("if (!IS_BMCAST_MAC_ADDR(hdr->addr1) &&\n"
+           "\t\t\t!cnmGetStaRecByAddress(prAdapter, ucBssIndex, hdr->addr1)) {")
+    if body.count(old) != 1:
+        raise SystemExit("Cannot locate WonderTap data peer initialization")
+    body = body.replace(old, new)
+    old = "prMsgWonTx->eIsDataMgmtFrame = WON_MSG_TX_DATA;"
+    new = old + "\n\t\t\tprMsgWonTx->prMsduInfo = NULL;"
+    if body.count(old) != 1:
+        raise SystemExit("Cannot locate WonderTap data message")
+    body = body.replace(old, new)
+    old = "MSG_SEND_METHOD_BUF);"
+    new = (old + "\n\t\t\t/* The mailbox installs the peer asynchronously. */"
+           "\n\t\t\tdev_kfree_skb(prSkb);\n\t\t\treturn NETDEV_TX_OK;")
+    if body.count(old) != 2:
+        raise SystemExit("Unexpected WonderTap transmit message layout")
+    body = body.replace(old, new, 1)
+    source = source[:start] + body + source[end:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 
 def feature_hunks(base: list[str], feature: list[str]) -> tuple[list[str], int]:
@@ -1935,9 +1912,11 @@ def main() -> None:
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
     patch_wonder_data_tx(base_root / "common/wlan_lib.c", base_root / "nic/nic_tx.c")
+    patch_wonder_bulk_rate(base_root / "nic/nic_txd_v3.c")
+    use_wonder_bmc_tx(base_root / "nic/que_mgt.c")
+    disable_wonder_peer_add(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
-    apply_wonder_peer_tx(base_root / "nic/que_mgt.c", base_root / "os/linux/gl_wondertap.c")
     preserve_wonder_regulatory_domain(base_root / "os/linux/gl_wondertap.c")
     defer_wonder_bss_initialization(base_root / "os/linux/gl_wondertap.c")
     honor_wonder_20mhz(base_root / "os/linux/gl_wondertap.c")
