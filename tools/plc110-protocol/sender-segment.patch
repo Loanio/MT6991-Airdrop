@@ -1,0 +1,46 @@
+diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src/driver/segment.rs
+--- a/crates/owly-airdrop/src/driver/segment.rs
++++ b/crates/owly-airdrop/src/driver/segment.rs
+@@ -10,12 +10,16 @@
+ /// Bounds TCP segments for the PLC110 radio link.
+ const MAX_SEGMENT: u32 = 1024;
+ 
++/// Bounds outgoing file segments while leaving room for IPv6 and TCP options.
++const MAX_SENDER_SEGMENT: u32 = 1344;
++
+ /// Bounds queued data so a slow AWDL link can drain before the next write.
+ const SEND_BUFFER_BYTES: usize = 16 << 10;
+ 
+ /// Creates a sender socket with a bounded TCP write queue.
+ pub(super) fn sender_socket() -> io::Result<TcpSocket> {
+     let socket = socket()?;
++    SockRef::from(&socket).set_tcp_mss(MAX_SENDER_SEGMENT)?;
+     SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
+     #[cfg(any(target_os = "linux", target_os = "android"))]
+     prefer_congestion_control(&socket, c"bbr");
+@@ -75,6 +79,25 @@
+         socket.bind("[::1]:0".parse().unwrap()).unwrap();
+     }
+ 
++    /// Verifies that sender segments fit the AWDL link with maximum TCP options.
++    #[test]
++    fn sender_segments_fit_link() {
++        assert!(MAX_SENDER_SEGMENT + 40 + 60 <= 1500);
++    }
++
++    /// Verifies the larger outgoing MSS against an unrestricted peer.
++    #[tokio::test]
++    async fn bounds_outgoing_segments() {
++        let listener = TcpSocket::new_v6().unwrap();
++        listener.bind("[::1]:0".parse().unwrap()).unwrap();
++        let listener = listener.listen(16).unwrap();
++        let address = listener.local_addr().unwrap();
++        let (client, accepted) = tokio::join!(sender_socket().unwrap().connect(address), listener.accept());
++        let mss = SockRef::from(&client.unwrap()).tcp_mss().unwrap();
++        accepted.unwrap();
++        assert!(mss > MAX_SEGMENT && mss <= MAX_SENDER_SEGMENT, "unexpected MSS {mss}");
++    }
++
+     /// Verifies the bounded MSS on both ends of an established connection.
+     #[tokio::test]
+     async fn bounds_both_sides_of_a_connection() {

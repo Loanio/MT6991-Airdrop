@@ -95,3 +95,5 @@ Uploads start each 2 KiB block at least one AWDL slot after the preceding block 
 The radio advances the first retry of an unacknowledged TCP segment when a later SACK indicates a gap. A 20 ms grace period allows reordered data to arrive. Later retries retain the existing schedule. Unit tests cover sequence wrap, flow isolation, overlap and retry timing.
 
 PLC110 send sockets prefer BBR when the kernel permits it and retain the existing congestion control on failure. This setting applies to each project socket only. Tests cover an unavailable algorithm and continued socket use.
+
+PLC110 outgoing file sockets request a TCP MSS of 1344 bytes to reduce radio frame overhead. Incoming sockets retain the 1024-byte bound. The outgoing limit leaves room for IPv6 and TCP options within the 1500-byte AWDL MTU.
