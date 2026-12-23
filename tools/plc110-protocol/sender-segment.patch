@@ -3,7 +3,7 @@ diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src
 +++ b/crates/owly-airdrop/src/driver/segment.rs
 @@ -10,12 +10,16 @@
  /// Bounds TCP segments for the PLC110 radio link.
- const MAX_SEGMENT: u32 = 1024;
+ const MAX_SEGMENT: u32 = 1344;
  
 +/// Bounds outgoing file segments while leaving room for IPv6 and TCP options.
 +const MAX_SENDER_SEGMENT: u32 = 1344;
@@ -38,7 +38,7 @@ diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src
 +        let (client, accepted) = tokio::join!(sender_socket().unwrap().connect(address), listener.accept());
 +        let mss = SockRef::from(&client.unwrap()).tcp_mss().unwrap();
 +        accepted.unwrap();
-+        assert!(mss > MAX_SEGMENT && mss <= MAX_SENDER_SEGMENT, "unexpected MSS {mss}");
++        assert!(mss > 1024 && mss <= MAX_SENDER_SEGMENT, "unexpected MSS {mss}");
 +    }
 +
      /// Verifies the bounded MSS on both ends of an established connection.

@@ -26,7 +26,7 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
  
 -/// Upload one small block per AWDL slot so the radio can drain between writes.
 +/// Fallback block size when record overhead or the TCP MSS is unavailable.
- const UPLOAD_BLOCK: usize = 2 << 10;
+ const UPLOAD_BLOCK: usize = 16 << 10;
 -/// One AWDL scheduling slot.
 -const UPLOAD_SLOT: std::time::Duration = std::time::Duration::from_micros(16_384);
 -
@@ -35,7 +35,7 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
 +/// TLS 1.2 AES-GCM record header, explicit nonce, and authentication tag.
 +const TLS12_GCM_OVERHEAD: usize = 5 + 8 + 16;
 +
-+/// Chooses a bounded plaintext block that fills two TCP segments.
++/// Chooses a bounded plaintext block that fills eight TCP segments.
 +///
 +/// @param mss The negotiated TCP maximum segment size.
 +/// @param overhead The known TLS record overhead, if available.
@@ -108,8 +108,8 @@ diff --git a/crates/owly-airdrop/src/driver/sender.rs b/crates/owly-airdrop/src/
 +    /// Verifies TLS record alignment and fallback bounds.
 +    #[test]
 +    fn aligns_records_to_two_segments() {
-+        assert_eq!(record_block(1332, Some(TLS12_GCM_OVERHEAD)), 2635);
-+        assert_eq!(record_block(600, Some(TLS12_GCM_OVERHEAD)), 1171);
++        assert_eq!(record_block(1332, Some(TLS12_GCM_OVERHEAD)), 10627);
++        assert_eq!(record_block(600, Some(TLS12_GCM_OVERHEAD)), 4771);
 +        assert_eq!(record_block(1332, None), UPLOAD_BLOCK);
 +        assert_eq!(record_block(0, Some(TLS12_GCM_OVERHEAD)), UPLOAD_BLOCK);
 +        assert_eq!(record_block(9000, Some(TLS12_GCM_OVERHEAD)), UPLOAD_BLOCK);

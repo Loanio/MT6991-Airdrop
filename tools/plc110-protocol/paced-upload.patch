@@ -18,8 +18,8 @@
      }
  }
  
-+/// Upload one small block per AWDL slot so the radio can drain between writes.
-+const UPLOAD_BLOCK: usize = 2 << 10;
++/// Upload a bulk block per AWDL slot while preserving the bounded AWDL write cadence.
++const UPLOAD_BLOCK: usize = 16 << 10;
 +/// One AWDL scheduling slot.
 +const UPLOAD_SLOT: std::time::Duration = std::time::Duration::from_micros(16_384);
 +
