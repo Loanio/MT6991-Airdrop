@@ -163,8 +163,8 @@ def patch_wonder_data_tx(wlan_path: Path, tx_path: Path) -> None:
     tx_path.write_bytes(tx.encode("utf-8", errors="surrogateescape"))
 
 
-def use_wonder_bmc_tx(path: Path) -> None:
-    """Use the Wonder BMC descriptor while preserving the 802.11 destination."""
+def use_wonder_unicast_tx(path: Path) -> None:
+    """Select an activated Wonder station for unicast, with a BMC fallback."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
     start = source.index("void qmDetermineStaRecIndex(")
     anchor = "\tswitch (prBssInfo->eCurrentOPMode) {"
@@ -172,12 +172,84 @@ def use_wonder_bmc_tx(path: Path) -> None:
     insert = """#if CFG_SUPPORT_WONDERTAP
 \tif (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
 \t    prMsduInfo->fgIs802_11) {
-\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
+\t\tstruct STA_RECORD *sta = NULL;
+
+\t\tif (!IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr))
+\t\t\tsta = cnmGetStaRecByAddress(prAdapter,
+\t\t\t\tprMsduInfo->ucBssIndex, prMsduInfo->aucEthDestAddr);
+\t\t/* Firmware activation must complete before using the WTBL entry. */
+\t\tif (sta && sta->eStaType == STA_TYPE_WON && sta->fgIsValid &&
+\t\t    sta->fgIsTxAllowed && sta->ucStaState == STA_STATE_3 &&
+\t\t    sta->ucWlanIndex != WTBL_RESERVED_ENTRY)
+\t\t\tprMsduInfo->ucStaRecIndex = sta->ucIndex;
+\t\telse
+\t\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
 \t\treturn;
 \t}
 #endif
 """
     source = source[:pos] + insert + source[pos:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
+def enable_wonder_peer_tx(path: Path) -> None:
+    """Queue peer setup while retaining BMC transmission until activation."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("static netdev_tx_t __wonHardStartXmit(")
+    end = source.index("\nnetdev_tx_t wonHardStartXmit(", start)
+    body = source[start:end]
+    anchor = "\t\tGLUE_SET_PKT_FLAG(prSkb, ENUM_PKT_802_11);"
+    if body.count(anchor) != 1:
+        raise SystemExit("Unexpected Wonder data transmit layout")
+    insert = """\t\tif (!IS_BMCAST_MAC_ADDR(hdr->addr1) &&
+\t\t    !cnmGetStaRecByAddress(prAdapter, ucBssIndex, hdr->addr1)) {
+\t\t\tstruct MSG_WON_TX *msg = cnmMemAlloc(prAdapter,
+\t\t\t\tRAM_TYPE_MSG, sizeof(struct MSG_WON_TX));
+
+\t\t\tif (msg) {
+\t\t\t\tmsg->rMsgHdr.eMsgId = MID_WON_DATA_MGMT_TX;
+\t\t\t\tmsg->eIsDataMgmtFrame = WON_MSG_TX_DATA;
+\t\t\t\tmsg->prMsduInfo = NULL;
+\t\t\t\tCOPY_MAC_ADDR(msg->addr1, hdr->addr1);
+\t\t\t\tmsg->ucBssIndex = ucBssIndex;
+\t\t\t\tmboxSendMsg(prAdapter, MBOX_ID_0,
+\t\t\t\t\t(struct MSG_HDR *)msg, MSG_SEND_METHOD_BUF);
+\t\t\t}
+\t\t}
+"""
+    body = body.replace(anchor, insert + anchor, 1)
+    source = source[:start] + body + source[end:]
+    start = source.index("uint32_t wonPeerAddImpl(")
+    end = source.index("\nuint32_t wonPeerAddOid(", start)
+    body = source[start:end]
+    anchor = "\tprStaRec = cnmStaRecAlloc("
+    if body.count(anchor) != 1:
+        raise SystemExit("Unexpected Wonder station allocation layout")
+    insert = """\t/* Bound station use to protect the shared WLAN provider. */
+\t{
+\t\tunsigned int i, count = 0;
+
+\t\tfor (i = 0; i < CFG_STA_REC_NUM; i++) {
+\t\t\tstruct STA_RECORD *sta = &prAdapter->arStaRec[i];
+
+\t\t\tif (sta->fgIsInUse && sta->ucBssIndex == ucBssIndex &&
+\t\t\t    sta->eStaType == STA_TYPE_WON)
+\t\t\t\tcount++;
+\t\t}
+\t\tif (count >= 4)
+\t\t\treturn WONDERTAP_STATUS_FAIL;
+\t}
+
+"""
+    body = body.replace(anchor, insert + anchor, 1)
+    source = source[:start] + body + source[end:]
+    start = source.index("uint32_t wonSetupStaRec(")
+    end = source.index("\nuint32_t wonPeerAddImpl(", start)
+    body = source[start:end]
+    if body.count("\tucPeerBW = 80;") != 1:
+        raise SystemExit("Unexpected Wonder peer bandwidth layout")
+    body = body.replace("\tucPeerBW = 80;", "\tucPeerBW = 20;", 1)
+    source = source[:start] + body + source[end:]
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 
@@ -1760,8 +1832,9 @@ def main() -> None:
         print(f"ported {relative.as_posix()}: {selected} changed lines")
 
     patch_wonder_data_tx(base_root / "common/wlan_lib.c", base_root / "nic/nic_tx.c")
-    use_wonder_bmc_tx(base_root / "nic/que_mgt.c")
+    use_wonder_unicast_tx(base_root / "nic/que_mgt.c")
     disable_wonder_peer_add(base_root / "os/linux/gl_wondertap.c")
+    enable_wonder_peer_tx(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
     preserve_wonder_regulatory_domain(base_root / "os/linux/gl_wondertap.c")

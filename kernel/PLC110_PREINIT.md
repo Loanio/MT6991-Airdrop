@@ -25,3 +25,7 @@ in place.
 The service checks the pending marker in the same versioned stage as preinit. Source and package tests verify this path against the module version.
 
 The boot guard requires six consecutive successful checks, five seconds apart, within 24 attempts. An interrupted sequence restarts the count. This observes initial stability and cannot guarantee later modem health.
+
+### Unicast transmit candidate
+
+The PLC110 WLAN port requests a Wonder station for directed data and uses its WTBL entry only after firmware activation and TX permission. Broadcast and unready peers use the BMC path. The port limits each Wonder BSS to four station records and uses 20 MHz peer bandwidth. Host tests cover the selection guards and source transformations. Hardware stability and sustained transfers require device validation; the boot guard cannot guarantee firmware stability.
