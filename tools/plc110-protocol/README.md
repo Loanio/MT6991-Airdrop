@@ -99,3 +99,5 @@ PLC110 send sockets prefer BBR when the kernel permits it and retain the existin
 PLC110 outgoing file sockets request a TCP MSS of 1344 bytes to reduce radio frame overhead. Incoming sockets retain the 1024-byte bound. The outgoing limit leaves room for IPv6 and TCP options within the PLC110 1450-byte AWDL MTU.
 
 When SACK identifies several missing ranges in one flow, the radio permits one early retry for each confirmed gap after the existing reordering grace. Subsequent retries retain the per-flow ordering. Tests cover multiple gaps and kernel retransmission replacement.
+
+PLC110 requests HT MCS 7 when the peer advertises support. Large TCP data frames without an advertised HT rate request 24 Mbit/s, and software retries use the 12 Mbit/s basic rate. Radio captures and completed transfers are needed to verify the actual rate and throughput.

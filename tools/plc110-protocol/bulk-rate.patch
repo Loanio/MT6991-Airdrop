@@ -1,0 +1,124 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -301,14 +301,21 @@
+     Some(DataSpan { key: p.key, end: p.key.sequence.wrapping_add(p.payload) })
+ }
+ 
+-/// Requests link acknowledgements for directed TCP data during a transfer.
+-/// Discovery and other traffic retain the configured acknowledgement policy.
++/// Requests link acknowledgements and selects the rate for directed TCP data.
++/// Large original segments use the peer rate or 24 Mbit/s. Retries use the basic rate.
++/// Discovery and other traffic retain their configured policy.
+ ///
+ /// @param frame The frame about to be injected.
+-#[cfg(feature = "plc110-data-probe")]
+-fn acknowledge_tcp_data(frame: &mut Frame) {
+-    if !frame.to.is_multicast() && data_span(&frame.bytes).is_some() {
+-        frame.no_ack = false;
++/// @param retry Whether this is a radio retry.
++#[cfg(feature = "plc110-data-probe")]
++fn acknowledge_tcp_data(frame: &mut Frame, retry: bool) {
++    if frame.to.is_multicast() { return; }
++    let Some(span) = data_span(&frame.bytes) else { return; };
++    frame.no_ack = false;
++    if retry {
++        frame.rate = crate::TxRate::BASIC;
++    } else if span.end.wrapping_sub(span.key.sequence) >= 1000 && frame.rate == crate::TxRate::BASIC {
++        frame.rate = crate::TxRate::Legacy(48);
+     }
+ }
+ 
+@@ -905,7 +912,7 @@
+             #[cfg(feature = "plc110-data-probe")]
+             {
+                 refresh_retry_timestamp(&mut frame.bytes, now.since(copy.created));
+-                acknowledge_tcp_data(&mut frame);
++                acknowledge_tcp_data(&mut frame, true);
+             }
+             match self.air.send(frame) {
+                 Ok(()) => {
+@@ -937,7 +944,7 @@
+                 let mut pending = self.pending_data.remove(index).expect("pending data exists");
+                 if let Some(mut frame) = self.node.repeat_data(&pending.frame) {
+                     refresh_retry_timestamp(&mut frame.bytes, now.since(pending.frame_at));
+-                    acknowledge_tcp_data(&mut frame);
++                    acknowledge_tcp_data(&mut frame, true);
+                     match self.air.send(frame) {
+                         Ok(()) => {
+                             pending.attempts += 1;
+@@ -971,7 +978,7 @@
+                 return;
+             };
+             #[cfg(feature = "plc110-data-probe")]
+-            acknowledge_tcp_data(&mut frame);
++            acknowledge_tcp_data(&mut frame, false);
+             #[cfg(feature = "plc110-data-probe")]
+             let data = tracked_data(&frame);
+             let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten();
+@@ -1503,6 +1510,40 @@
+ mod link_ack_tests {
+     use super::*;
+ 
++    /// Verifies the bulk rate, basic retry rate, and unchanged control traffic.
++    #[test]
++    fn bulk_data_uses_faster_rate_with_basic_retries() {
++        let src = MacAddr([2, 0, 0, 0, 0, 1]);
++        let dst = MacAddr([2, 0, 0, 0, 0, 2]);
++        let mut ip = alloc::vec![0u8; 40 + 20 + 1000];
++        ip[0] = 0x60;
++        ip[4..6].copy_from_slice(&1020u16.to_be_bytes());
++        ip[6] = 6;
++        ip[52] = 0x50;
++        ip[53] = 0x10;
++        let mut frame = Frame {
++            bytes: frame::data_frame(src, dst, 1, 1, &ip),
++            to: dst, rate: crate::TxRate::BASIC, no_ack: true,
++        };
++        acknowledge_tcp_data(&mut frame, false);
++        assert_eq!(frame.rate, crate::TxRate::Legacy(48));
++        assert!(!frame.no_ack);
++        frame.rate = crate::TxRate::Ht { mcs: 7, sgi: false };
++        acknowledge_tcp_data(&mut frame, false);
++        assert_eq!(frame.rate, crate::TxRate::Ht { mcs: 7, sgi: false });
++        acknowledge_tcp_data(&mut frame, true);
++        assert_eq!(frame.rate, crate::TxRate::BASIC);
++        ip[4..6].copy_from_slice(&1019u16.to_be_bytes());
++        frame.bytes = frame::data_frame(src, dst, 1, 1, &ip);
++        acknowledge_tcp_data(&mut frame, false);
++        assert_eq!(frame.rate, crate::TxRate::BASIC);
++        frame.to = MacAddr::BROADCAST;
++        frame.no_ack = true;
++        acknowledge_tcp_data(&mut frame, false);
++        assert!(frame.no_ack);
++        assert_eq!(frame.rate, crate::TxRate::BASIC);
++    }
++
+     /// Verifies that only unicast TCP data requests a link acknowledgement.
+     #[test]
+     fn requests_ack_for_tcp_payload_only() {
+@@ -1518,7 +1559,7 @@
+             bytes: frame::data_frame(src, dst, 1, 1, &ip),
+             to: dst, rate: crate::TxRate::BASIC, no_ack: true,
+         };
+-        acknowledge_tcp_data(&mut frame);
++        acknowledge_tcp_data(&mut frame, false);
+         assert!(!frame.no_ack);
+         let (span, saved) = tracked_data(&frame).expect("ACK-requested TCP must be retained");
+         assert_eq!(span.end, span.key.sequence.wrapping_add(1));
+@@ -1527,13 +1568,13 @@
+         frame.no_ack = true;
+         assert!(tracked_data(&frame).is_some());
+         frame.to = MacAddr::BROADCAST;
+-        acknowledge_tcp_data(&mut frame);
++        acknowledge_tcp_data(&mut frame, false);
+         assert!(frame.no_ack);
+         assert!(tracked_data(&frame).is_none());
+         frame.to = dst;
+         ip[6] = 17;
+         frame.bytes = frame::data_frame(src, dst, 1, 1, &ip);
+-        acknowledge_tcp_data(&mut frame);
++        acknowledge_tcp_data(&mut frame, false);
+         assert!(frame.no_ack);
+         assert!(tracked_data(&frame).is_none());
+     }

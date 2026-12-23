@@ -19,7 +19,7 @@ use owly_airdrop::proto::{
     receiver::Config as ReceiveConfig,
     sender::{Config as SendConfig, Outcome},
 };
-use owly_awdl::{Channel, Config, MacAddr, PeerInfo, Presence, RadioConstraints};
+use owly_awdl::{Channel, Config, MacAddr, PeerInfo, Presence, RadioConstraints, TxRate};
 use owly_radio::native::Native;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -93,6 +93,8 @@ fn radio_config(address: MacAddr, channel: u8) -> Config {
     // Fixed-channel hardware retries can outlive the peer's availability slot.
     // The driver schedules independent copies while the peer is present.
     config.no_ack = true;
+    // Use HT only when the peer advertises the requested MCS and guard interval.
+    config.rate = TxRate::Ht { mcs: 7, sgi: true };
     config.rssi_threshold = None;
     config.neighbour_echo = false;
     config
@@ -1442,6 +1444,7 @@ mod tests {
     fn plc110_schedules_unicast_copies() {
         let config = super::radio_config("02:00:00:00:00:01".parse().unwrap(), 6);
         assert!(config.no_ack);
+        assert_eq!(config.rate, owly_awdl::TxRate::Ht { mcs: 7, sgi: true });
         assert_eq!(config.radio.presence, owly_awdl::Presence::Fixed);
         assert_eq!(config.radio.channel.0, 6);
         assert_eq!(config.rssi_threshold, None);
