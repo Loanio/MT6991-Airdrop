@@ -1,0 +1,114 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -380,6 +380,8 @@
+     /// Time of the latest kernel-provided frame, for TCP timestamp refresh.
+     frame_at: Time,
+     attempts: u64,
++    /// A later SACK identified this range as missing before its first retry.
++    sack_gap: bool,
+ }
+ 
+ #[cfg(feature = "plc110-data-probe")]
+@@ -394,6 +396,7 @@
+             return false;
+         }
+         if self.attempts == 0 && sack_reveals_gap(self.span, packet) {
++            self.sack_gap = true;
+             self.ready = self.ready.min(received.plus(DATA_SACK_GRACE_US));
+         }
+         true
+@@ -408,6 +411,7 @@
+         self.span = span;
+         self.frame = frame;
+         self.frame_at = now;
++        self.sack_gap = false;
+     }
+ }
+ 
+@@ -433,16 +437,16 @@
+         && (b.end.wrapping_sub(a.key.sequence) as i32) > 0
+ }
+ 
+-/// Selects the oldest unacknowledged frame in each flow for retry.
++/// Selects the oldest frame per flow and first retries for SACK-confirmed gaps.
+ ///
+ /// @param pending The frames awaiting acknowledgement in send order.
+-/// @return The index and frame for each distinct flow.
++/// @return The eligible index and frame in send order.
+ #[cfg(feature = "plc110-data-probe")]
+ fn data_heads(pending: &VecDeque<PendingData>) -> impl Iterator<Item = (usize, &PendingData)> {
+     let mut seen = Vec::<SynKey>::new();
+     pending.iter().enumerate().filter(move |(_, p)| {
+         if seen.iter().any(|key| same_flow(*key, p.span.key)) {
+-            false
++            p.sack_gap && p.attempts == 0
+         } else {
+             seen.push(p.span.key);
+             true
+@@ -986,7 +990,7 @@
+                         {
+                             self.pending_data.push_back(PendingData {
+                                 span, frame, ready: now.plus(DATA_RETRY_START_US), created: now,
+-                                frame_at: now, attempts: 0,
++                                frame_at: now, attempts: 0, sack_gap: false,
+                             });
+                         }
+                     }
+@@ -1300,7 +1304,7 @@
+         let frame = Frame { bytes: alloc::vec![1], to: remote, rate: crate::TxRate::BASIC, no_ack: false };
+         let mut pending = PendingData {
+             span, frame: frame.clone(), ready: Time(400), created: Time(100),
+-            frame_at: Time(100), attempts: 17,
++            frame_at: Time(100), attempts: 17, sack_gap: false,
+         };
+         pending.replace_frame(DataSpan { end: 150, ..span }, frame, Time(350));
+         assert_eq!(pending.span.end, 150);
+@@ -1308,6 +1312,38 @@
+         assert_eq!(pending.created, Time(100));
+         assert_eq!(pending.frame_at, Time(350));
+         assert_eq!(pending.attempts, 17);
++    }
++
++    /// Allows each SACK-confirmed gap one retry while retaining ordinary flow ordering.
++    #[cfg(feature = "plc110-data-probe")]
++    #[test]
++    fn retries_multiple_sack_gaps_once() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let remote = MacAddr([2, 0, 0, 0, 0, 2]);
++        let key = SynKey { local, remote, local_port: 1, remote_port: 2, sequence: 100 };
++        let frame = Frame { bytes: alloc::vec![1], to: remote, rate: crate::TxRate::BASIC, no_ack: false };
++        let mut pending = VecDeque::new();
++        for sequence in [100, 104, 108] {
++            pending.push_back(PendingData {
++                span: DataSpan { key: SynKey { sequence, ..key }, end: sequence + 4 },
++                frame: frame.clone(), ready: Time(100_000), created: Time(0),
++                frame_at: Time(0), attempts: 0, sack_gap: false,
++            });
++        }
++        let indices = |p: &VecDeque<PendingData>| data_heads(p).map(|(i, _)| i).collect::<Vec<_>>();
++        assert_eq!(indices(&pending), alloc::vec![0]);
++        let packet = TcpPacket {
++            key: SynKey { local: remote, remote: local, local_port: 2, remote_port: 1, sequence: 0 },
++            ack: 100, flags: 0x10, payload: 0, sacks: alloc::vec![(112, 116)],
++        };
++        for p in &mut pending { assert!(p.observe_ack(&packet, Time(10_000))); }
++        assert_eq!(indices(&pending), alloc::vec![0, 1, 2]);
++        assert!(pending.iter().all(|p| p.ready == Time(30_000)));
++        pending[1].attempts = 1;
++        assert_eq!(indices(&pending), alloc::vec![0, 2]);
++        let span = pending[2].span;
++        pending[2].replace_frame(span, frame, Time(35_000));
++        assert_eq!(indices(&pending), alloc::vec![0]);
+     }
+ 
+     /// Verifies SACK gap scheduling, reordering grace, and flow isolation.
+@@ -1320,7 +1356,7 @@
+         let span = DataSpan { key, end: 4 };
+         let frame = Frame { bytes: alloc::vec![1], to: remote, rate: crate::TxRate::BASIC, no_ack: false };
+         let mut pending = PendingData {
+-            span, frame, ready: Time(100_000), created: Time(0), frame_at: Time(0), attempts: 0,
++            span, frame, ready: Time(100_000), created: Time(0), frame_at: Time(0), attempts: 0, sack_gap: false,
+         };
+         let mut packet = TcpPacket {
+             key: SynKey { local: remote, remote: local, local_port: 2, remote_port: 1, sequence: 0 },

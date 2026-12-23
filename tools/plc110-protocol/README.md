@@ -97,3 +97,5 @@ The radio advances the first retry of an unacknowledged TCP segment when a later
 PLC110 send sockets prefer BBR when the kernel permits it and retain the existing congestion control on failure. This setting applies to each project socket only. Tests cover an unavailable algorithm and continued socket use.
 
 PLC110 outgoing file sockets request a TCP MSS of 1344 bytes to reduce radio frame overhead. Incoming sockets retain the 1024-byte bound. The outgoing limit leaves room for IPv6 and TCP options within the PLC110 1450-byte AWDL MTU.
+
+When SACK identifies several missing ranges in one flow, the radio permits one early retry for each confirmed gap after the existing reordering grace. Subsequent retries retain the per-flow ordering. Tests cover multiple gaps and kernel retransmission replacement.
