@@ -245,3 +245,32 @@ async fn owly_sends_gzip() { owly_to_opa(false).await; }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn owly_sends_dvzip() { owly_to_opa(true).await; }
+
+
+/// Verifies that independently decoded archives preserve a 32 MiB file in both formats.
+#[test]
+fn opa_decodes_large_owly_archives() {
+    use owly_airdrop::driver::sender::prepare;
+    use owly_airdrop::proto::archive::compress::Compressor;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("large.bin");
+    let data = contents().repeat(512);
+    assert_eq!(data.len(), 32 * 1024 * 1024);
+    std::fs::write(&path, &data).unwrap();
+
+    for compressor in [Compressor::Gzip, Compressor::DvZip] {
+        let (offer, archive, _) = prepare(std::slice::from_ref(&path), compressor).unwrap();
+        let Offer::Files(files) = offer else { panic!("expected a file offer") };
+        assert_eq!(files[0].size, Some(data.len() as u64));
+        let mut decoder: Box<dyn Read> = match compressor {
+            Compressor::Gzip => Box::new(flate2::read::GzDecoder::new(archive)),
+            Compressor::DvZip => Box::new(dvzip::Decoder::new(archive)),
+        };
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        let entries = opairdrop_cpio::read(&decoded).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].data, data);
+    }
+}
