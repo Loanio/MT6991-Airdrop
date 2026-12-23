@@ -80,6 +80,7 @@ async fn exercise_file_transfer(flags: u32, accept: bool) {
         sender.send_from_discovery(address, &payload, flags, None, std::time::Instant::now()).await.unwrap()
     };
     let receive = async {
+        let mut last_progress = 0;
         loop {
             match events.recv().await.expect("receiver remains available") {
                 ReceiverEvent::Discovered { .. } => {}
@@ -99,7 +100,15 @@ async fn exercise_file_transfer(flags: u32, accept: bool) {
                         return Vec::new();
                     }
                 }
-                ReceiverEvent::Received { paths, .. } => return paths,
+                ReceiverEvent::Progress { received, total, .. } => {
+                    assert_eq!(total, 65_536);
+                    assert!(received >= last_progress && received <= total);
+                    last_progress = received;
+                }
+                ReceiverEvent::Received { paths, .. } => {
+                    assert!(last_progress > 0);
+                    return paths;
+                }
                 ReceiverEvent::Failed { reason, .. } => panic!("receiver failed: {reason}"),
                 other => panic!("unexpected receiver event: {other:?}"),
             }

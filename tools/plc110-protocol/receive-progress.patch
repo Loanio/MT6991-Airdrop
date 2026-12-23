@@ -128,3 +128,25 @@ diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
              ReceiverEvent::Withdrawn { .. } => eprintln!("the request was withdrawn"),
              // SEC-4: shown, never opened.
              ReceiverEvent::Urls { urls, .. } => {
+diff --git a/crates/owly-airdrop/tests/harness/mod.rs b/crates/owly-airdrop/tests/harness/mod.rs
+--- a/crates/owly-airdrop/tests/harness/mod.rs
++++ b/crates/owly-airdrop/tests/harness/mod.rs
+@@ -194,10 +194,14 @@
+ impl Running {
+     /// The next event, failing the test after `secs`.
+     pub async fn next(&mut self, secs: u64) -> ReceiverEvent {
+-        tokio::time::timeout(Duration::from_secs(secs), self.events.recv())
+-            .await
+-            .expect("receiver event timed out")
+-            .expect("receiver stopped")
++        tokio::time::timeout(Duration::from_secs(secs), async {
++            loop {
++                let event = self.events.recv().await.expect("receiver stopped");
++                if !matches!(event, ReceiverEvent::Progress { .. }) {
++                    return event;
++                }
++            }
++        }).await.expect("receiver event timed out")
+     }
+ 
+     /// The next `/Ask`, skipping other events, such as an earlier

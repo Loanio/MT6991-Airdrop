@@ -32,5 +32,6 @@ jobs:
           bash tools/plc110-protocol/prepare-owly.sh "$work/owly"
           cp -R tools/plc110-protocol/daemon "$work/owly/crates/plc110-daemon"
           cargo test --manifest-path "$work/owly/crates/plc110-daemon/Cargo.toml"
+          cargo test --manifest-path "$work/owly/Cargo.toml" -p owly-airdrop --features mdns --no-run
       - name: Test both directions against OPAirDrop
         run: bash tools/plc110-protocol/test-interop.sh
