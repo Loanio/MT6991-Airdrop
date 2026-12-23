@@ -198,6 +198,84 @@ def map_wonder_sta_connection(path: Path) -> None:
         "utf-8", errors="surrogateescape"))
 
 
+def renew_wonder_channel_grant(path: Path) -> None:
+    """Renew the PLC110 Wonder channel request while its BSS remains active.
+
+    The grant interval is supplied by CNM. The original Wonder timeout only
+    releases the request, leaving later traffic without a renewed request.
+    """
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+
+    def replace_in_function(name: str, old: str, new: str) -> None:
+        """Replace one exact fragment in a pinned driver function."""
+        nonlocal source
+        start = source.index(name)
+        end = source.index("\n}", start) + 2
+        body = source[start:end]
+        if body.count(old) != 1:
+            raise SystemExit("Unexpected Wonder channel layout in " + name)
+        source = source[:start] + body.replace(old, new, 1) + source[end:]
+
+    # Insert constants immediately before their first use.
+    start = source.index("void wonFsmRunEventTimeout(")
+    if "PLC110_WON_LEASE_MS" in source:
+        raise SystemExit("Wonder channel renewal was already applied")
+    source = (source[:start] +
+              "/** @brief Maximum requested Wonder channel interval in milliseconds. */\n"
+              "#define PLC110_WON_LEASE_MS 2000U\n"
+              "/** @brief Maximum delay before renewing a channel request. */\n"
+              "#define PLC110_WON_RENEW_MS 1500U\n\n" + source[start:])
+
+    replace_in_function(
+        "static void wonStartBssReqCh(",
+        "prChnlReqInfo->u4MaxInterval = 500; /* ms */",
+        "prChnlReqInfo->u4MaxInterval = PLC110_WON_LEASE_MS;",
+    )
+    release = """\t\tif (prWonChnlReqInfo->fgIsChannelRequested)
+\t\t\twonFuncReleaseCh(prAdapter, ucBssIndex,
+\t\t\t\tprWonChnlReqInfo);
+"""
+    replace_in_function(
+        "void wonFsmRunEventTimeout(", release,
+        release + """
+\t\t/* Renew only a live Wonder BSS; IDLE must remain stopped. */
+\t\tif (prWonRoleFsmInfo->eCurrentState == WON_ROLE_STATE_NORMAL_TR &&
+\t\t    prAdapter->fgIsWONRunning && IS_BSS_ACTIVE(prWonBssInfo)) {
+\t\t\twonFuncAcquireCh(prAdapter, ucBssIndex, prWonChnlReqInfo);
+\t\t\tcnmTimerStartTimer(prAdapter,
+\t\t\t\t&(prWonRoleFsmInfo->rWonFsmTimeoutTimer),
+\t\t\t\tPLC110_WON_LEASE_MS);
+\t\t}
+""",
+    )
+    grant = "\tnicUpdateBssEx(prAdapter, prMsgChGrant->ucBssIndex, FALSE);"
+    replace_in_function(
+        "void wonChGrant(",
+        grant,
+        grant + """
+
+\t/* Renew before the interval granted by CNM expires. */
+\tif (prAdapter->fgIsWONRunning && prMsgChGrant->u4GrantInterval >= 100) {
+\t\tstruct WON_ROLE_FSM_INFO *role =
+\t\t\tWON_ROLE_INDEX_2_ROLE_FSM_INFO(prAdapter, WON_DEFAULT_INDEX);
+
+\t\tif (role && role->ucBssIndex == prMsgChGrant->ucBssIndex &&
+\t\t    role->eCurrentState == WON_ROLE_STATE_NORMAL_TR &&
+\t\t    role->rChnlReqInfo.fgIsChannelRequested &&
+\t\t    role->rChnlReqInfo.ucSeqNumOfChReq == prMsgChGrant->ucTokenID) {
+\t\t\tuint32_t delay = prMsgChGrant->u4GrantInterval / 2;
+
+\t\t\tif (delay > PLC110_WON_RENEW_MS)
+\t\t\t\tdelay = PLC110_WON_RENEW_MS;
+\t\t\tcnmTimerStartTimer(prAdapter, &role->rWonFsmTimeoutTimer,
+\t\t\t\tdelay);
+\t\t}
+\t}
+""",
+    )
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
+
 def disable_wonder_fixed_rate(path: Path) -> None:
     """Use firmware rate selection for WonderTap peers during PLC110 bring-up."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1767,6 +1845,7 @@ def main() -> None:
     preserve_wonder_regulatory_domain(base_root / "os/linux/gl_wondertap.c")
     defer_wonder_bss_initialization(base_root / "os/linux/gl_wondertap.c")
     honor_wonder_20mhz(base_root / "os/linux/gl_wondertap.c")
+    renew_wonder_channel_grant(base_root / "os/linux/gl_wondertap.c")
     map_wonder_sta_connection(base_root / "nic/nic_uni_cmd_event.c")
     route_wonder_action_frames(base_root / "nic/nic_rx.c")
     add_wonder_rx_counters(base_root / "nic/nic_rx.c")
