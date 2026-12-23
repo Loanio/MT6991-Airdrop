@@ -1,6 +1,6 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-wondertap-v168
+STAGE=/metadata/airdrop/ksu-wondertap-v169
 PREVIOUS=/metadata/airdrop/ksu-wondertap-v165
 UPDATE_ROOT=/data/adb/modules_update
 

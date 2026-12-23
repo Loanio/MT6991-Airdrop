@@ -204,32 +204,29 @@ module_param_cb(plc110_won_bulk_rate, &plc110_won_bulk_rate_ops,
         raise SystemExit("Unexpected Connac3x fixed-rate layout")
     selection = """
 #if CFG_SUPPORT_WONDERTAP
-\t/*
-\t * Keep vendor coexistence limits and special spatial-index rates.
-\t * Only raw, unicast 2.4 GHz data on the Wonder BMC path is eligible.
-\t */
-\tif (ucSpeIdx == 0 && prMsduInfo->ucRateMode == MSDU_RATE_MODE_MANUAL_DESC &&
-\t    prMsduInfo->ucStaRecIndex == STA_REC_INDEX_BMCAST &&
-\t    prMsduInfo->fgIs802_11 &&
-\t    IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
-\t    !IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr) &&
-\t    kalQueryPacketLength(prMsduInfo->prPacket) >= 512 &&
-\t    (u2RateCode == RATE_CCK_1M_LONG || u2RateCode == RATE_OFDM_6M ||
-\t     u2RateCode == RATE_OFDM_12M || u2RateCode == RATE_OFDM_18M)) {
-\t\tstruct BSS_INFO *prWonBssInfo = GET_BSS_INFO_BY_INDEX(
-\t\t\tprAdapter, prMsduInfo->ucBssIndex);
-\t\tuint8_t *pucFrame = NULL;
+	/*
+	 * Use the classified MSDU metadata. Internal management packets can
+	 * contain a raw buffer instead of an skb in prPacket.
+	 */
+	if (ucSpeIdx == 0 && prMsduInfo->ucRateMode == MSDU_RATE_MODE_MANUAL_DESC &&
+	    prMsduInfo->eSrc == TX_PACKET_OS &&
+	    prMsduInfo->ucPacketType == TX_PACKET_TYPE_DATA &&
+	    prMsduInfo->ucStaRecIndex == STA_REC_INDEX_BMCAST &&
+	    prMsduInfo->fgIs802_11 && prMsduInfo->ucMacHeaderLength == 26 &&
+	    prMsduInfo->u2FrameLength >= 512 &&
+	    IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
+	    !IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr) &&
+	    (u2RateCode == RATE_CCK_1M_LONG || u2RateCode == RATE_OFDM_6M ||
+	     u2RateCode == RATE_OFDM_12M || u2RateCode == RATE_OFDM_18M)) {
+		struct BSS_INFO *prWonBssInfo = GET_BSS_INFO_BY_INDEX(
+			prAdapter, prMsduInfo->ucBssIndex);
 
-\t\tif (prWonBssInfo && prWonBssInfo->eBand == BAND_2G4 &&
-\t\t    prWonBssInfo->u4CoexPhyRateLimit == 0) {
-\t\t\tkalGetPacketBuf(prMsduInfo->prPacket, &pucFrame);
-\t\t\t/* The first frame-control byte identifies 802.11 data frames. */
-\t\t\tif (pucFrame && (pucFrame[0] & 0x0c) == 0x08) {
-\t\t\t\tu2RateCode = RATE_OFDM_24M;
-\t\t\t\tatomic64_inc(&plc110_won_bulk_rate);
-\t\t\t}
-\t\t}
-\t}
+		if (prWonBssInfo && prWonBssInfo->eBand == BAND_2G4 &&
+		    prWonBssInfo->u4CoexPhyRateLimit == 0) {
+			u2RateCode = RATE_OFDM_24M;
+			atomic64_inc(&plc110_won_bulk_rate);
+		}
+	}
 #endif
 """
     body = body.replace(anchor, anchor + selection, 1)
