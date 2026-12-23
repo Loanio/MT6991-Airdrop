@@ -66,3 +66,5 @@ The AWDL DNS suffix encoding is checked against the public [service response fix
 The PLC110 sender bounds its TCP send buffer to keep application writes paced by the AWDL link. The write timeout reports a transport timeout.
 
 PLC110 retains transmitted TCP data until a cumulative peer acknowledgement arrives. When an acknowledgement is delayed, the oldest pending frame in each flow is retried across AWDL channel visits. Retries stop on acknowledgement or after the bounded retention period; periodic logs report pending frames and retry attempts.
+
+The TCP retry tracker also observes selective acknowledgements. It stops replaying a frame after any part is acknowledged, and replaces it with the latest kernel retransmission when the sequence starts at the same byte. PLC110 sockets advertise an MSS of 256 to reduce the size of packets sent over the radio.

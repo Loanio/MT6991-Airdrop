@@ -1,0 +1,140 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -88,6 +88,8 @@
+     ack: u32,
+     flags: u8,
+     payload: u32,
++    /// Selectively acknowledged sequence ranges.
++    sacks: Vec<(u32, u32)>,
+ }
+ 
+ /// A transmitted TCP data segment, ending at the next sequence number.
+@@ -121,6 +123,26 @@
+         if header_len < 20 || header_len > tcp.len() {
+             return None;
+         }
++        let mut sacks = Vec::new();
++        let mut options = &tcp[20..header_len];
++        while !options.is_empty() {
++            match options[0] {
++                0 => break,
++                1 => { options = &options[1..]; continue; }
++                _ => {}
++            }
++            if options.len() < 2 { break; }
++            let len = options[1] as usize;
++            if len < 2 || len > options.len() { break; }
++            if options[0] == 5 && len >= 10 && (len - 2) % 8 == 0 {
++                for block in options[2..len].chunks_exact(8) {
++                    let start = u32::from_be_bytes([block[0], block[1], block[2], block[3]]);
++                    let end = u32::from_be_bytes([block[4], block[5], block[6], block[7]]);
++                    if (end.wrapping_sub(start) as i32) > 0 { sacks.push((start, end)); }
++                }
++            }
++            options = &options[len..];
++        }
+         Some(TcpPacket {
+             key: SynKey {
+                 local: m.src, remote: m.dst,
+@@ -129,7 +151,7 @@
+                 sequence: u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]),
+             },
+             ack: u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]),
+-            flags: tcp[13], payload: (len - header_len) as u32,
++            flags: tcp[13], payload: (len - header_len) as u32, sacks,
+         })
+     })
+ }
+@@ -158,6 +180,24 @@
+         && packet.key.local_port == span.key.remote_port
+         && packet.key.remote_port == span.key.local_port
+         && (packet.ack.wrapping_sub(span.end) as i32) >= 0
++}
++
++/// Stops replaying a frame once any of its bytes have been acknowledged.
++///
++/// @param span The transmitted range.
++/// @param packet The received TCP acknowledgement.
++/// @return Whether cumulative or selective acknowledgement covers part of the range.
++#[cfg(feature = "plc110-data-probe")]
++fn confirms_part(span: DataSpan, packet: &TcpPacket) -> bool {
++    if packet.flags & 0x10 == 0 || packet.key.local != span.key.remote
++        || packet.key.remote != span.key.local || packet.key.local_port != span.key.remote_port
++        || packet.key.remote_port != span.key.local_port { return false; }
++    if acknowledges(span, packet) || (packet.ack.wrapping_sub(span.key.sequence) as i32) > 0 {
++        return true;
++    }
++    packet.sacks.iter().any(|&(start, end)| overlaps(span, DataSpan {
++        key: SynKey { sequence: start, ..span.key }, end,
++    }))
+ }
+ 
+ /// A transmitted frame awaiting a cumulative TCP acknowledgement.
+@@ -505,7 +545,7 @@
+         if !self.pending_data.is_empty() {
+             if let Input::Frame { bytes, .. } = &input {
+                 if let Some(packet) = tcp_packet(bytes) {
+-                    self.pending_data.retain(|p| !acknowledges(p.span, &packet));
++                    self.pending_data.retain(|p| !confirms_part(p.span, &packet));
+                 }
+             }
+         }
+@@ -658,7 +698,12 @@
+                         Ok(()) => {
+                             pending.attempts += 1;
+                             self.tx.copies += 1;
+-                            pending.ready = now.plus(SYN_SWEEP_INTERVAL_US);
++                            let delay = if pending.attempts < u64::from(SYN_SWEEP_COPIES) {
++                                SYN_SWEEP_INTERVAL_US
++                            } else {
++                                DATA_RETRY_START_US
++                            };
++                            pending.ready = now.plus(delay);
+                         }
+                         Err(_) => { self.full = true; self.tx.again += 1; }
+                     }
+@@ -684,7 +729,12 @@
+                 Ok(()) => {
+                     #[cfg(feature = "plc110-data-probe")]
+                     if let Some((span, frame)) = data {
+-                        if self.pending_data.len() < MAX_PENDING_DATA
++                        if let Some(p) = self.pending_data.iter_mut().find(|p|
++                            same_flow(p.span.key, span.key) && p.span.key.sequence == span.key.sequence)
++                        {
++                            // The kernel may retransmit a shorter segment with a fresh timestamp.
++                            *p = PendingData { span, frame, ready: now.plus(DATA_RETRY_START_US), created: now, attempts: 0 };
++                        } else if self.pending_data.len() < MAX_PENDING_DATA
+                             && !self.pending_data.iter().any(|p| overlaps(p.span, span))
+                         {
+                             self.pending_data.push_back(PendingData {
+@@ -977,6 +1027,21 @@
+         let ack = tcp_packet(&frame::data_frame(remote, local, 4, 4, &ip)).unwrap();
+         assert!(!acknowledges(span, &ack));
+         assert!(!acknowledges(other, &ack));
++        assert!(confirms_part(span, &ack));
++        assert!(!confirms_part(other, &ack));
++        ip.resize(72, 0);
++        ip[5] = 32;
++        ip[52] = 0x80;
++        ip[48..52].copy_from_slice(&u32::MAX.to_be_bytes());
++        ip[60..64].copy_from_slice(&[1, 1, 5, 10]);
++        ip[64..68].copy_from_slice(&0u32.to_be_bytes());
++        ip[68..72].copy_from_slice(&2u32.to_be_bytes());
++        let sack = tcp_packet(&frame::data_frame(remote, local, 5, 5, &ip)).unwrap();
++        assert!(confirms_part(span, &sack));
++        assert!(!confirms_part(later, &sack));
++        ip[61] = 0;
++        let malformed = tcp_packet(&frame::data_frame(remote, local, 6, 6, &ip)).unwrap();
++        assert!(!confirms_part(span, &malformed));
+     }
+ 
+     /// Uses ordinary copy spacing when the receiver has no observed phase.
+--- a/crates/owly-airdrop/src/driver/segment.rs
++++ b/crates/owly-airdrop/src/driver/segment.rs
+@@ -7,4 +7,4 @@
+ 
+-/// Maximum TCP payload used on the project AWDL link.
+-const MAX_SEGMENT: u32 = 512;
++/// Bounds TCP segments for the PLC110 radio link.
++const MAX_SEGMENT: u32 = 256;
+ 
