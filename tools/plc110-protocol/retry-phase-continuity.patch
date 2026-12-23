@@ -1,0 +1,121 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -356,7 +356,23 @@
+     frame: Frame,
+     ready: Time,
+     created: Time,
++    /// Time of the latest kernel-provided frame, for TCP timestamp refresh.
++    frame_at: Time,
+     attempts: u64,
++}
++
++#[cfg(feature = "plc110-data-probe")]
++impl PendingData {
++    /// Updates a kernel retransmission while retaining the radio sweep schedule.
++    ///
++    /// @param span The latest TCP range, which may be shorter.
++    /// @param frame The latest frame supplied by the kernel.
++    /// @param now The time the replacement was transmitted.
++    fn replace_frame(&mut self, span: DataSpan, frame: Frame, now: Time) {
++        self.span = span;
++        self.frame = frame;
++        self.frame_at = now;
++    }
+ }
+ 
+ /// Compares TCP flows without comparing their sequence numbers.
+@@ -878,7 +894,7 @@
+             {
+                 let mut pending = self.pending_data.remove(index).expect("pending data exists");
+                 if let Some(mut frame) = self.node.repeat_data(&pending.frame) {
+-                    refresh_retry_timestamp(&mut frame.bytes, now.since(pending.created));
++                    refresh_retry_timestamp(&mut frame.bytes, now.since(pending.frame_at));
+                     acknowledge_tcp_data(&mut frame);
+                     match self.air.send(frame) {
+                         Ok(()) => {
+@@ -924,13 +940,15 @@
+                         if let Some(p) = self.pending_data.iter_mut().find(|p|
+                             same_flow(p.span.key, span.key) && p.span.key.sequence == span.key.sequence)
+                         {
+-                            // The kernel may retransmit a shorter segment with a fresh timestamp.
+-                            *p = PendingData { span, frame, ready: now.plus(DATA_RETRY_START_US), created: now, attempts: 0 };
++                            // A kernel retransmission can be shorter. Keep the sweep
++                            // phase and deadline so repeated RTOs cannot restart it.
++                            p.replace_frame(span, frame, now);
+                         } else if self.pending_data.len() < MAX_PENDING_DATA
+                             && !self.pending_data.iter().any(|p| overlaps(p.span, span))
+                         {
+                             self.pending_data.push_back(PendingData {
+-                                span, frame, ready: now.plus(DATA_RETRY_START_US), created: now, attempts: 0,
++                                span, frame, ready: now.plus(DATA_RETRY_START_US), created: now,
++                                frame_at: now, attempts: 0,
+                             });
+                         }
+                     }
+@@ -980,6 +998,19 @@
+         Some(wait)
+     }
+ 
++    /// Schedules a pending TCP retry without constraining its sweep to a learned window.
++    ///
++    /// The peer's transmit phase can change before a missing segment is received.
++    /// Keep peer validity, pacing and advertised slot checks while sweeping.
++    ///
++    /// @param pending The TCP frame awaiting acknowledgement.
++    /// @param now The current time.
++    /// @return The delay in microseconds, or None if the peer has left.
++    #[cfg(feature = "plc110-data-probe")]
++    fn data_retry_wait(&self, pending: &PendingData, now: Time) -> Option<u64> {
++        transmission_wait(now, pending.ready, self.next_unicast, self.node.send_wait(pending.frame.to, now))
++    }
++
+     /// Finds a TCP frame whose acknowledgement has not arrived.
+     ///
+     /// @param now The current time.
+@@ -987,7 +1018,7 @@
+     #[cfg(feature = "plc110-data-probe")]
+     fn ready_data(&self, now: Time) -> Option<usize> {
+         data_heads(&self.pending_data).find_map(|(i, p)| {
+-            (self.scheduled_wait(&p.frame, p.ready, now) == Some(0)).then_some(i)
++            (self.data_retry_wait(p, now) == Some(0)).then_some(i)
+         })
+     }
+ 
+@@ -1035,7 +1066,7 @@
+             self.scheduled_wait(&copy.frame, copy.ready, now).unwrap_or(0));
+         #[cfg(feature = "plc110-data-probe")]
+         let data = data_heads(&self.pending_data)
+-            .map(|(_, p)| self.scheduled_wait(&p.frame, p.ready, now).unwrap_or(0));
++            .map(|(_, p)| self.data_retry_wait(p, now).unwrap_or(0));
+         #[cfg(not(feature = "plc110-data-probe"))]
+         let data = core::iter::empty::<u64>();
+         let wait = originals.chain(copies).chain(data).min()?;
+@@ -1218,6 +1249,27 @@
+         assert_eq!(windows.wait(Time(period * (PHASE_HISTORY + 3))), None);
+         windows.observe(Time(period * (PHASE_HISTORY + 3)));
+         assert_eq!(windows.wait(Time(period * (PHASE_HISTORY + 4))), None);
++    }
++
++    /// Verifies kernel retransmission preserves the radio sweep and refreshes its frame time.
++    #[cfg(feature = "plc110-data-probe")]
++    #[test]
++    fn replacing_a_frame_preserves_the_sweep() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let remote = MacAddr([2, 0, 0, 0, 0, 2]);
++        let key = SynKey { local, remote, local_port: 1, remote_port: 2, sequence: 100 };
++        let span = DataSpan { key, end: 200 };
++        let frame = Frame { bytes: alloc::vec![1], to: remote, rate: crate::TxRate::BASIC, no_ack: false };
++        let mut pending = PendingData {
++            span, frame: frame.clone(), ready: Time(400), created: Time(100),
++            frame_at: Time(100), attempts: 17,
++        };
++        pending.replace_frame(DataSpan { end: 150, ..span }, frame, Time(350));
++        assert_eq!(pending.span.end, 150);
++        assert_eq!(pending.ready, Time(400));
++        assert_eq!(pending.created, Time(100));
++        assert_eq!(pending.frame_at, Time(350));
++        assert_eq!(pending.attempts, 17);
+     }
+ 
+     /// Verifies acknowledgement, overlap and flow ordering across sequence wrap.
