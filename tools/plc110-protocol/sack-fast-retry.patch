@@ -1,0 +1,120 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -54,6 +54,9 @@
+ /// Delay before retrying unacknowledged TCP data on the radio.
+ #[cfg(feature = "plc110-data-probe")]
+ const DATA_RETRY_START_US: u64 = 100_000;
++/// Allows a reordered segment to arrive before the first SACK-triggered retry.
++#[cfg(feature = "plc110-data-probe")]
++const DATA_SACK_GRACE_US: u64 = 20_000;
+ /// Maximum time to keep a TCP frame without a cumulative acknowledgement.
+ #[cfg(feature = "plc110-data-probe")]
+ const DATA_RETRY_HOLD_US: u64 = 10_000_000;
+@@ -350,6 +353,23 @@
+     }))
+ }
+ 
++/// Detects a missing range preceding selectively acknowledged data in the same flow.
++///
++/// @param span The transmitted range.
++/// @param packet The received TCP acknowledgement.
++/// @return Whether a later SACK indicates a possible gap before it.
++#[cfg(feature = "plc110-data-probe")]
++fn sack_reveals_gap(span: DataSpan, packet: &TcpPacket) -> bool {
++    packet.flags & 0x17 == 0x10
++        && packet.key.local == span.key.remote && packet.key.remote == span.key.local
++        && packet.key.local_port == span.key.remote_port
++        && packet.key.remote_port == span.key.local_port
++        && (packet.ack.wrapping_sub(span.key.sequence) as i32) <= 0
++        && !confirms_part(span, packet)
++        && packet.sacks.iter().any(|&(start, end)|
++            (end.wrapping_sub(start) as i32) > 0 && (start.wrapping_sub(span.end) as i32) >= 0)
++}
++
+ /// A transmitted frame awaiting a cumulative TCP acknowledgement.
+ #[cfg(feature = "plc110-data-probe")]
+ struct PendingData {
+@@ -364,6 +384,21 @@
+ 
+ #[cfg(feature = "plc110-data-probe")]
+ impl PendingData {
++    /// Removes acknowledged data and advances the first retry for a SACK gap.
++    ///
++    /// @param packet The received TCP acknowledgement.
++    /// @param received The radio receive time.
++    /// @return Whether the frame remains pending.
++    fn observe_ack(&mut self, packet: &TcpPacket, received: Time) -> bool {
++        if confirms_part(self.span, packet) {
++            return false;
++        }
++        if self.attempts == 0 && sack_reveals_gap(self.span, packet) {
++            self.ready = self.ready.min(received.plus(DATA_SACK_GRACE_US));
++        }
++        true
++    }
++
+     /// Updates a kernel retransmission while retaining the radio sweep schedule.
+     ///
+     /// @param span The latest TCP range, which may be shorter.
+@@ -737,9 +772,9 @@
+         }
+         #[cfg(feature = "plc110-data-probe")]
+         if !self.pending_data.is_empty() {
+-            if let Input::Frame { bytes, .. } = &input {
++            if let Input::Frame { bytes, rx_time, .. } = &input {
+                 if let Some(packet) = tcp_packet(bytes) {
+-                    self.pending_data.retain(|p| !confirms_part(p.span, &packet));
++                    self.pending_data.retain_mut(|p| p.observe_ack(&packet, *rx_time));
+                 }
+             }
+         }
+@@ -1275,6 +1310,48 @@
+         assert_eq!(pending.attempts, 17);
+     }
+ 
++    /// Verifies SACK gap scheduling, reordering grace, and flow isolation.
++    #[cfg(feature = "plc110-data-probe")]
++    #[test]
++    fn sack_gaps_advance_only_the_first_retry() {
++        let local = MacAddr([2, 0, 0, 0, 0, 1]);
++        let remote = MacAddr([2, 0, 0, 0, 0, 2]);
++        let key = SynKey { local, remote, local_port: 1, remote_port: 2, sequence: u32::MAX - 3 };
++        let span = DataSpan { key, end: 4 };
++        let frame = Frame { bytes: alloc::vec![1], to: remote, rate: crate::TxRate::BASIC, no_ack: false };
++        let mut pending = PendingData {
++            span, frame, ready: Time(100_000), created: Time(0), frame_at: Time(0), attempts: 0,
++        };
++        let mut packet = TcpPacket {
++            key: SynKey { local: remote, remote: local, local_port: 2, remote_port: 1, sequence: 0 },
++            ack: u32::MAX - 3, flags: 0x10, payload: 0, sacks: alloc::vec![(8, 16)],
++        };
++        assert!(sack_reveals_gap(span, &packet));
++        assert!(pending.observe_ack(&packet, Time(10_000)));
++        assert_eq!(pending.ready, Time(30_000));
++        assert!(pending.observe_ack(&packet, Time(20_000)));
++        assert_eq!(pending.ready, Time(30_000));
++        pending.attempts = 1;
++        pending.ready = Time(80_000);
++        assert!(pending.observe_ack(&packet, Time(25_000)));
++        assert_eq!(pending.ready, Time(80_000));
++        packet.key.local_port = 3;
++        assert!(!sack_reveals_gap(span, &packet));
++        packet.key.local_port = 2;
++        packet.sacks = alloc::vec![(0, 4)];
++        assert!(!pending.observe_ack(&packet, Time(30_000)));
++        packet.sacks = alloc::vec![(u32::MAX - 10, u32::MAX - 5)];
++        assert!(!sack_reveals_gap(span, &packet));
++        packet.sacks.clear();
++        assert!(!sack_reveals_gap(span, &packet));
++        packet.sacks.push((8, 16));
++        packet.flags = 0x14;
++        assert!(!sack_reveals_gap(span, &packet));
++        packet.flags = 0x10;
++        packet.ack = 1;
++        assert!(!pending.observe_ack(&packet, Time(40_000)));
++    }
++
+     /// Verifies acknowledgement, overlap and flow ordering across sequence wrap.
+     #[cfg(feature = "plc110-data-probe")]
+     #[test]
