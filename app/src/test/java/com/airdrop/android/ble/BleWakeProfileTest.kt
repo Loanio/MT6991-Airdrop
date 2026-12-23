@@ -2,24 +2,19 @@ package com.airdrop.android.ble
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Tests AirDrop wake payloads and advertising phases. */
 class BleWakeProfileTest {
-    /** Discovery and transfers retain the same rotating advertisement. */
-    @Test fun selectsProfilesAndRotation() {
+    /** All active holds use the same profile, including a receiver hold. */
+    @Test fun selectsStableProfile() {
         assertEquals(BleWakeProfile.IDLE, bleWakeProfile(emptySet()))
-        assertEquals(BleWakeProfile.IDLE, bleWakeProfile(setOf("receiver-active")))
+        assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("receiver-active")))
         assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("receiver-active", "share-sheet")))
         assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("wake")))
         assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("share-sheet", "send:peer")))
         assertEquals(BleWakeProfile.DISCOVERY, bleWakeProfile(setOf("receiver-active", "transfer:42")))
-        assertTrue(shouldRotateBleWake(BleWakeProfile.DISCOVERY))
-        assertFalse(shouldRotateBleWake(BleWakeProfile.IDLE))
-        assertFalse(shouldRotateBleWake(null))
-        assertEquals(1_500L, BLE_WAKE_ROTATION_MS)
     }
 
     /** Version 3 carries the session tag and version 1 leaves reserved bytes clear. */

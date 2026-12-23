@@ -28,15 +28,9 @@ object BleWakeAdvertiser {
 
     private const val APPLE_COMPANY_ID = 0x004C
 
-    private const val AIRDROP_VERSION_LEGACY = 0x01
-
     private const val MAX_HOLD_MS = 10 * 60_000L
 
     private const val SWEEP_MS = 5_000L
-
-    private const val SWITCH_RETRY_MS = 200L
-
-    private const val MAX_SWITCH_RETRIES = 5
 
     private const val MAX_RETRIES = 3
     private const val RETRY_MS = 2_000L
@@ -55,16 +49,8 @@ object BleWakeAdvertiser {
     private var startedAt = 0L
     private var retries = 0
     private var grantTried = false
-    private var liveV3Data: AdvertiseData? = null
-    private var liveV1Data: AdvertiseData? = null
-    private var liveSettings: AdvertiseSettings? = null
-    private var profile: BleWakeProfile? = null
-    private var liveV3Bytes: ByteArray? = null
-    private var liveV1Bytes: ByteArray? = null
-    private var showingLegacyV1 = false
-
+    private var legacyCallback: AdvertiseCallback? = null
     private val holdsIn = HashMap<String, Long>()
-
     private val holds = LinkedHashSet<String>()
 
     @Synchronized fun attach(ctx: Context) {
@@ -109,15 +95,8 @@ object BleWakeAdvertiser {
                 retries = 0
                 callback = null
                 advertiser = null
-                profile = null
-                showingLegacyV1 = false
+                legacyCallback = null
                 handler?.removeCallbacks(sweep)
-                cancelRefresh()
-                liveV3Data = null
-                liveV1Data = null
-                liveSettings = null
-                liveV3Bytes = null
-                liveV1Bytes = null
             }
             BluetoothAdapter.STATE_ON -> {
                 if (holds.isNotEmpty() && !running) {
@@ -146,7 +125,6 @@ object BleWakeAdvertiser {
             if (holdMs > 0) holdsIn[reason] = SystemClock.elapsedRealtime() + holdMs
             if (running) {
                 Log.i(TAG, "$MARK hold+ $reason (holds=${holds.size}) already advertising for ${(SystemClock.elapsedRealtime() - startedAt) / 1000}s")
-                reconcileProfile()
                 armSweep()
                 return@onThread
             }
@@ -159,7 +137,7 @@ object BleWakeAdvertiser {
             if (!holds.remove(reason)) return@onThread
             holdsIn.remove(reason)
             Log.i(TAG, "$MARK hold- $reason (holds=${holds.size})")
-            if (holds.isEmpty()) end("last hold released") else reconcileProfile()
+            if (holds.isEmpty()) end("last hold released")
         }
     }
 
@@ -224,21 +202,9 @@ object BleWakeAdvertiser {
             return
         }
 
-        val bytesV3 = payload()
-        val bytesV1 = legacyPayload()
-        val dataV3 = advertiseData(bytesV3)
-        val dataV1 = advertiseData(bytesV1)
-        val selected = bleWakeProfile(holds)
-        profile = selected
-        val settings = settingsFor(selected)
-
-        liveV3Bytes = bytesV3
-        liveV1Bytes = bytesV1
-        liveV3Data = dataV3
-        liveV1Data = dataV1
-        liveSettings = settings
-        showingLegacyV1 = false
-        startWithData(adv, settings, dataV3, bytesV3, reason, why, refresh = false, switchRetries = 0)
+        val bytes = payload()
+        val settings = settingsFor(bleWakeProfile(holds))
+        startWithData(adv, settings, advertiseData(bytes), bytes, reason, why)
     }
 
     /** Selects the advertising rate and power for the current protocol phase. */
@@ -255,27 +221,6 @@ object BleWakeAdvertiser {
             .build()
     }
 
-    /** Changes the active advertisement only when the protocol phase changes. */
-    private fun reconcileProfile() {
-        if (!running || holds.isEmpty()) return
-        val wanted = bleWakeProfile(holds)
-        if (profile == wanted) return
-        val adv = advertiser ?: return
-        val data = liveV3Data ?: return
-        val bytes = liveV3Bytes ?: return
-        val old = callback
-        cancelRefresh()
-        callback = null
-        running = false
-        stopAdvertisement(adv, old)
-        profile = wanted
-        val settings = settingsFor(wanted)
-        liveSettings = settings
-        showingLegacyV1 = false
-        Log.i(TAG, "$MARK switching profile to $wanted")
-        startWithData(adv, settings, data, bytes, holds.first(), "profile change", refresh = true, switchRetries = 0)
-    }
-
     private fun advertiseData(bytes: ByteArray): AdvertiseData =
         AdvertiseData.Builder()
             .setIncludeDeviceName(false)
@@ -283,6 +228,16 @@ object BleWakeAdvertiser {
             .addManufacturerData(APPLE_COMPANY_ID, bytes)
             .build()
 
+    /**
+     * Starts the primary advertisement and retains its identity for the active hold.
+     *
+     * @param adv Android BLE advertiser.
+     * @param settings Primary advertising settings.
+     * @param data Primary manufacturer data.
+     * @param bytes Payload used for logging.
+     * @param reason First active hold.
+     * @param why Reason for starting.
+     */
     private fun startWithData(
         adv: BluetoothLeAdvertiser,
         settings: AdvertiseSettings,
@@ -290,72 +245,46 @@ object BleWakeAdvertiser {
         bytes: ByteArray,
         reason: String,
         why: String,
-        refresh: Boolean,
-        switchRetries: Int,
     ) {
-        val version = if (bytes.getOrNull(10) == AIRDROP_VERSION_LEGACY.toByte()) 1 else 3
         val cb = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
                 val self = this
                 onThread {
                     if (callback !== self) {
-                        Log.i(TAG, "$MARK ignoring stale start success for $reason")
                         stopAdvertisement(adv, self)
                         return@onThread
                     }
-                    if (!refresh) startedAt = SystemClock.elapsedRealtime()
-                    running = true; retries = 0
+                    startedAt = SystemClock.elapsedRealtime()
+                    running = true
+                    retries = 0
                     Log.i(
                         TAG,
-                        "$MARK ${if (refresh) "refreshed" else "advertising"} AirDrop wake " +
-                            "($why for $reason, version=$version): mode=${settingsInEffect.mode} " +
-                            "tx=${settingsInEffect.txPowerLevel} connectable=${settingsInEffect.isConnectable} " +
-                            "company=${"0x%04x".format(APPLE_COMPANY_ID)} payload=${hex(bytes)}",
+                        "$MARK advertising AirDrop wake ($why for $reason, version=3): " +
+                            "mode=${settingsInEffect.mode} tx=${settingsInEffect.txPowerLevel} " +
+                            "connectable=${settingsInEffect.isConnectable} payload=${hex(bytes)}",
                     )
+                    startLegacy(adv)
                     armSweep()
-                    reconcileProfile()
-                    scheduleRefresh()
                 }
             }
 
             override fun onStartFailure(errorCode: Int) {
                 val self = this
                 onThread {
-                    if (callback !== self) {
-                        Log.i(TAG, "$MARK ignoring stale start failure for $reason")
-                        return@onThread
-                    }
-                    when (errorCode) {
-                        AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> {
-                            if (refresh && switchRetries < MAX_SWITCH_RETRIES) {
-                                Log.w(
-                                    TAG,
-                                    "$MARK refresh version=$version answered ALREADY_STARTED; retry " +
-                                        "${switchRetries + 1}/$MAX_SWITCH_RETRIES in ${SWITCH_RETRY_MS}ms",
-                                )
-                                handler?.postDelayed({
-                                    if (callback !== self || holds.isEmpty()) return@postDelayed
-                                    startWithData(adv, settings, data, bytes, reason, why, refresh = true, switchRetries = switchRetries + 1)
-                                }, SWITCH_RETRY_MS)
-                            } else if (refresh) {
-                                running = false
-                                callback = null; advertiser = null
-                                Log.w(TAG, "$MARK refresh version=$version failed after ${switchRetries + 1} ALREADY_STARTED answers")
-                                fail(adapterOff = false)
-                            } else {
-                                running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
-                                Log.w(TAG, "$MARK start answered ALREADY_STARTED; advertisement is up, keeping ${holds.size} hold(s)")
-                                armSweep()
-                                reconcileProfile()
-                                scheduleRefresh()
-                            }
-                        }
-                        else -> {
-                            running = false
-                            if (callback === self) { callback = null; advertiser = null }
-                            Log.w(TAG, "$MARK ${if (refresh) "refresh" else "start"} failed: ${failureName(errorCode)} (for $reason)")
-                            fail(adapterOff = false)
-                        }
+                    if (callback !== self) return@onThread
+                    if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) {
+                        running = true
+                        startedAt = SystemClock.elapsedRealtime()
+                        retries = 0
+                        Log.w(TAG, "$MARK primary advertisement already started")
+                        startLegacy(adv)
+                        armSweep()
+                    } else {
+                        running = false
+                        callback = null
+                        advertiser = null
+                        Log.w(TAG, "$MARK start failed: ${failureName(errorCode)} (for $reason)")
+                        fail(adapterOff = false)
                     }
                 }
             }
@@ -367,63 +296,57 @@ object BleWakeAdvertiser {
             adv.startAdvertising(settings, data, cb)
         } catch (t: Throwable) {
             if (callback === cb) { callback = null; advertiser = null }
-            Log.w(TAG, "$MARK startAdvertising threw for $reason (version=$version): $t")
-            if (refresh) running = false
+            Log.w(TAG, "$MARK startAdvertising threw for $reason: $t")
             fail(adapterOff = false)
         }
     }
 
-    private fun scheduleRefresh() {
-        val h = handler ?: return
-        h.removeCallbacks(refresh)
-        if (running && holds.isNotEmpty() && shouldRotateBleWake(profile)) {
-            h.postDelayed(refresh, BLE_WAKE_ROTATION_MS)
-        }
-    }
+    /**
+     * Starts a legacy advertisement without restarting the primary advertisement.
+     *
+     * @param adv Android BLE advertiser.
+     */
+    private fun startLegacy(adv: BluetoothLeAdvertiser) {
+        if (legacyCallback != null || holds.isEmpty()) return
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+            .setConnectable(false)
+            .setTimeout(0)
+            .build()
+        val cb = object : AdvertiseCallback() {
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                val self = this
+                onThread {
+                    if (legacyCallback !== self) {
+                        stopAdvertisement(adv, self)
+                        return@onThread
+                    }
+                    Log.i(TAG, "$MARK legacy version 1 advertising started")
+                }
+            }
 
-    private fun cancelRefresh() {
-        handler?.removeCallbacks(refresh)
-    }
-
-    private val refresh = Runnable {
-        if (!running || holds.isEmpty() || !shouldRotateBleWake(profile)) {
-            if (holds.isEmpty()) end("no holds left")
-            return@Runnable
+            override fun onStartFailure(errorCode: Int) {
+                val self = this
+                onThread {
+                    if (legacyCallback !== self) return@onThread
+                    legacyCallback = null
+                    Log.w(TAG, "$MARK legacy advertisement failed: ${failureName(errorCode)}; primary retained")
+                }
+            }
         }
-        val adv = advertiser
-        val settings = liveSettings
-        val v3Data = liveV3Data
-        val v1Data = liveV1Data
-        val v3Bytes = liveV3Bytes
-        val v1Bytes = liveV1Bytes
-        val oldCb = callback
-        if (adv == null || settings == null || v3Data == null || v1Data == null || v3Bytes == null || v1Bytes == null) {
-            Log.w(TAG, "$MARK refresh state missing; restarting advertisement")
-            callback = null; advertiser = null; running = false
-            stopAdvertisement(adv, oldCb)
-            fail(adapterOff = false)
-            return@Runnable
+        legacyCallback = cb
+        try {
+            adv.startAdvertising(settings, advertiseData(legacyPayload()), cb)
+        } catch (t: Throwable) {
+            legacyCallback = null
+            Log.w(TAG, "$MARK legacy startAdvertising threw: $t; primary retained")
         }
-        callback = null
-        running = false
-        stopAdvertisement(adv, oldCb)
-        showingLegacyV1 = !showingLegacyV1
-        val nextData = if (showingLegacyV1) v1Data else v3Data
-        val nextBytes = if (showingLegacyV1) v1Bytes else v3Bytes
-        val version = if (showingLegacyV1) 1 else 3
-        Log.i(TAG, "$MARK refresh tick: switching to version=$version (holds=${holds.size})")
-        startWithData(adv, settings, nextData, nextBytes, holds.first(), "scheduled refresh", refresh = true, switchRetries = 0)
     }
 
     private fun fail(adapterOff: Boolean) {
-        cancelRefresh()
-        liveV3Data = null
-        liveV1Data = null
-        liveSettings = null
-        liveV3Bytes = null
-        liveV1Bytes = null
-        showingLegacyV1 = false
-        profile = null
+        stopAdvertisement(advertiser, legacyCallback)
+        legacyCallback = null
         if (holds.isEmpty()) { scheduleIdle(); return }
         if (callback != null && !running) {
             val adv = advertiser; val cb = callback
@@ -441,7 +364,6 @@ object BleWakeAdvertiser {
     }
 
     private fun end(why: String) {
-        cancelRefresh()
         val held = holds.isEmpty()
         val adv = advertiser
         val cb = callback
@@ -451,13 +373,8 @@ object BleWakeAdvertiser {
             Log.i(TAG, "$MARK advertising stopped after ${secs}s ($why, holdsEmpty=$held)")
         }
         running = false; startedAt = 0L; retries = 0
-        profile = null
-        liveV3Data = null
-        liveV1Data = null
-        liveSettings = null
-        liveV3Bytes = null
-        liveV1Bytes = null
-        showingLegacyV1 = false
+        stopAdvertisement(adv, legacyCallback)
+        legacyCallback = null
         stopAdvertisement(adv, cb)
         scheduleIdle()
     }
@@ -553,7 +470,6 @@ object BleWakeAdvertiser {
         } else if (ctx == null) {
             scheduleIdle()
         } else if (running) {
-            reconcileProfile()
             armSweep()
         } else {
             if (callback != null && now - startIssuedAt > START_ANSWER_MS) {
@@ -567,7 +483,6 @@ object BleWakeAdvertiser {
     }
 
     private fun scheduleIdle() {
-        cancelRefresh()
         if (holds.isNotEmpty() || running) { armSweep(); return }
         val h = handler ?: return
         h.removeCallbacks(sweep)

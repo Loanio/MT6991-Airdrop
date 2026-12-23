@@ -1,33 +1,19 @@
 package com.airdrop.android.ble
 
-/** Advertising power and rotation policy for the current AirDrop phase. */
+/** Advertising power for the current AirDrop session. */
 internal enum class BleWakeProfile {
     IDLE,
     DISCOVERY,
 }
 
-/** Time between version changes while AirDrop is active. */
-internal const val BLE_WAKE_ROTATION_MS = 1_500L
-
 /**
- * Selects the advertising profile for active reasons.
+ * Selects a stable advertising profile for the lifetime of active holds.
  *
  * @param holds Active advertising reasons.
- * @return The profile to apply while these reasons remain active.
+ * @return The profile to apply when starting advertising.
  */
-internal fun bleWakeProfile(holds: Set<String>): BleWakeProfile = when {
-    holds.any { it != "receiver-active" } -> BleWakeProfile.DISCOVERY
-    else -> BleWakeProfile.IDLE
-}
-
-/**
- * Keeps version alternation active while discovering or transferring.
- *
- * @param profile The current advertising profile.
- * @return Whether the version should be alternated.
- */
-internal fun shouldRotateBleWake(profile: BleWakeProfile?): Boolean =
-    profile == BleWakeProfile.DISCOVERY
+internal fun bleWakeProfile(holds: Set<String>): BleWakeProfile =
+    if (holds.isEmpty()) BleWakeProfile.IDLE else BleWakeProfile.DISCOVERY
 
 /**
  * Creates the Apple manufacturer data for an AirDrop wake advertisement.
