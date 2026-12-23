@@ -229,6 +229,16 @@ fn configured_channel() -> u8 {
     channel
 }
 
+/// Reports progress at most twice per second while preserving the final byte count.
+fn report_progress(last: &mut Option<Instant>, now: Instant, sent: u64, total: u64) -> bool {
+    if sent == total || last.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(500)) {
+        *last = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
 fn emit(events: &broadcast::Sender<Value>, event: Value) {
     let _ = events.send(event);
 }
@@ -277,7 +287,10 @@ async fn serve_client(stream: UnixStream, commands: mpsc::Sender<Value>, events:
                     line.push('\n');
                     if write.write_all(line.as_bytes()).await.is_err() { break; }
                 }
-                Err(_) => break,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    eprintln!("PLC110 client skipped {skipped} stale events");
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
             },
         }
     }
@@ -677,11 +690,17 @@ async fn send_file(mac: String, address: MacAddr, addr: SocketAddrV6, radio_peer
     let progress_events = events.clone();
     let progress_mac = mac.clone();
     let progress = tokio::spawn(async move {
+        let mut last_report = None;
         while let Some(event) = rx.recv().await {
             let (state, sent, total) = match event {
                 SendEvent::RequestSent => ("asking", 0, 0),
                 SendEvent::Accepted => ("sending", 0, 0),
-                SendEvent::Progress(p) => ("sending", p.sent, p.total),
+                SendEvent::Progress(p) => {
+                    if !report_progress(&mut last_report, Instant::now(), p.sent, p.total) {
+                        continue;
+                    }
+                    ("sending", p.sent, p.total)
+                }
             };
             emit(&progress_events, json!({"ev":"transfer","mac":progress_mac,"state":state,"sent":sent,"total":total}));
         }
@@ -879,6 +898,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     emit(&events, json!({"ev":"incoming","id":id,"from":request.ask.sender_computer_name,
                         "model":request.ask.sender_model_name,"files":files,"urls":urls,"total":total}));
                     pending.insert(id, request);
+                }
+                Some(Internal::Receive(ReceiverEvent::Progress { id, received, total })) => {
+                    emit(&events, json!({"ev":"receiving","id":id,"received":received,"total":total}));
                 }
                 Some(Internal::Receive(ReceiverEvent::Withdrawn { id })) => {
                     pending.remove(&id);
@@ -1142,6 +1164,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// Checks that progress is bounded and the final count is always reported.
+    #[test]
+    fn reports_progress_at_a_bounded_rate() {
+        let now = std::time::Instant::now();
+        let mut last = None;
+        assert!(super::report_progress(&mut last, now, 1, 10));
+        assert!(!super::report_progress(&mut last, now + std::time::Duration::from_millis(499), 2, 10));
+        assert!(super::report_progress(&mut last, now + std::time::Duration::from_millis(500), 3, 10));
+        assert!(super::report_progress(&mut last, now + std::time::Duration::from_millis(501), 10, 10));
+    }
+
+    /// A slow client remains connected after its broadcast receiver falls behind.
+    #[tokio::test]
+    async fn client_recovers_from_lag_and_reads_commands() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixStream;
+        use tokio::sync::{broadcast, mpsc};
+        use std::time::Duration;
+
+        let (server, client) = UnixStream::pair().unwrap();
+        let (commands, mut received_commands) = mpsc::channel(4);
+        let (events, _) = broadcast::channel(2);
+        let task = tokio::spawn(super::serve_client(server, commands, events.clone()));
+        tokio::task::yield_now().await;
+        for _ in 0..8 {
+            events.send(serde_json::json!({"ev":"transfer","state":"sending"})).unwrap();
+        }
+        events.send(serde_json::json!({"ev":"transfer","state":"delivered"})).unwrap();
+        let (read, mut write) = client.into_split();
+        let mut lines = BufReader::new(read).lines();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let line = lines.next_line().await.unwrap().unwrap();
+                if line.contains("delivered") { break; }
+            }
+            write.write_all(b"{\"cmd\":\"status\"}\n").await.unwrap();
+            assert_eq!(received_commands.recv().await.unwrap()["cmd"], "status");
+        }).await.unwrap();
+        task.abort();
+    }
+
     /// Gives transfers priority and permits only one discovery connection.
     #[test]
     fn discovery_shares_the_radio_without_overlapping_connections() {

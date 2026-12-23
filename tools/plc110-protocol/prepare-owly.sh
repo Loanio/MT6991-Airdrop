@@ -99,3 +99,6 @@ git -C "$destination" apply "$here/fixed-radio-election.patch"
 
 git -C "$destination" apply --check "$here/election-counter.patch"
 git -C "$destination" apply "$here/election-counter.patch"
+
+git -C "$destination" apply --check "$here/receive-progress.patch"
+git -C "$destination" apply "$here/receive-progress.patch"

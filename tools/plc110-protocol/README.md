@@ -78,3 +78,9 @@ TCP retries sweep the full channel-visit cycle without being restricted to previ
 Fixed-channel radios advertise an AWDL 3.x election metric of 536, within the observed 505–536 range. Shared radios retain the initial metric of 60. This allows a fixed radio to become the synchronization master when management-frame reception is unavailable. Higher-metric peers can still be followed.
 
 The radio driver supplies a randomized initial election counter. The node advances it while it is the master, using the interval observed in Apple action-frame captures. Counter wrap and transitions to a follower are covered by cloud tests.
+
+The Android bridge limits send progress notifications to twice per second and
+keeps clients connected when old broadcast events are skipped. The receiver
+reports bytes written to staging with the offered uncompressed size when known.
+A missing or overflowing offered size is reported as unknown. Unit tests cover
+progress timing, size accounting, and a lagging bridge client.
