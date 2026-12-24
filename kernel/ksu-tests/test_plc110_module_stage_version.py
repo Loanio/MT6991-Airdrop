@@ -19,7 +19,8 @@ class Plc110ModuleStageVersionTest(unittest.TestCase):
         self.assertIn("WLAN provider stage differs; use a new module version", installer)
         self.assertIn('if [ -e "$STAGE" ]; then', installer)
         self.assertIn('if [ -f "$PREVIOUS/boot-pending" ]; then', installer)
-        self.assertIn('rm -f "$PREVIOUS/boot-pending"', installer)
+        self.assertIn('if [ -f "$PENDING_STAGE/boot-pending" ]; then', installer)
+        self.assertIn('rm -f "$PENDING_STAGE/boot-pending"', installer)
 
     def test_preinit_and_service_share_the_v174_marker(self):
         """Preinit and service must agree on the immutable stage for each boot."""
@@ -34,7 +35,9 @@ class Plc110ModuleStageVersionTest(unittest.TestCase):
         self.assertIn('rm -f "$PENDING"', branch)
         self.assertIn("provider will retry on the next boot", branch)
         self.assertIn("exit 0", branch)
-        self.assertNotIn('touch "$MODDIR/disable"', branch)
+        success_path = branch[:branch.index("Stock WLAN fallback confirmed")]
+        self.assertNotIn('touch "$MODDIR/disable"', success_path)
+        self.assertIn('touch "$MODDIR/disable"', branch)
 
 
 if __name__ == "__main__":
