@@ -29,12 +29,18 @@ diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src
  
  use socket2::SockRef;
  use tokio::net::TcpSocket;
-@@ -15,7 +17,32 @@
+@@ -15,7 +17,38 @@
  pub(super) fn sender_socket() -> io::Result<TcpSocket> {
      let socket = socket()?;
      SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
 +    #[cfg(any(target_os = "linux", target_os = "android"))]
 +    prefer_congestion_control(&socket, c"bbr");
++    SockRef::from(&socket).set_tcp_keepalive(
++        &socket2::TcpKeepalive::new()
++            .with_time(std::time::Duration::from_secs(15))
++            .with_interval(std::time::Duration::from_secs(5))
++            .with_retries(3),
++    )?;
      Ok(socket)
 +}
 +
