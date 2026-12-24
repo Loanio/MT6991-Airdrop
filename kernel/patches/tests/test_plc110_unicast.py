@@ -76,8 +76,8 @@ int main(void) {
             path = Path(tmp) / "gl.c"
             path.write_text("""
 uint32_t wonPeerAddImpl(struct ADAPTER *prAdapter, struct STA_RECORD *prStaRec) {
-    cnmStaRecChangeState(prAdapter, prStaRec,
-        STA_STATE_3);
+\t\tcnmStaRecChangeState(prAdapter, prStaRec,
+\t\t\tSTA_STATE_3);
     return 0;
 }
 uint32_t wonPeerAddOid(void) { return 0; }
