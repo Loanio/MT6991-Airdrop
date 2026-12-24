@@ -262,6 +262,21 @@ def use_wonder_peer_tx(path: Path) -> None:
     source = source[:pos] + insert + source[pos:]
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
+def allow_wonder_peer_tx(path: Path) -> None:
+    """Enable TX queues for the asynchronous Wonder peer STA before routing data."""
+    source = path.read_text(encoding="utf-8", errors="surrogateescape")
+    start = source.index("uint32_t wonPeerAddImpl(")
+    end = source.index("\nuint32_t wonPeerAddOid(", start)
+    body = source[start:end]
+    if "qmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);" in body:
+        return
+    anchor = "\t\tcnmStaRecChangeState(prAdapter, prStaRec,\n\t\t\tSTA_STATE_3);"
+    if body.count(anchor) != 1:
+        raise SystemExit("Unexpected Wonder peer TX-state layout")
+    body = body.replace(anchor, anchor + "\n\t\tqmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);", 1)
+    source = source[:start] + body + source[end:]
+    path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+
 def map_wonder_sta_connection(path: Path) -> None:
     """Translate Wonder STA records to the firmware's Wonder connection type."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
@@ -1921,6 +1936,7 @@ def main() -> None:
     patch_wonder_data_tx(base_root / "common/wlan_lib.c", base_root / "nic/nic_tx.c")
     patch_wonder_bulk_rate(base_root / "nic/nic_txd_v3.c")
     use_wonder_peer_tx(base_root / "nic/que_mgt.c")
+    allow_wonder_peer_tx(base_root / "os/linux/gl_wondertap.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
     preserve_wonder_regulatory_domain(base_root / "os/linux/gl_wondertap.c")

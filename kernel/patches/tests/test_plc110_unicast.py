@@ -71,6 +71,49 @@ int main(void) {
             subprocess.run(["cc", "-std=c11", str(root / "test.c"), "-o", str(root / "test")], check=True)
             subprocess.run([str(root / "test")], check=True)
 
+    def test_peer_add_marks_sta_tx_allowed_after_state_three(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gl.c"
+            path.write_text("""
+uint32_t wonPeerAddImpl(struct ADAPTER *prAdapter, struct STA_RECORD *prStaRec) {
+    cnmStaRecChangeState(prAdapter, prStaRec,
+        STA_STATE_3);
+    return 0;
+}
+uint32_t wonPeerAddOid(void) { return 0; }
+""")
+            PORT.allow_wonder_peer_tx(path)
+            source = path.read_text()
+            self.assertEqual(source.count("qmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);"), 1)
+            self.assertLess(source.index("STA_STATE_3);"), source.index("qmSetStaRecTxAllowed"))
+            PORT.allow_wonder_peer_tx(path)
+            self.assertEqual(path.read_text().count("qmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);"), 1)
+
+            harness = """
+#include <assert.h>
+#define TRUE 1
+#define STA_STATE_3 3
+struct ADAPTER { int unused; };
+struct STA_RECORD { int state; int tx_allowed; };
+void cnmStaRecChangeState(struct ADAPTER *adapter, struct STA_RECORD *sta, int state) {
+    (void)adapter; sta->state = state;
+}
+void qmSetStaRecTxAllowed(struct ADAPTER *adapter, struct STA_RECORD *sta, int allowed) {
+    (void)adapter; sta->tx_allowed = allowed;
+}
+""" + source + """
+int main(void) {
+    struct ADAPTER adapter = {0};
+    struct STA_RECORD peer = {0, 0};
+    wonPeerAddImpl(&adapter, &peer);
+    assert(peer.state == STA_STATE_3);
+    assert(peer.tx_allowed == TRUE);
+    return 0;
+}
+"""
+            (Path(tmp) / "test.c").write_text(harness)
+            subprocess.run(["cc", "-std=c11", str(Path(tmp) / "test.c"), "-o", str(Path(tmp) / "test")], check=True)
+            subprocess.run([str(Path(tmp) / "test")], check=True)
     def test_driver_port_preserves_automatic_peer_creation(self):
         source = SCRIPT.read_text()
         self.assertIn("use_wonder_peer_tx(base_root / \"nic/que_mgt.c\")", source)
