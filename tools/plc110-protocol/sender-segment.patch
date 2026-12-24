@@ -22,7 +22,7 @@ diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src
 +        .with_time(std::time::Duration::from_secs(15))
 +        .with_interval(std::time::Duration::from_secs(5))
 +        .with_retries(3))?;
-@@ -75,6 +79,32 @@
+@@ -75,6 +83,32 @@
          socket.bind("[::1]:0".parse().unwrap()).unwrap();
      }
  
