@@ -1,4 +1,4 @@
-"""Regression tests for the PLC110 firmware-safe Wonder transmit boundary."""
+"""Regression tests for MT6991 Wonder peer-STA transmit selection."""
 
 import importlib.util
 from pathlib import Path
@@ -14,9 +14,9 @@ SPEC.loader.exec_module(PORT)
 
 
 class WonderTransmitTest(unittest.TestCase):
-    """Verify raw Wonder frames do not allocate firmware stations."""
+    """Verify Wonder unicast uses MTK peer records and falls back safely."""
 
-    def test_bmc_descriptor_selection(self):
+    def test_peer_sta_ack_path_and_bmc_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             qm = root / "qm.c"
@@ -24,24 +24,41 @@ class WonderTransmitTest(unittest.TestCase):
 void qmDetermineStaRecIndex(struct ADAPTER *prAdapter, struct MSDU_INFO *prMsduInfo)
 {
     struct BSS_INFO *prBssInfo = &prAdapter->bss;
-	switch (prBssInfo->eCurrentOPMode) {
+\tswitch (prBssInfo->eCurrentOPMode) {
     default: prMsduInfo->ucStaRecIndex = 99; return;
     }
 }
 """)
-            PORT.use_wonder_bmc_tx(qm)
+            PORT.use_wonder_peer_tx(qm)
             harness = """
 #include <assert.h>
+#include <stdint.h>
 #define CFG_SUPPORT_WONDERTAP 1
 #define IS_BSS_INDEX_WON(a, b) ((b) == 1)
 #define STA_REC_INDEX_BMCAST 254
+#define IS_BMCAST_MAC_ADDR(a) ((a)[0] & 1)
+struct STA_RECORD { uint8_t ucIndex; int fgIsInUse; };
 struct BSS_INFO { int eCurrentOPMode; };
-struct ADAPTER { struct BSS_INFO bss; };
-struct MSDU_INFO { int ucBssIndex, fgIs802_11, ucStaRecIndex; };
+struct ADAPTER { struct BSS_INFO bss; struct STA_RECORD *peer; };
+struct MSDU_INFO {
+    int ucBssIndex, fgIs802_11, ucStaRecIndex;
+    uint8_t aucEthDestAddr[6];
+};
+struct STA_RECORD *cnmGetStaRecByAddress(
+    struct ADAPTER *adapter, uint8_t bss, uint8_t *address)
+{
+    (void)bss; (void)address;
+    return adapter->peer;
+}
 """ + qm.read_text() + """
 int main(void) {
-    struct ADAPTER adapter = {{0}};
-    struct MSDU_INFO frame = {1, 1, 0};
+    struct STA_RECORD peer = {7, 1};
+    struct ADAPTER adapter = {{0}, &peer};
+    struct MSDU_INFO frame = {1, 1, 0, {2, 0, 0, 0, 0, 2}};
+    qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 7);
+    adapter.peer = 0;
+    qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
+    frame.aucEthDestAddr[0] = 1;
     qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 254);
     frame.fgIs802_11 = 0;
     qmDetermineStaRecIndex(&adapter, &frame); assert(frame.ucStaRecIndex == 99);
@@ -54,20 +71,10 @@ int main(void) {
             subprocess.run(["cc", "-std=c11", str(root / "test.c"), "-o", str(root / "test")], check=True)
             subprocess.run([str(root / "test")], check=True)
 
-    def test_automatic_peer_creation_is_disabled(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "gl.c"
-            path.write_text("""static netdev_tx_t __wonHardStartXmit(void) {
-#if CFG_WONDERTAP_AUTO_ADD_STA
-    wonPeerAdd();
-#endif
-    transmit();
-}
-netdev_tx_t wonHardStartXmit(void) {}
-""")
-            PORT.disable_wonder_peer_add(path)
-            self.assertNotIn("wonPeerAdd()", path.read_text())
-            self.assertIn("transmit()", path.read_text())
+    def test_driver_port_preserves_automatic_peer_creation(self):
+        source = SCRIPT.read_text()
+        self.assertIn("use_wonder_peer_tx(base_root / \"nic/que_mgt.c\")", source)
+        self.assertNotIn("disable_wonder_peer_add(base_root", source)
 
 
 if __name__ == "__main__":
