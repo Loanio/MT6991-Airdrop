@@ -263,17 +263,19 @@ def use_wonder_peer_tx(path: Path) -> None:
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 def allow_wonder_peer_tx(path: Path) -> None:
-    """Enable TX queues for the asynchronous Wonder peer STA before routing data."""
+    """Enable TX only after state 3, matching the MTK Wonder OID path."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
     start = source.index("uint32_t wonPeerAddImpl(")
     end = source.index("\nuint32_t wonPeerAddOid(", start)
     body = source[start:end]
     if "qmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);" in body:
         return
-    anchor = "\t\tcnmStaRecChangeState(prAdapter, prStaRec,\n\t\t\tSTA_STATE_3);"
-    if body.count(anchor) != 1:
-        raise SystemExit("Unexpected Wonder peer TX-state layout")
-    body = body.replace(anchor, anchor + "\n\t\tqmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);", 1)
+    state = "\t\tcnmStaRecChangeState(prAdapter, prStaRec,\n\t\t\tSTA_STATE_3);"
+    setup = "\t\twonSetupStaRec(prAdapter, prStaRec);"
+    if body.count(state) != 1 or body.count(setup) != 1:
+        raise SystemExit("Unexpected Wonder peer setup/state layout")
+    body = body.replace(setup, "", 1)
+    body = body.replace(state, state + "\n\t\tqmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);\n" + setup, 1)
     source = source[:start] + body + source[end:]
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
