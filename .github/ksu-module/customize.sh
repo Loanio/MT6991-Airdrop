@@ -1,7 +1,7 @@
 #!/system/bin/sh
 
-STAGE=/metadata/airdrop/ksu-wondertap-v172
-PREVIOUS=/metadata/airdrop/ksu-wondertap-v171
+STAGE=/metadata/airdrop/ksu-wondertap-v173
+PREVIOUS=/metadata/airdrop/ksu-wondertap-v172
 UPDATE_ROOT=/data/adb/modules_update
 
 # @brief Reject an unexpected staging path before cleaning project-owned files.
@@ -26,7 +26,8 @@ set_perm "$MODPATH/plc110-ksu-hot-cleanup.sh" 0 0 0755 || plc110_abort "Could no
 
 # Remove only the superseded project-owned provider stage. KernelSU runs this
 # installer in the namespace permitted to modify metadata_file entries.
-OBSOLETE_STAGE=/metadata/airdrop/ksu-wondertap-v165
+OBSOLETE_STAGES="/metadata/airdrop/ksu-wondertap-v165 /metadata/airdrop/ksu-wondertap-v170 /metadata/airdrop/ksu-wondertap-v171"
+for OBSOLETE_STAGE in $OBSOLETE_STAGES; do
 if [ -e "$OBSOLETE_STAGE" ]; then
     [ -d "$OBSOLETE_STAGE" ] || plc110_abort "Unexpected obsolete provider stage"
     for payload in cfg80211.ko.gz mac80211.ko.gz wlan_drv_gen4m_6991_6653.ko.gz; do
@@ -38,6 +39,7 @@ if [ -e "$OBSOLETE_STAGE" ]; then
     rmdir "$OBSOLETE_STAGE" ||
         plc110_abort "Could not remove obsolete provider stage"
 fi
+done
 set_perm "$MODPATH/preinit/bin/bind-gzip" 0 0 0755 || plc110_abort "Could not make the preinit helper executable"
 set_perm "$MODPATH/preinit/bin/bind-group" 0 0 0755 || plc110_abort "Could not make the group helper executable"
 for script in post-fs-data.sh service.sh; do
