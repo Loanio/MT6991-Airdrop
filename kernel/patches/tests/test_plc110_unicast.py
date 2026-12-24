@@ -71,13 +71,14 @@ int main(void) {
             subprocess.run(["cc", "-std=c11", str(root / "test.c"), "-o", str(root / "test")], check=True)
             subprocess.run([str(root / "test")], check=True)
 
-    def test_peer_add_marks_sta_tx_allowed_after_state_three(self):
+    def test_peer_add_matches_mtk_tx_enable_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "gl.c"
             path.write_text("""
 uint32_t wonPeerAddImpl(struct ADAPTER *prAdapter, struct STA_RECORD *prStaRec) {
-\t\tcnmStaRecChangeState(prAdapter, prStaRec,
-\t\t\tSTA_STATE_3);
+    wonSetupStaRec(prAdapter, prStaRec);
+    cnmStaRecChangeState(prAdapter, prStaRec,
+        STA_STATE_3);
     return 0;
 }
 uint32_t wonPeerAddOid(void) { return 0; }
@@ -86,6 +87,7 @@ uint32_t wonPeerAddOid(void) { return 0; }
             source = path.read_text()
             self.assertEqual(source.count("qmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);"), 1)
             self.assertLess(source.index("STA_STATE_3);"), source.index("qmSetStaRecTxAllowed"))
+            self.assertLess(source.index("qmSetStaRecTxAllowed"), source.index("wonSetupStaRec"))
             PORT.allow_wonder_peer_tx(path)
             self.assertEqual(path.read_text().count("qmSetStaRecTxAllowed(prAdapter, prStaRec, TRUE);"), 1)
 
@@ -95,20 +97,24 @@ uint32_t wonPeerAddOid(void) { return 0; }
 #define TRUE 1
 #define STA_STATE_3 3
 struct ADAPTER { int unused; };
-struct STA_RECORD { int state; int tx_allowed; };
+struct STA_RECORD { int state; int tx_allowed; int setup; };
 void cnmStaRecChangeState(struct ADAPTER *adapter, struct STA_RECORD *sta, int state) {
     (void)adapter; sta->state = state;
 }
 void qmSetStaRecTxAllowed(struct ADAPTER *adapter, struct STA_RECORD *sta, int allowed) {
     (void)adapter; sta->tx_allowed = allowed;
 }
+void wonSetupStaRec(struct ADAPTER *adapter, struct STA_RECORD *sta) {
+    (void)adapter; assert(sta->state == STA_STATE_3 && sta->tx_allowed == TRUE); sta->setup = 1;
+}
 """ + source + """
 int main(void) {
     struct ADAPTER adapter = {0};
-    struct STA_RECORD peer = {0, 0};
+    struct STA_RECORD peer = {0, 0, 0};
     wonPeerAddImpl(&adapter, &peer);
     assert(peer.state == STA_STATE_3);
     assert(peer.tx_allowed == TRUE);
+    assert(peer.setup == 1);
     return 0;
 }
 """
