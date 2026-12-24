@@ -5,7 +5,7 @@ diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
  /// Delay before retrying unacknowledged TCP data on the radio.
  #[cfg(feature = "plc110-data-probe")]
 -const DATA_RETRY_START_US: u64 = 100_000;
-+const DATA_RETRY_START_US: u64 = 600_000;
++const DATA_RETRY_START_US: u64 = 100_000;
 +/// Number of retries that may use a recently observed peer activity window.
 +#[cfg(feature = "plc110-data-probe")]
 +const PHASE_AWARE_DATA_RETRIES: u64 = 2;
@@ -100,7 +100,7 @@ diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
 +    #[cfg(feature = "plc110-data-probe")]
 +    #[test]
 +    fn data_retries_use_bounded_window_waits() {
-+        assert_eq!(DATA_RETRY_START_US, 600_000);
++        assert_eq!(DATA_RETRY_START_US, 100_000);
 +        assert_eq!(data_window_wait(10, Some(30), 0), 30);
 +        assert_eq!(data_window_wait(40, Some(30), 1), 40);
 +        assert_eq!(data_window_wait(10, None, 1), 10);
