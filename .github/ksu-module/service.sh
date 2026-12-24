@@ -15,15 +15,61 @@ if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
 fi
 
 loaded() { grep -q "^$1 " /proc/modules 2>/dev/null; }
+provider_ready() {
+    loaded ccci_md_all &&
+        loaded cfg80211 &&
+        loaded mac80211 &&
+        loaded wlan_drv_gen4m_6991_6653 &&
+        grep -qw dhd_wonder_priv /proc/kallsyms 2>/dev/null
+}
+provider_bound() {
+    awk '
+        $2 == "/vendor_dlkm/lib/modules/cfg80211.ko" { cfg = 1 }
+        $2 == "/vendor_dlkm/lib/modules/mac80211.ko" { mac = 1 }
+        $2 == "/vendor_dlkm/lib/modules/wlan_drv_gen4m_6991_6653.ko" { wlan = 1 }
+        END { exit !(cfg && mac && wlan) }
+    ' /proc/mounts
+}
+
+# @brief Confirm the boot protected by the provider-stage rollback marker.
+PENDING=/metadata/airdrop/ksu-wondertap-v173/boot-pending
+if [ -f "$PENDING" ]; then
+    if [ ! -r "$MODDIR/plc110-boot-health.sh" ]; then
+        echo "Boot health check unavailable; disabling module for next boot"
+        touch "$MODDIR/disable"
+        exit 1
+    fi
+    . "$MODDIR/plc110-boot-health.sh"
+    boot_confirmed() {
+        [ "$(getprop sys.boot_completed)" = 1 ] &&
+            [ -n "$(getprop gsm.version.baseband)" ] &&
+            plc110_wlan_ready /sys/class/net/wlan0 &&
+            plc110_cellular_ready
+    }
+
+    if ! provider_bound; then
+        # The previous candidate boot was not confirmed, so preinit deliberately
+        # kept stock WLAN for this boot. Confirm that fallback before retrying.
+        if ! plc110_wait_for_stable_boot boot_confirmed || ! rm -f "$PENDING"; then
+            echo "Stock WLAN fallback was not confirmed; disabling module for next boot"
+            touch "$MODDIR/disable"
+            exit 1
+        fi
+        echo "Stock WLAN fallback confirmed; provider will retry on the next boot"
+        exit 0
+    fi
+
+    if ! plc110_wait_for_stable_boot boot_confirmed || ! rm -f "$PENDING"; then
+        echo "WLAN boot was not confirmed; keeping the stock fallback for the next boot"
+        touch "$MODDIR/disable"
+        exit 1
+    fi
+fi
 
 i=0
 PROVIDER_READY=0
 while [ "$i" -lt 45 ]; do
-    if loaded ccci_md_all &&
-        loaded cfg80211 &&
-        loaded mac80211 &&
-        loaded wlan_drv_gen4m_6991_6653 &&
-        grep -qw dhd_wonder_priv /proc/kallsyms 2>/dev/null; then
+    if provider_ready; then
         PROVIDER_READY=1
         break
     fi
@@ -34,28 +80,6 @@ if [ "$PROVIDER_READY" != 1 ]; then
     echo "CCCI/WLAN preinit provider did not become ready; disabling module for next boot"
     touch "$MODDIR/disable"
     exit 1
-fi
-
-# @brief Confirm a completed boot before allowing this provider on the next boot.
-PENDING=/metadata/airdrop/ksu-wondertap-v173/boot-pending
-if [ -f "$PENDING" ]; then
-    # @brief Confirm cellular registration when an unlocked SIM is available.
-    if [ ! -r "$MODDIR/plc110-boot-health.sh" ]; then
-        echo "Cellular boot check unavailable; disabling module for next boot"
-        touch "$MODDIR/disable"
-        exit 1
-    fi
-    . "$MODDIR/plc110-boot-health.sh"
-    boot_confirmed() {
-        [ "$(getprop sys.boot_completed)" = 1 ] &&
-            [ -n "$(getprop gsm.version.baseband)" ] && plc110_wlan_ready /sys/class/net/wlan0 &&
-            plc110_cellular_ready
-    }
-    if ! plc110_wait_for_stable_boot boot_confirmed || ! rm -f "$PENDING"; then
-        echo "WLAN boot was not confirmed; keeping the stock fallback for the next boot"
-        touch "$MODDIR/disable"
-        exit 1
-    fi
 fi
 
 # @brief Start the protocol stack only when the project is enabled.
