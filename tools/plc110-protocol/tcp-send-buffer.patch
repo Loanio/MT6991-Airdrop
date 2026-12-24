@@ -20,7 +20,7 @@
  /// A fresh transfer ID: an uppercase UUID v4 (§6.4).
 --- a/crates/owly-airdrop/src/driver/segment.rs
 +++ b/crates/owly-airdrop/src/driver/segment.rs
-@@ -7,6 +7,16 @@
+@@ -7,6 +7,20 @@
  
  /// Maximum TCP payload used on the project AWDL link.
  const MAX_SEGMENT: u32 = 512;
@@ -41,7 +41,7 @@
  
  /// Creates an IPv6 socket with bounded outgoing and advertised TCP segments.
  pub(super) fn socket() -> io::Result<TcpSocket> {
-@@ -18,6 +28,14 @@
+@@ -18,6 +32,15 @@
  #[cfg(all(test, target_os = "linux"))]
  mod tests {
      use super::*;
