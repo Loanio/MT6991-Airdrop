@@ -48,6 +48,7 @@
 +        let socket = sender_socket().unwrap();
 +        let size = SockRef::from(&socket).send_buffer_size().unwrap();
 +        assert!(size <= SEND_BUFFER_BYTES * 2, "unexpected send buffer {size}");
++        assert!(SockRef::from(&socket).keepalive().unwrap(), "sender keepalive must be enabled");
 +    }
  
      #[tokio::test]
