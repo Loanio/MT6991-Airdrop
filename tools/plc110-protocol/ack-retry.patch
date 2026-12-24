@@ -6,7 +6,7 @@
  const SYN_SWEEP_COPIES: u8 = 85;
 +/// Delay before retrying unacknowledged TCP data on the radio.
 +#[cfg(feature = "plc110-data-probe")]
-+const DATA_RETRY_START_US: u64 = 600_000;
++const DATA_RETRY_START_US: u64 = 100_000;
 +/// Maximum time to keep a TCP frame without a cumulative acknowledgement.
 +#[cfg(feature = "plc110-data-probe")]
 +const DATA_RETRY_HOLD_US: u64 = 10_000_000;
