@@ -234,8 +234,8 @@ module_param_cb(plc110_won_bulk_rate, &plc110_won_bulk_rate_ops,
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
 
 
-def use_wonder_bmc_tx(path: Path) -> None:
-    """Use the Wonder BMC descriptor while preserving the 802.11 destination."""
+def use_wonder_peer_tx(path: Path) -> None:
+    """Use a live MTK peer STA for Wonder unicast and retain BMC fallback."""
     source = path.read_text(encoding="utf-8", errors="surrogateescape")
     start = source.index("void qmDetermineStaRecIndex(")
     anchor = "\tswitch (prBssInfo->eCurrentOPMode) {"
@@ -243,14 +243,24 @@ def use_wonder_bmc_tx(path: Path) -> None:
     insert = """#if CFG_SUPPORT_WONDERTAP
 \tif (IS_BSS_INDEX_WON(prAdapter, prMsduInfo->ucBssIndex) &&
 \t    prMsduInfo->fgIs802_11) {
-\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
+\t\tstruct STA_RECORD *prWonStaRec;
+
+\t\tif (IS_BMCAST_MAC_ADDR(prMsduInfo->aucEthDestAddr)) {
+\t\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
+\t\t\treturn;
+\t\t}
+\t\tprWonStaRec = cnmGetStaRecByAddress(prAdapter,
+\t\t\tprMsduInfo->ucBssIndex, prMsduInfo->aucEthDestAddr);
+\t\tif (prWonStaRec && prWonStaRec->fgIsInUse)
+\t\t\tprMsduInfo->ucStaRecIndex = prWonStaRec->ucIndex;
+\t\telse
+\t\t\tprMsduInfo->ucStaRecIndex = STA_REC_INDEX_BMCAST;
 \t\treturn;
 \t}
 #endif
 """
     source = source[:pos] + insert + source[pos:]
     path.write_bytes(source.encode("utf-8", errors="surrogateescape"))
-
 
 def map_wonder_sta_connection(path: Path) -> None:
     """Translate Wonder STA records to the firmware's Wonder connection type."""
@@ -1910,8 +1920,7 @@ def main() -> None:
 
     patch_wonder_data_tx(base_root / "common/wlan_lib.c", base_root / "nic/nic_tx.c")
     patch_wonder_bulk_rate(base_root / "nic/nic_txd_v3.c")
-    use_wonder_bmc_tx(base_root / "nic/que_mgt.c")
-    disable_wonder_peer_add(base_root / "os/linux/gl_wondertap.c")
+    use_wonder_peer_tx(base_root / "nic/que_mgt.c")
     disable_wonder_fixed_rate(base_root / "os/linux/gl_wondertap.c")
     keep_wonder_bss_on_peer_add(base_root / "os/linux/gl_wondertap.c")
     preserve_wonder_regulatory_domain(base_root / "os/linux/gl_wondertap.c")
