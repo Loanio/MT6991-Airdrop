@@ -13,6 +13,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -29,8 +31,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.airdrop.android.daemon.Hub
+import com.airdrop.android.daemon.ReceiveState
 import com.airdrop.android.ui.InboxScreen
 import com.airdrop.android.ui.NearbyScreen
 import com.airdrop.android.ui.SettingsScreen
@@ -63,6 +67,31 @@ class MainActivity : ComponentActivity() {
                             delay(3_000)
                         }
                     }
+                }
+
+                val incoming by Hub.incoming.collectAsStateWithLifecycle()
+                incoming.firstOrNull { it.state == ReceiveState.Asking }?.let { request ->
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text(stringResource(R.string.notif_wants, request.from)) },
+                        text = {
+                            Text(
+                                request.fileNames.joinToString("\n").ifBlank {
+                                    request.urls.joinToString("\n").ifBlank { request.from }
+                                },
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { Hub.answer(request.id, true) }) {
+                                Text(stringResource(R.string.accept))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { Hub.answer(request.id, false) }) {
+                                Text(stringResource(R.string.decline))
+                            }
+                        },
+                    )
                 }
 
                 var tab by rememberSaveable { mutableIntStateOf(0) }
