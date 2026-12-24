@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 INSTALLER = ROOT / 'app/src/main/radio/install.sh'
+KSU_SERVICE = ROOT / '.github/ksu-module/service.sh'
 
 
 class WonderInstallTests(unittest.TestCase):
@@ -20,15 +21,17 @@ class WonderInstallTests(unittest.TestCase):
         guard = source[start:end]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'wonder.ko'
+
             def accepted():
                 return subprocess.run(
                     ['sh', '-c', guard + '\nplc110_wonder_is_compatible "$1"', 'guard', str(path)],
                     capture_output=True,
                 ).returncode == 0
+
             self.assertFalse(accepted())
             path.write_bytes(b'old module')
             self.assertFalse(accepted())
-            path.write_bytes(b'\x7fELF\x00plc110_awdl_mac\x00')
+            path.write_bytes(b'\x7fELF\x00plc110_awdl_mac')
             self.assertTrue(accepted())
 
     def test_installer_keeps_the_bundled_wonder_module(self):
@@ -40,7 +43,7 @@ class WonderInstallTests(unittest.TestCase):
 
 
 class RadioReadyTests(unittest.TestCase):
-    """Check the provider guard without touching the device."""
+    """Check provider validation, including v1.73 fallback recovery."""
 
     def test_running_provider_prerequisites(self):
         """Require the running WLAN and CCCI providers and the Wonder symbol."""
@@ -64,9 +67,11 @@ class RadioReadyTests(unittest.TestCase):
                                str(root / 'ccci-marker')))
             path = root / 'ready.sh'
             path.write_text(script)
+
             def status():
                 return subprocess.run(['sh', str(path), str(shim), str(wonder)],
                                       capture_output=True).returncode
+
             self.assertEqual(status(), 78)
             shim.write_bytes(b'shim')
             wonder.write_bytes(b'wonder')
@@ -82,6 +87,20 @@ class RadioReadyTests(unittest.TestCase):
             self.assertEqual(status(), 0)
             modules.write_text('ccci_md_all 1 0 - Live 0x0\n')
             self.assertEqual(status(), 78)
+
+    def test_stock_fallback_clears_pending_before_provider_timeout(self):
+        """A healthy rollback boot clears pending and leaves KSU enabled for retry."""
+        source = KSU_SERVICE.read_text()
+        pending = source.index('PENDING=/metadata/airdrop/ksu-wondertap-v173/boot-pending')
+        fallback = source.index('if ! provider_bound;', pending)
+        provider_wait = source.index('while [ "$i" -lt 45 ]; do', fallback)
+        branch = source[fallback:provider_wait]
+        self.assertLess(pending, fallback)
+        self.assertIn('plc110_wait_for_stable_boot boot_confirmed', branch)
+        self.assertIn('rm -f "$PENDING"', branch)
+        self.assertIn('provider will retry on the next boot', branch)
+        self.assertIn('exit 0', branch)
+        self.assertNotIn('touch "$MODDIR/disable"', branch)
 
     def test_install_and_session_check_before_starting(self):
         """Reject an unavailable provider before stopping or starting the radio."""
