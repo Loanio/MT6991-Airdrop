@@ -112,11 +112,12 @@ git -C "$destination" apply "$here/sack-fast-retry.patch"
 git -C "$destination" apply --check "$here/bbr-sender.patch"
 git -C "$destination" apply "$here/bbr-sender.patch"
 
+git -C "$destination" apply --check "$here/sender-keepalive.patch"
+git -C "$destination" apply "$here/sender-keepalive.patch"
+
 git -C "$destination" apply --check "$here/sender-segment.patch"
 git -C "$destination" apply "$here/sender-segment.patch"
 
-git -C "$destination" apply --check "$here/sender-keepalive.patch"
-git -C "$destination" apply "$here/sender-keepalive.patch"
 
 
 git -C "$destination" apply --check "$here/sack-parallel-retry.patch"
