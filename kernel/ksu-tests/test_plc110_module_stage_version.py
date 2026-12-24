@@ -11,7 +11,7 @@ class Plc110ModuleStageVersionTest(unittest.TestCase):
 
     def test_changed_provider_uses_a_new_stage(self):
         properties = (ROOT / ".github/ksu-module/module.prop").read_text()
-        self.assertIn("version=1.71\nversionCode=105", properties)
+        self.assertIn("version=1.72\nversionCode=106", properties)
         installer = (ROOT / ".github/ksu-module/customize.sh").read_text()
         self.assertIn("STAGE=/metadata/airdrop/ksu-wondertap-v172", installer)
         self.assertIn("PREVIOUS=/metadata/airdrop/ksu-wondertap-v171", installer)
