@@ -35,7 +35,7 @@ class Plc110ModuleStageVersionTest(unittest.TestCase):
         self.assertIn('rm -f "$PENDING"', branch)
         self.assertIn("provider will retry on the next boot", branch)
         self.assertIn("exit 0", branch)
-        success_path = branch[:branch.index("Stock WLAN fallback confirmed")]
+        success_path = branch[branch.index('echo "Stock WLAN fallback confirmed'):branch.index("exit 0")]
         self.assertNotIn('touch "$MODDIR/disable"', success_path)
         self.assertIn('touch "$MODDIR/disable"', branch)
 
