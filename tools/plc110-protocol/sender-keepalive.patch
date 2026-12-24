@@ -1,7 +1,7 @@
 diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src/driver/segment.rs
 --- a/crates/owly-airdrop/src/driver/segment.rs
 +++ b/crates/owly-airdrop/src/driver/segment.rs
-@@ -23,6 +23,12 @@ pub(super) fn sender_socket() -> io::Result<TcpSocket> {
+@@ -23,5 +23,11 @@ pub(super) fn sender_socket() -> io::Result<TcpSocket> {
      SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
      #[cfg(any(target_os = "linux", target_os = "android"))]
      prefer_congestion_control(&socket, c"bbr");
