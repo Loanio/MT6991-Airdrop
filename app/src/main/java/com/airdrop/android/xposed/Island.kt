@@ -14,6 +14,7 @@ import com.airdrop.android.daemon.Incoming
 import com.airdrop.android.daemon.Outgoing
 import com.airdrop.android.daemon.SendState
 import com.airdrop.android.daemon.Ipc
+import com.airdrop.android.daemon.RadioInstaller
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.MethodMatcher
@@ -37,6 +38,7 @@ object Island {
     @Volatile private var current: Long = -1
     @Volatile private var lastPercent = -1
     private lateinit var client: DaemonClient
+    private val receiveSurface = ReceivePromptPolicy.choose(RadioInstaller.isPlc110())
 
     @Volatile private var sendCard: SendCard? = null
     private class SendTrack(val task: String, var lastPct: Int = -1)
@@ -809,16 +811,21 @@ object Island {
                     live[inc.id] = inc
                     current = inc.id
                     lastPercent = -1
-                    val c = card
-                    if (c != null) askCard(c, inc) else show(askIntent(inc))
-                    module.log(android.util.Log.INFO, Module.TAG, "incoming from ${inc.from}; live card raised", null)
+                    if (receiveSurface == ReceivePromptPolicy.Surface.Owly) {
+                        // PLC110's OShare dialog times out the native request; Hub owns its consent card and answer bridge.
+                        module.log(android.util.Log.INFO, Module.TAG, "incoming from ${inc.from}; using Owly consent UI", null)
+                    } else {
+                        val c = card
+                        if (c != null) askCard(c, inc) else show(askIntent(inc))
+                        module.log(android.util.Log.INFO, Module.TAG, "incoming from ${inc.from}; live card raised", null)
+                    }
                 }
                 is Event.Receiving -> {
                     if (e.received > 0) keepSession(TRANSFER_HOLD_MS)
                     val i = live[e.id] ?: return
                     val total = e.total.takeIf { it > 0 } ?: i.total
                     val pct = if (total > 0) (e.received * 100 / total).toInt().coerceIn(0, 100) else 0
-                    if (pct != lastPercent) {
+                    if (receiveSurface == ReceivePromptPolicy.Surface.OShare && pct != lastPercent) {
                         lastPercent = pct
                         val c = card
                         if (c != null) c.percent(app, pct) else show(stateIntent(S_PROGRESS).putExtra("key_receive_percent", pct))
@@ -830,23 +837,39 @@ object Island {
                     lastReceivedAt = System.currentTimeMillis()
                     val i = live.remove(e.id) ?: return
                     if (current == e.id) current = -1
-                    val c = card
-                    if (c != null) {
-                        lastPercent = 100
-                        runCatching { c.percent(app, 100) }
-                        val finishedAt = lastReceivedAt
-                        val h = android.os.Handler(worker.looper)
-                        h.postDelayed({ if (lastReceivedAt == finishedAt) runCatching { c.done(app) } }, 700)
-                    } else show(stateIntent(S_DONE).putExtra("key_mime_type", mimeOf(e.paths.firstOrNull() ?: (i.singleName ?: ""))))
+                    if (receiveSurface == ReceivePromptPolicy.Surface.OShare) {
+                        val c = card
+                        if (c != null) {
+                            lastPercent = 100
+                            runCatching { c.percent(app, 100) }
+                            val finishedAt = lastReceivedAt
+                            val h = android.os.Handler(worker.looper)
+                            h.postDelayed({ if (lastReceivedAt == finishedAt) runCatching { c.done(app) } }, 700)
+                        } else show(stateIntent(S_DONE).putExtra("key_mime_type", mimeOf(e.paths.firstOrNull() ?: (i.singleName ?: ""))))
+                    }
                 }
                 is Event.UrlsReceived -> {
                     keepUntil = 0
                     live.remove(e.id) ?: return
-                    val c = card
-                    if (c != null) c.done(app) else show(stateIntent(S_DONE).putExtra("key_mime_type", "http/*"))
+                    if (receiveSurface == ReceivePromptPolicy.Surface.OShare) {
+                        val c = card
+                        if (c != null) c.done(app) else show(stateIntent(S_DONE).putExtra("key_mime_type", "http/*"))
+                    }
                 }
-                is Event.Withdrawn -> { keepUntil = 0; if (live.remove(e.id) != null) { val c = card; if (c != null) c.senderCancelled(app) else show(stateIntent(S_CANCELLED)) } }
-                is Event.Failed -> { keepUntil = 0; if (live.remove(e.id) != null) { val c = card; if (c != null) c.failed(app) else show(stateIntent(S_FAILED)) } }
+                is Event.Withdrawn -> {
+                    keepUntil = 0
+                    if (live.remove(e.id) != null && receiveSurface == ReceivePromptPolicy.Surface.OShare) {
+                        val c = card
+                        if (c != null) c.senderCancelled(app) else show(stateIntent(S_CANCELLED))
+                    }
+                }
+                is Event.Failed -> {
+                    keepUntil = 0
+                    if (live.remove(e.id) != null && receiveSurface == ReceivePromptPolicy.Surface.OShare) {
+                        val c = card
+                        if (c != null) c.failed(app) else show(stateIntent(S_FAILED))
+                    }
+                }
                 is Event.Transfer -> {
                     keepSession(TRANSFER_HOLD_MS)
                     runCatching { onSendEvent(e.out) }.onFailure { module.log(android.util.Log.WARN, Module.TAG, "send card update failed", it) }
