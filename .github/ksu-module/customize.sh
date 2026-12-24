@@ -98,7 +98,7 @@ stage_provider || plc110_abort "Could not safely stage the WLAN provider"
 
 # @brief Re-arm an identical provider only during an explicit, healthy reinstall.
 # @return Abort the installation when the previous boot cannot be safely re-armed.
-if [ -f "$STAGE/boot-pending" ]; then
+if [ -f "$PREVIOUS/boot-pending" ]; then
     rearm_ready() {
         [ -r "$MODPATH/plc110-boot-health.sh" ] || return 1
         . "$MODPATH/plc110-boot-health.sh"
@@ -116,8 +116,8 @@ if [ -f "$STAGE/boot-pending" ]; then
         plc110_cellular_ready
     }
     rearm_ready || plc110_abort "Previous WLAN boot is unconfirmed; complete a healthy stock boot before reinstalling"
-    rm -f "$STAGE/boot-pending" || plc110_abort "Could not re-arm the verified WLAN provider"
-    echo "Verified WLAN provider re-armed for the next boot"
+    rm -f "$PREVIOUS/boot-pending" || plc110_abort "Could not re-arm the verified WLAN provider"
+    echo "Verified stock fallback re-armed for the next boot"
 fi
 
 # @brief Ask KSU Next to swap this module into place and clean its empty update directory.
