@@ -1,7 +1,12 @@
 diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src/driver/segment.rs
 --- a/crates/owly-airdrop/src/driver/segment.rs
 +++ b/crates/owly-airdrop/src/driver/segment.rs
-@@ -24,1 +24,7 @@
+@@ -16,8 +16,14 @@
+ pub(super) fn sender_socket() -> io::Result<TcpSocket> {
+     let socket = socket()?;
+     SockRef::from(&socket).set_tcp_mss(MAX_SENDER_SEGMENT)?;
+     SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
+     #[cfg(any(target_os = "linux", target_os = "android"))]
      prefer_congestion_control(&socket, c"bbr");
 +    SockRef::from(&socket).set_tcp_keepalive(
 +        &socket2::TcpKeepalive::new()
@@ -9,3 +14,5 @@ diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src
 +            .with_interval(std::time::Duration::from_secs(5))
 +            .with_retries(3),
 +    )?;
+     Ok(socket)
+ }
