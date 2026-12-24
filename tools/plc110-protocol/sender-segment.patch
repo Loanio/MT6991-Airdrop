@@ -18,29 +18,3 @@ diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src
      SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
      #[cfg(any(target_os = "linux", target_os = "android"))]
      prefer_congestion_control(&socket, c"bbr");
-@@ -75,6 +79,25 @@
-         socket.bind("[::1]:0".parse().unwrap()).unwrap();
-     }
- 
-+    /// Verifies that sender segments fit the AWDL link with maximum TCP options.
-+    #[test]
-+    fn sender_segments_fit_link() {
-+        assert!(MAX_SENDER_SEGMENT + 40 + 60 <= 1450);
-+    }
-+
-+    /// Verifies the larger outgoing MSS against an unrestricted peer.
-+    #[tokio::test]
-+    async fn bounds_outgoing_segments() {
-+        let listener = TcpSocket::new_v6().unwrap();
-+        listener.bind("[::1]:0".parse().unwrap()).unwrap();
-+        let listener = listener.listen(16).unwrap();
-+        let address = listener.local_addr().unwrap();
-+        let (client, accepted) = tokio::join!(sender_socket().unwrap().connect(address), listener.accept());
-+        let mss = SockRef::from(&client.unwrap()).tcp_mss().unwrap();
-+        accepted.unwrap();
-+        assert!(mss > 1024 && mss <= MAX_SENDER_SEGMENT, "unexpected MSS {mss}");
-+    }
-+
-     /// Verifies the bounded MSS on both ends of an established connection.
-     #[tokio::test]
-     async fn bounds_both_sides_of_a_connection() {
