@@ -32,7 +32,7 @@ provider_bound() {
 }
 
 # @brief Confirm the boot protected by the provider-stage rollback marker.
-PENDING=/metadata/airdrop/ksu-wondertap-v173/boot-pending
+PENDING=/metadata/airdrop/ksu-wondertap-v174/boot-pending
 if [ -f "$PENDING" ]; then
     if [ ! -r "$MODDIR/plc110-boot-health.sh" ]; then
         echo "Boot health check unavailable; disabling module for next boot"
