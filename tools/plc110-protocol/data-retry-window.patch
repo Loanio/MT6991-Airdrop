@@ -90,7 +90,7 @@ diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
      }
  
      /// Finds a TCP frame whose acknowledgement has not arrived.
-@@ -1350,6 +1372,31 @@
+@@ -1350,6 +1372,32 @@
          assert_eq!(pending.created, Time(100));
          assert_eq!(pending.frame_at, Time(350));
          assert_eq!(pending.attempts, 17);
