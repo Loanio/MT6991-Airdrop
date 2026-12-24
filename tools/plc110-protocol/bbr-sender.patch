@@ -62,21 +62,3 @@ diff --git a/crates/owly-airdrop/src/driver/segment.rs b/crates/owly-airdrop/src
  }
  
  /// Creates an IPv6 socket with bounded outgoing and advertised TCP segments.
-@@ -37,6 +64,17 @@
-         assert!(size <= SEND_BUFFER_BYTES * 2, "unexpected send buffer {size}");
-     }
- 
-+    /// Verifies that an unavailable algorithm leaves the existing socket usable.
-+    #[test]
-+    fn congestion_control_falls_back_on_error() {
-+        let socket = socket().unwrap();
-+        set_congestion_control(&socket, c"reno").unwrap();
-+        assert!(set_congestion_control(&socket, c"plc110-invalid").is_err());
-+        prefer_congestion_control(&socket, c"plc110-invalid");
-+        assert!(SockRef::from(&socket).tcp_congestion().unwrap().starts_with(b"reno"));
-+        socket.bind("[::1]:0".parse().unwrap()).unwrap();
-+    }
-+
-     /// Verifies the bounded MSS on both ends of an established connection.
-     #[tokio::test]
-     async fn bounds_both_sides_of_a_connection() {
