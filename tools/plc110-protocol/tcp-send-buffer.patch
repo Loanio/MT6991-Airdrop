@@ -28,10 +28,20 @@
 +/// Bounds queued data so a slow AWDL link can drain before the next write.
 +const SEND_BUFFER_BYTES: usize = 16 << 10;
 +
-+/// Creates a sender socket with a bounded TCP write queue.
++/// Idle time before sending a TCP keepalive probe while awaiting AirDrop consent.
++const SEND_KEEPALIVE_TIME: std::time::Duration = std::time::Duration::from_secs(15);
++/// Interval between TCP keepalive probes while awaiting AirDrop consent.
++const SEND_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
++
++/// Creates a sender socket with a bounded TCP queue and probes for idle consent waits.
 +pub(super) fn sender_socket() -> io::Result<TcpSocket> {
 +    let socket = socket()?;
-+    SockRef::from(&socket).set_send_buffer_size(SEND_BUFFER_BYTES)?;
++    let options = SockRef::from(&socket);
++    options.set_send_buffer_size(SEND_BUFFER_BYTES)?;
++    options.set_tcp_keepalive(&socket2::TcpKeepalive::new()
++        .with_time(SEND_KEEPALIVE_TIME)
++        .with_interval(SEND_KEEPALIVE_INTERVAL)
++        .with_retries(3))?;
 +    Ok(socket)
 +}
  
@@ -48,6 +58,7 @@
 +        let socket = sender_socket().unwrap();
 +        let size = SockRef::from(&socket).send_buffer_size().unwrap();
 +        assert!(size <= SEND_BUFFER_BYTES * 2, "unexpected send buffer {size}");
++        assert!(SockRef::from(&socket).keepalive().unwrap(), "sender consent keepalive must be enabled");
 +    }
  
      #[tokio::test]
