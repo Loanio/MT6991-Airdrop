@@ -91,6 +91,7 @@ uint32_t wonPeerAddOid(void) { return 0; }
 
             harness = """
 #include <assert.h>
+#include <stdint.h>
 #define TRUE 1
 #define STA_STATE_3 3
 struct ADAPTER { int unused; };
