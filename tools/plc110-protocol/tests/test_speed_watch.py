@@ -65,12 +65,14 @@ note() {{ echo "$*"; }}
 TRICKLE=20000
 RECV_TOP=2
 rtrial=''
+rdone=''
 ridx=0
 judge_receive 80000
 """
         result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("receive ACK-rate window 80 kB/s at step 0", result.stdout)
+        self.assertIn("done=0 trial=none", result.stdout)
         self.assertIn("trying acknowledgement up to step 1", result.stdout)
 
     def test_receive_start_logs_remembered_step_and_rate(self):

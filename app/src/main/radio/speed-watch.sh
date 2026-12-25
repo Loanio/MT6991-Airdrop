@@ -215,7 +215,7 @@ end_receive() {
 # One finished measurement window of incoming data at the current acknowledgement rate.
 judge_receive() {
     g=$1
-    note "receive ACK-rate window $((g / 1000)) kB/s at step $ridx"
+    note "receive ACK-rate window $((g / 1000)) kB/s at step $ridx done=${rdone:-0} trial=${rtrial:-none}"
     if [ -n "$rtrial" ]; then
         rtrial=""
         if [ "$g" -gt $((rref / 100 * 110)) ]; then
