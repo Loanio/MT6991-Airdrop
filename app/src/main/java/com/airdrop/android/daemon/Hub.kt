@@ -875,6 +875,9 @@ object Hub {
     private fun onConnected(up: Boolean) {
         val generation = ++linkGeneration // only the reader thread calls this
         if (up) {
+            // The radio process owns the numeric receive IDs and may restart its counter after reinstall/restart.
+            // A tombstone from the previous socket session must not suppress a new Ask with a reused ID.
+            ended.resetSession()
             _connected.value = true
             lastSeenAt = System.currentTimeMillis()
             markRadioInstalled()
@@ -907,15 +910,13 @@ object Hub {
     private val relayedProgressAt = ConcurrentHashMap<String, Long>()
 
     /** Receives that have ended. Events reach us twice (socket and module) and a late copy must not revive one. */
-    private val ended = object : java.util.LinkedHashMap<Long, Boolean>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>?) = size > 64
-    }
+    private val ended = EndedReceiveIds()
     private fun end(id: Long) {
-        synchronized(ended) { ended[id] = true }
+        ended.add(id)
         meters.remove("in:$id")
         sleepReceiver("transfer:$id")
     }
-    private fun hasEnded(id: Long) = synchronized(ended) { ended.containsKey(id) }
+    private fun hasEnded(id: Long) = ended.contains(id)
 
     @Volatile private var lastToggleAt = 0L
     private var modeOddSince = 0L
