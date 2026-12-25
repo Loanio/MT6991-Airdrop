@@ -73,6 +73,45 @@ judge_receive 80000
         self.assertIn("receive ACK-rate window 80 kB/s at step 0", result.stdout)
         self.assertIn("trying acknowledgement up to step 1", result.stdout)
 
+    def test_receive_start_logs_remembered_step_and_rate(self):
+        """Report whether the receive controller starts from remembered evidence."""
+        command = f"""
+{production_function('rate_of')}
+{production_function('recv_rate_of')}
+{production_function('start_receive')}
+note() {{ echo "$*"; }}
+REMEMBER=180
+RECV_TOP=2
+rsaved_at=90
+rsaved_idx=2
+t=100
+start_receive
+"""
+        result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "receive started at ACK step 2 rate=2 0 7 2 remembered=1 verdict_age=10s",
+            result.stdout,
+        )
+
+    def test_remembered_step_below_top_still_allows_one_probe(self):
+        """Continue probing above a remembered non-maximum rate."""
+        command = f"""
+{production_function('recv_rate_of')}
+{production_function('start_receive')}
+note() {{ echo "$*"; }}
+REMEMBER=180
+RECV_TOP=2
+rsaved_at=90
+rsaved_idx=1
+t=100
+start_receive
+test -z "$rdone"
+"""
+        result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("receive started at ACK step 1", result.stdout)
+
     def test_failed_ack_rate_probe_is_logged(self):
         """Explain a receive-rate probe that fails its throughput comparison."""
         command = f"""

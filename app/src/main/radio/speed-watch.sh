@@ -196,8 +196,14 @@ try_step() {
 
 start_receive() {
     # A verdict from a moment ago still holds; otherwise begin on the proven rate and probe once.
-    if [ $((t - rsaved_at)) -lt "$REMEMBER" ]; then ridx=$rsaved_idx; rdone=1; else ridx=0; rdone=""; fi
+    if [ $((t - rsaved_at)) -lt "$REMEMBER" ]; then
+        ridx=$rsaved_idx
+        if [ "$ridx" -ge "$RECV_TOP" ]; then rdone=1; else rdone=""; fi
+    else
+        ridx=0; rdone=""
+    fi
     rtrial=""; rwin_n=0; rwin_sum=0; rsettle=$SETTLE
+    note "receive started at ACK step $ridx rate=$(recv_rate_of "$ridx") remembered=$rdone verdict_age=$((t - rsaved_at))s"
 }
 
 end_receive() {
@@ -214,9 +220,11 @@ judge_receive() {
         rtrial=""
         if [ "$g" -gt $((rref / 100 * 110)) ]; then
             note "acknowledgement step $ridx is faster: $((g / 1000)) kB/s in (was $((rref / 1000)))"
+            rsaved_idx=$ridx; rsaved_at=$t
         else
             note "acknowledgement step $ridx did not help ($((g / 1000)) kB/s); back to step $((ridx - 1))"
             ridx=$((ridx - 1)); rdone=1
+            rsaved_idx=$ridx; rsaved_at=$t
             rwin_n=0; rwin_sum=0; rsettle=$SETTLE
         fi
     elif [ -z "$rdone" ] && [ "$ridx" -lt "$RECV_TOP" ] && [ "$g" -gt "$TRICKLE" ]; then
