@@ -166,8 +166,11 @@ apply_rate() {
         applied="$key"
         note "applied $5 rate (preamble=$1 gi=$2 mcs=$3 nss=$4) for interface $index"
         return 0
+    else
+        rc=$?
+        note "failed to apply $5 rate (preamble=$1 gi=$2 mcs=$3 nss=$4 rc=$rc) for interface $index"
+        return 1
     fi
-    return 1
 }
 
 start_send() {
@@ -206,15 +209,18 @@ end_receive() {
 # One finished measurement window of incoming data at the current acknowledgement rate.
 judge_receive() {
     g=$1
+    note "receive ACK-rate window $((g / 1000)) kB/s at step $ridx"
     if [ -n "$rtrial" ]; then
         rtrial=""
         if [ "$g" -gt $((rref / 100 * 110)) ]; then
             note "acknowledgement step $ridx is faster: $((g / 1000)) kB/s in (was $((rref / 1000)))"
         else
+            note "acknowledgement step $ridx did not help ($((g / 1000)) kB/s); back to step $((ridx - 1))"
             ridx=$((ridx - 1)); rdone=1
             rwin_n=0; rwin_sum=0; rsettle=$SETTLE
         fi
     elif [ -z "$rdone" ] && [ "$ridx" -lt "$RECV_TOP" ] && [ "$g" -gt "$TRICKLE" ]; then
+        note "trying acknowledgement up to step $((ridx + 1)) at $((g / 1000)) kB/s"
         rtrial=up; rref=$g; ridx=$((ridx + 1))
         rwin_n=0; rwin_sum=0; rsettle=$SETTLE
     fi

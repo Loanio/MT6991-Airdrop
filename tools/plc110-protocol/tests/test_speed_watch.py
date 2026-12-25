@@ -57,6 +57,41 @@ rm -f "$OUT" "$TRACE"
         result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_receive_window_logs_rate_and_upward_probe(self):
+        """Expose a measured receive window and the next ACK-rate probe."""
+        command = f"""
+{production_function('judge_receive')}
+note() {{ echo "$*"; }}
+TRICKLE=20000
+RECV_TOP=2
+rtrial=''
+ridx=0
+judge_receive 80000
+"""
+        result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("receive ACK-rate window 80 kB/s at step 0", result.stdout)
+        self.assertIn("trying acknowledgement up to step 1", result.stdout)
+
+    def test_failed_ack_rate_probe_is_logged(self):
+        """Explain a receive-rate probe that fails its throughput comparison."""
+        command = f"""
+{production_function('judge_receive')}
+note() {{ echo "$*"; }}
+TRICKLE=20000
+RECV_TOP=2
+rtrial=up
+ridx=1
+rref=80000
+rwin_n=0
+rwin_sum=0
+rsettle=1
+judge_receive 70000
+"""
+        result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("acknowledgement step 1 did not help", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
