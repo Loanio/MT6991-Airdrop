@@ -3,6 +3,7 @@ package com.airdrop.android
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -70,6 +71,9 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val incoming by Hub.incoming.collectAsStateWithLifecycle()
+                LaunchedEffect(incoming) {
+                    if (incoming.isNotEmpty()) Log.i("AirDrop", "MainActivity receive state: ${incoming.map { it.id to it.state }}")
+                }
                 incoming.firstOrNull { it.state == ReceiveState.Asking }?.let { request ->
                     AlertDialog(
                         onDismissRequest = {},

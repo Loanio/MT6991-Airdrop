@@ -1013,6 +1013,7 @@ object Hub {
                 }
             }
             is Event.IncomingAsk -> {
+                Log.i(TAG, "receive ask reached Hub: id=${e.incoming.id} files=${e.incoming.fileNames.size} state=${e.incoming.state}")
                 if (hasEnded(e.incoming.id)) return
                 // The second copy of a request must not put an accepted transfer back to "asking".
                 if (_incoming.value.any { it.id == e.incoming.id && it.state != ReceiveState.Asking }) return
@@ -1021,6 +1022,7 @@ object Hub {
                 if (!relayed && askedAt[e.incoming.id] == null) pingModule()
                 askedAt.putIfAbsent(e.incoming.id, System.currentTimeMillis())
                 _incoming.update { listOf(e.incoming) + it.filterNot { i -> i.id == e.incoming.id } }
+                Log.i(TAG, "receive ask state published: ids=${_incoming.value.map { it.id to it.state }}")
                 Notifier.ask(e.incoming)
             }
             is Event.Receiving -> {
