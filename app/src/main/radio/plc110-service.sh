@@ -35,9 +35,41 @@ stop_project_daemons() {
     done
 }
 
-trap 'stop_project_daemons; exit 0' HUP INT TERM
+# @brief Check whether the PLC110 transmit-rate controller is already running.
+speed_controller_running() {
+    p=$(cat "$S/stack/speed-watch-supervisor.pid" 2>/dev/null)
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$p/cmdline" ] || return 1
+    cat "/proc/$p/cmdline" 2>/dev/null | tr '\000' ' ' | grep -Fq "$D/bin/speed-watch.sh"
+}
+
+# @brief Start one PLC110 rate controller and remember its process for shutdown.
+start_speed_controller() {
+    [ -f "$D/bin/speed-watch.sh" ] && [ -x "$D/bin/speed-vcmd" ] || return 0
+    speed_controller_running && return 0
+    mkdir -p "$S/stack" || return 1
+    rm -f "$S/stack/speed-watch-supervisor.pid"
+    setsid sh "$D/bin/speed-watch.sh" "$D" </dev/null >/dev/null 2>&1 &
+    p=$!
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$p" > "$S/stack/speed-watch-supervisor.pid"
+}
+
+# @brief Stop only the PLC110 rate controller started by this supervisor.
+stop_speed_controller() {
+    p=$(cat "$S/stack/speed-watch-supervisor.pid" 2>/dev/null)
+    case "$p" in ''|*[!0-9]*) rm -f "$S/stack/speed-watch-supervisor.pid"; return 0 ;; esac
+    if [ -r "/proc/$p/cmdline" ] &&
+       cat "/proc/$p/cmdline" 2>/dev/null | tr '\000' ' ' | grep -Fq "$D/bin/speed-watch.sh"; then
+        kill -TERM "$p" 2>/dev/null || true
+    fi
+    rm -f "$S/stack/speed-watch-supervisor.pid"
+}
+
+trap 'stop_project_daemons; stop_speed_controller; exit 0' HUP INT TERM
 if ! project_module_enabled; then
     stop_project_daemons
+    stop_speed_controller
     echo 'PLC110 WonderTap KSU module is disabled or unavailable'
     exit 0
 fi
@@ -64,9 +96,11 @@ while true; do
     # @brief KSU may be disabled while the daemon is running.
     if ! project_module_enabled; then
         stop_project_daemons
+        stop_speed_controller
         echo 'PLC110 WonderTap KSU module was disabled; stopping the project daemon'
         exit 0
     fi
+    start_speed_controller
     if [ -f "$S/restart-request" ]; then
         rm -f "$S/restart-request"
         refresh_uids || true

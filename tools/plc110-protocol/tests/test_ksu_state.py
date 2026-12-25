@@ -107,6 +107,9 @@ kill() {
     echo "$*" >> "$STATE/signals"
     rm -f "$STATE/alive"
 }
+setsid() {
+    echo "$*" >> "$STATE/speed-starts"
+}
 sleep() {
     if [ "$MODE" = disable_after ]; then
         touch "$MODULE/disable"
@@ -147,6 +150,21 @@ sleep() {
                 self.assertEqual((self.state / "signals").read_text().strip(), "-TERM 424242")
                 self.assertTrue((self.primary / "disable").exists())
                 self.assertFalse((self.state / "restart-request").exists())
+
+    def test_supervisor_starts_plc110_speed_controller(self):
+        """Start the AWDL rate controller on the PLC110-specific KSU path."""
+        self.module(self.primary)
+        (self.state / "alive").touch()
+        (self.bin / "speed-watch.sh").write_text("#!/system/bin/sh\n")
+        (self.bin / "speed-vcmd").write_text("shim")
+        (self.bin / "speed-vcmd").chmod(0o755)
+        result = self.service("disable_after")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (self.state / "speed-starts").read_text().strip(),
+            f"sh {self.install}/bin/speed-watch.sh {self.install}",
+        )
+        self.assertFalse((self.state / "stack/speed-watch-supervisor.pid").exists())
 
 
 if __name__ == "__main__":
