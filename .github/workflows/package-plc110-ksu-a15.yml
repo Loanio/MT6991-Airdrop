@@ -16,7 +16,7 @@ on:
   workflow_run:
     workflows: ["Build Ace 5 Ultra Android 15 modules and ABI"]
     types: [completed]
-    branches: [main]
+    branches: [main, "codex/plc110-v173-fallback-retry-20261225"]
   workflow_dispatch:
     inputs:
       source_run_id:
