@@ -107,6 +107,14 @@ class RadioReadyTests(unittest.TestCase):
         success_exit = branch.index('exit 0', success)
         self.assertNotIn('touch "$MODDIR/disable"', branch[success:success_exit])
 
+    def test_awdl_mss_matches_protocol_and_fits_interface_mtu(self):
+        """Keep SYN/SYN-ACK MSS at the receiver's 1344-byte AWDL limit."""
+        session = (ROOT / 'app/src/main/radio/plc110-session.sh').read_text()
+        self.assertIn('PLC110_AWDL_TCP_MSS=1344', session)
+        self.assertEqual(session.count('--set-mss "$PLC110_AWDL_TCP_MSS"'), 2)
+        self.assertNotIn('--set-mss 600', session)
+        self.assertLessEqual(40 + 60 + 1344, 1450)
+
     def test_install_and_session_check_before_starting(self):
         """Reject an unavailable provider before stopping or starting the radio."""
         installer = INSTALLER.read_text()

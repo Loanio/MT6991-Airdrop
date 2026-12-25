@@ -2,6 +2,8 @@
 set -u
 D=/data/adb/o13
 S=/data/adb/owly/plc110-network
+# The AWDL interface MTU is 1450; 1344 fits with IPv6 and maximum TCP options.
+PLC110_AWDL_TCP_MSS=1344
 mkdir -p "$S"
 
 case "${1:-}" in
@@ -30,7 +32,7 @@ case "${1:-}" in
         [ -e /sys/class/net/awdl0 ] || exit 1
         ip6tables -I INPUT 1 -i awdl0 -p tcp --dport 8771 -j ACCEPT || exit 1
         : > "$S/input"
-        ip6tables -t mangle -I OUTPUT 1 -o awdl0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 600 || exit 1
+        ip6tables -t mangle -I OUTPUT 1 -o awdl0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$PLC110_AWDL_TCP_MSS" || exit 1
         : > "$S/mss"
         ip -6 route replace fe80::/64 dev awdl0 table 9001 || exit 1
         : > "$S/route"
@@ -40,7 +42,7 @@ case "${1:-}" in
     down)
         [ ! -f "$S/rule" ] || ip -6 rule del pref 9001 oif awdl0 lookup 9001 2>/dev/null
         [ ! -f "$S/route" ] || ip -6 route del fe80::/64 dev awdl0 table 9001 2>/dev/null
-        [ ! -f "$S/mss" ] || ip6tables -t mangle -D OUTPUT -o awdl0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 600 2>/dev/null
+        [ ! -f "$S/mss" ] || ip6tables -t mangle -D OUTPUT -o awdl0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$PLC110_AWDL_TCP_MSS" 2>/dev/null
         [ ! -f "$S/input" ] || ip6tables -D INPUT -i awdl0 -p tcp --dport 8771 -j ACCEPT 2>/dev/null
         rm -f "$S/rule" "$S/route" "$S/mss" "$S/input"
         PLC110_SESSION=1 sh "$D/bin/stack.sh" down
