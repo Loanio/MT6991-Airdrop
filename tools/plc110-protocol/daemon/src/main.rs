@@ -200,6 +200,13 @@ fn scan_protected(discovering: bool, displayed: usize, inbound: usize,
     (discovering && displayed > 0) || inbound > 0 || sends > 0 || pending > 0 || receiving > 0
 }
 
+/// Builds the Android receive prompt payload for an active AirDrop request.
+fn incoming_event(id: u64, sender: Option<&str>, model: Option<&str>, files: Vec<String>,
+                  urls: Vec<String>, total: u64) -> Value {
+    json!({"ev":"incoming","id":id,"from":sender,"model":model,
+        "files":files,"urls":urls,"total":total})
+}
+
 /// Returns whether another discovery probe may use the radio.
 ///
 /// @param discovering Whether discovery is enabled.
@@ -847,7 +854,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "transfer_status" => if let Some(id) = command["request_id"].as_str() {
                         if let Some(event) = completed.get(id) { emit(&events, event); }
                     },
-                    "reconcile" => emit(&events, status(session.is_some(), &error)),
+                    "reconcile" => {
+                        emit(&events, status(session.is_some(), &error));
+                        // The broadcast is intentionally transient. Replay active receive
+                        // prompts so an Android socket reconnect cannot strand an AirDrop Ask.
+                        for request in pending.values() {
+                            let (files, urls, total) = match &request.ask.offer {
+                                Offer::Files(files) => (files.iter().map(|file| file.name.clone()).collect(), Vec::new(),
+                                    files.iter().map(|file| file.size.unwrap_or(0)).sum()),
+                                Offer::Urls(urls) => (Vec::new(), urls.clone(), 0),
+                            };
+                            emit(&events, incoming_event(request.id, request.ask.sender_computer_name.as_deref(),
+                                request.ask.sender_model_name.as_deref(), files, urls, total));
+                        }
+                    },
                     "inbox" => emit(&events, inbox()),
                     "discover" => {
                         let was_discovering = discovering;
@@ -973,8 +993,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             files.iter().map(|f| f.size.unwrap_or(0)).sum::<u64>()),
                         Offer::Urls(urls) => (Vec::new(), urls.clone(), 0),
                     };
-                    emit(&events, json!({"ev":"incoming","id":id,"from":request.ask.sender_computer_name,
-                        "model":request.ask.sender_model_name,"files":files,"urls":urls,"total":total}));
+                    emit(&events, incoming_event(id, request.ask.sender_computer_name.as_deref(),
+                        request.ask.sender_model_name.as_deref(), files, urls, total));
                     pending.insert(id, request);
                 }
                 Some(Internal::Receive(ReceiverEvent::Progress { id, received, total })) => {
@@ -1267,6 +1287,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// Keeps the active request ID and offer fields stable across socket reconciliation.
+    #[test]
+    fn replays_incoming_prompt_fields() {
+        let event = super::incoming_event(42, Some("Mac mini"), Some("Mac"),
+            vec!["test.bin".into()], Vec::new(), 8_388_608);
+        assert_eq!(event["ev"], "incoming");
+        assert_eq!(event["id"], 42);
+        assert_eq!(event["from"], "Mac mini");
+        assert_eq!(event["files"][0], "test.bin");
+        assert_eq!(event["total"], 8_388_608);
+    }
+
     /// Preserve an active AirDrop exchange while the monitor interface recovers.
     #[test]
     fn monitor_recovery_waits_for_idle_radio() {
