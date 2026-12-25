@@ -32,7 +32,7 @@ provider_bound() {
 }
 
 # @brief Confirm the boot protected by the provider-stage rollback marker.
-PENDING=/metadata/airdrop/ksu-wondertap-v174/boot-pending
+PENDING=/metadata/airdrop/ksu-wondertap-v175/boot-pending
 if [ -f "$PENDING" ]; then
     if [ ! -r "$MODDIR/plc110-boot-health.sh" ]; then
         echo "Boot health check unavailable; disabling module for next boot"
@@ -125,6 +125,34 @@ bind_radio_candidates || {
 }
 if [ "$BOUND" = 1 ]; then
     echo "AirDrop radio modules are overlaid"
+fi
+
+# @brief Require Android Wi-Fi and wlan0 to remain ready before starting WonderTap.
+android_wlan_ready() {
+    [ "$(settings get global wifi_on 2>/dev/null)" = 1 ] || return 1
+    wlan_status=$(ip link show dev wlan0 2>/dev/null) || return 1
+    case "$wlan_status" in
+        *",UP,"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# @brief Let Android finish bringing up WLAN before the radio service touches it.
+i=0
+WLAN_READY_STREAK=0
+while [ "$i" -lt 90 ]; do
+    if android_wlan_ready; then
+        WLAN_READY_STREAK=$((WLAN_READY_STREAK + 1))
+        [ "$WLAN_READY_STREAK" -ge 3 ] && break
+    else
+        WLAN_READY_STREAK=0
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+if [ "$WLAN_READY_STREAK" -lt 3 ]; then
+    echo "Android Wi-Fi did not become stable; leaving the radio stopped"
+    exit 0
 fi
 
 # @brief The PLC110 project marker controls startup independently of vendor sharing settings.

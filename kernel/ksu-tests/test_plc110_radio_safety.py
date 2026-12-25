@@ -118,6 +118,29 @@ class Plc110RadioSafetyTest(unittest.TestCase):
         self.assertEqual(check("1", "absent").returncode, 3)
         self.assertEqual(check("1", "UP").returncode, 0)
 
+    def test_ksu_service_wlan_readiness_predicate(self):
+        """Accept only an enabled Android Wi-Fi interface with IFF_UP set."""
+        source = (ROOT / ".github/ksu-module/service.sh").read_text()
+        start = source.index("android_wlan_ready() {")
+        end = source.index("\n}\n", start) + 2
+        harness = self.root / "wlan-ready.sh"
+        harness.write_text(
+            'settings() { echo "$WIFI_ON"; }\n'
+            'ip() { [ "$WLAN_STATE" != absent ] || return 1; '
+            'echo "2: wlan0: <BROADCAST,MULTICAST,$WLAN_STATE,LOWER_UP>"; }\n'
+            + source[start:end] + "\nandroid_wlan_ready\n")
+
+        def check(wifi_on, state):
+            return subprocess.run(
+                ["/bin/sh", str(harness)],
+                env=dict(os.environ, WIFI_ON=wifi_on, WLAN_STATE=state),
+                text=True, capture_output=True, check=False)
+
+        self.assertNotEqual(check("0", "UP").returncode, 0)
+        self.assertNotEqual(check("1", "DOWN").returncode, 0)
+        self.assertNotEqual(check("1", "absent").returncode, 0)
+        self.assertEqual(check("1", "UP").returncode, 0)
+
     def test_global_memory_preparation_is_skipped(self):
         """Keep cache and compaction operations outside PLC110 startup."""
         source = (RADIO / "stack.sh").read_text()
