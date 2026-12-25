@@ -144,3 +144,7 @@ git -C "$destination" apply "$here/data-window-guard.patch"
 # @brief Keep TCP ACK feedback immediate instead of phase-gating it.
 git -C "$destination" apply --check "$here/ack-window-bypass.patch"
 git -C "$destination" apply "$here/ack-window-bypass.patch"
+
+# @brief Spread pure TCP ACK copies across AWDL slot opportunities.
+git -C "$destination" apply --check "$here/ack-copy-spacing.patch"
+git -C "$destination" apply "$here/ack-copy-spacing.patch"
