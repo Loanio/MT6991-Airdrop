@@ -44,6 +44,15 @@ fn monitor_is_up() -> bool {
         .is_ok_and(|state| state.trim() == "up")
 }
 
+/// Returns whether a monitor outage may restart the session now.
+///
+/// An active AirDrop exchange can continue to receive frames through the native
+/// radio while the monitor netdev briefly reports DOWN. Tearing down the session
+/// in that window discards the pending Ask or an in-flight upload.
+fn monitor_recovery_allowed(pending: usize, receiving: usize, sends: usize) -> bool {
+    pending == 0 && receiving == 0 && sends == 0
+}
+
 /// Formats the SHA-256 fingerprint of the certificate used by the AirDrop listener.
 fn certificate_fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect()
@@ -1087,7 +1096,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     monitor_health.clear_observation();
                 }
                 let cellular_failed = session.is_some() && cellular_guard.failed().await;
-                let monitor_failed = session.is_some() &&
+                let transfer_active = !monitor_recovery_allowed(pending.len(), receiving.len(), sends.len());
+                let monitor_failed = session.is_some() && !transfer_active &&
                     monitor_health.observe(monitor_is_up(), Instant::now());
                 if let Some(s) = session.as_ref() {
                     let native_failed = s.native.failed().borrow().is_some();
@@ -1257,6 +1267,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// Preserve an active AirDrop exchange while the monitor interface recovers.
+    #[test]
+    fn monitor_recovery_waits_for_idle_radio() {
+        assert!(super::monitor_recovery_allowed(0, 0, 0));
+        assert!(!super::monitor_recovery_allowed(1, 0, 0));
+        assert!(!super::monitor_recovery_allowed(0, 1, 0));
+        assert!(!super::monitor_recovery_allowed(0, 0, 1));
+    }
+
     /// An old cancellation cannot stop a newer send to the same peer.
     #[test]
     fn matches_only_the_active_request() {
