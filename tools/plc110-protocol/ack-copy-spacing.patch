@@ -1,0 +1,62 @@
+diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
+index 7a70b02..924affb 100644
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -48,6 +48,9 @@ const UNICAST_GAP_US: u64 = 2_000;
+ const BULK_GAP_US: u64 = 1_500;
+ /// Time between copies within an observed channel visit, in microseconds.
+ const COPY_INTERVAL_US: u64 = 2_500;
++/// Separates TCP acknowledgement copies so a lost AWDL slot does not lose all feedback.
++#[cfg(feature = "plc110-data-probe")]
++const ACK_COPY_INTERVAL_US: u64 = 20_000;
+ /// Spacing for SYN copies across a complete fixed-channel visit cycle.
+ #[cfg(feature = "plc110-data-probe")]
+ const SYN_SWEEP_INTERVAL_US: u64 = 12_500;
+@@ -629,6 +632,25 @@ fn retry_delay(node: &Node, to: MacAddr, now: Time) -> u64 {
+     COPY_INTERVAL_US
+ }
+ 
++/// Chooses a retry spacing for an independent unicast copy.
++///
++/// Pure TCP ACKs are feedback for the peer's send window. Keeping all copies
++/// in one short burst can lose the entire burst when the current AWDL slot is
++/// missed, so PLC110 spreads those copies across separate slot opportunities.
++///
++/// @param node The AWDL node tracking the receiver.
++/// @param frame The frame to copy.
++/// @param now The current driver time.
++/// @return The delay before the next copy.
++#[cfg(feature = "plc110-data-probe")]
++fn copy_delay(node: &Node, frame: &Frame, now: Time) -> u64 {
++    if tcp_packet(&frame.bytes).is_some_and(is_tcp_ack_only) {
++        ACK_COPY_INTERVAL_US
++    } else {
++        retry_delay(node, frame.to, now)
++    }
++}
++
+ /// Computes the delay imposed by the peer's slot and the injection schedule.
+ ///
+ /// @param now The current time.
+@@ -1037,7 +1059,7 @@ impl<A: Air, N: Netif> Driver<A, N> {
+                         let delay = if copy.syn.is_some() {
+                             SYN_SWEEP_INTERVAL_US
+                         } else {
+-                            retry_delay(&self.node, copy.frame.to, now)
++                            copy_delay(&self.node, &copy.frame, now)
+                         };
+                         #[cfg(not(feature = "plc110-data-probe"))]
+                         let delay = retry_delay(&self.node, copy.frame.to, now);
+@@ -1676,6 +1698,12 @@ mod retry_timestamp_tests {
+ mod link_ack_tests {
+     use super::*;
+ 
++    /// ACK copies are separated so a missed AWDL slot does not lose the burst.
++    #[test]
++    fn pure_ack_copy_interval_exceeds_burst_interval() {
++        assert!(ACK_COPY_INTERVAL_US > COPY_INTERVAL_US);
++    }
++
+     /// A learned peer phase must not delay an ACK that opens the TCP send window.
+     #[test]
+     fn pure_ack_bypasses_learned_peer_window() {
