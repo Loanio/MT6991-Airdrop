@@ -864,8 +864,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     files.iter().map(|file| file.size.unwrap_or(0)).sum()),
                                 Offer::Urls(urls) => (Vec::new(), urls.clone(), 0),
                             };
-                            emit(&events, incoming_event(request.id, request.ask.sender_computer_name.as_deref(),
-                                request.ask.sender_model_name.as_deref(), files, urls, total));
+                            emit(&events, incoming_event(request.id, Some(request.ask.sender_computer_name.as_str()),
+                                Some(request.ask.sender_model_name.as_str()), files, urls, total));
                         }
                     },
                     "inbox" => emit(&events, inbox()),
@@ -993,8 +993,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             files.iter().map(|f| f.size.unwrap_or(0)).sum::<u64>()),
                         Offer::Urls(urls) => (Vec::new(), urls.clone(), 0),
                     };
-                    emit(&events, incoming_event(id, request.ask.sender_computer_name.as_deref(),
-                        request.ask.sender_model_name.as_deref(), files, urls, total));
+                    emit(&events, incoming_event(id, Some(request.ask.sender_computer_name.as_str()),
+                        Some(request.ask.sender_model_name.as_str()), files, urls, total));
                     pending.insert(id, request);
                 }
                 Some(Internal::Receive(ReceiverEvent::Progress { id, received, total })) => {
