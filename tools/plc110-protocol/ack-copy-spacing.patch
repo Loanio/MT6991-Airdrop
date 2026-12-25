@@ -28,7 +28,7 @@ index 7a70b02..924affb 100644
 +/// @return The delay before the next copy.
 +#[cfg(feature = "plc110-data-probe")]
 +fn copy_delay(node: &Node, frame: &Frame, now: Time) -> u64 {
-+    if tcp_packet(&frame.bytes).is_some_and(is_tcp_ack_only) {
++    if tcp_packet(&frame.bytes).is_some_and(|packet| is_tcp_ack_only(&packet)) {
 +        ACK_COPY_INTERVAL_US
 +    } else {
 +        retry_delay(node, frame.to, now)
