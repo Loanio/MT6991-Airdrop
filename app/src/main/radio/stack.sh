@@ -28,6 +28,20 @@ preflight() {
         OPD2508|PKT110|PLB110|PLC110) ;;
         *) echo "unsupported model $(getprop ro.product.model)"; return 2 ;;
     esac
+    if [ "$(getprop ro.product.model)" = PLC110 ]; then
+        [ "$(settings get global wifi_on 2>/dev/null)" = 1 ] || {
+            log "Android Wi-Fi is not enabled; deferring WonderTap bring-up"
+            echo 'Android Wi-Fi is not enabled; retry when wlan0 is ready'
+            return 3
+        }
+        wlan_status=$(ip link show dev wlan0 2>/dev/null) || wlan_status=
+        case "$wlan_status" in
+            *",UP,"*) ;;
+            *) log "wlan0 is absent or IFF_UP is clear; deferring WonderTap bring-up"
+               echo 'wlan0 is not up; retry when wlan0 is ready'
+               return 3 ;;
+        esac
+    fi
     loaded "$VENDOR" || { echo "$VENDOR is not loaded; start Wi-Fi once first"; return 3; }
 }
 

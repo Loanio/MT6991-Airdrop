@@ -1,5 +1,6 @@
 """Exercise the module selection guard used by the PLC110 installer."""
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -91,16 +92,20 @@ class RadioReadyTests(unittest.TestCase):
     def test_stock_fallback_clears_pending_before_provider_timeout(self):
         """A healthy rollback boot clears pending and leaves KSU enabled for retry."""
         source = KSU_SERVICE.read_text()
-        pending = source.index('PENDING=/metadata/airdrop/ksu-wondertap-v173/boot-pending')
+        match = re.search(r'PENDING=(/metadata/airdrop/ksu-wondertap-v\d+)/boot-pending', source)
+        self.assertIsNotNone(match)
+        pending = source.index(f'PENDING={match.group(1)}/boot-pending')
         fallback = source.index('if ! provider_bound;', pending)
-        provider_wait = source.index('while [ "$i" -lt 45 ]; do', fallback)
-        branch = source[fallback:provider_wait]
+        next_candidate = source.index('\n\n    if ! plc110_wait_for_stable_boot boot_confirmed', fallback)
+        branch = source[fallback:next_candidate]
         self.assertLess(pending, fallback)
         self.assertIn('plc110_wait_for_stable_boot boot_confirmed', branch)
         self.assertIn('rm -f "$PENDING"', branch)
         self.assertIn('provider will retry on the next boot', branch)
-        self.assertIn('exit 0', branch)
-        self.assertNotIn('touch "$MODDIR/disable"', branch)
+        self.assertIn('touch "$MODDIR/disable"', branch)
+        success = branch.index('echo "Stock WLAN fallback confirmed; provider will retry on the next boot"')
+        success_exit = branch.index('exit 0', success)
+        self.assertNotIn('touch "$MODDIR/disable"', branch[success:success_exit])
 
     def test_install_and_session_check_before_starting(self):
         """Reject an unavailable provider before stopping or starting the radio."""

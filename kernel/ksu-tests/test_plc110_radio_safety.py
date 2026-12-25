@@ -90,6 +90,34 @@ class Plc110RadioSafetyTest(unittest.TestCase):
         self.assertLess(guard, legacy)
         self.assertIn('if [ "${PLC110_SESSION:-0}" = 1 ]; then', source[direct:guard])
 
+    def test_plc110_waits_for_android_wifi_and_wlan0_before_bringup(self):
+        """Defer WonderTap setup until Android Wi-Fi is on and wlan0 has IFF_UP."""
+        source = (RADIO / "stack.sh").read_text()
+        start = source.index("preflight() {")
+        end = source.index("\n}\n", start) + 2
+        function = source[start:end]
+        harness = self.root / "preflight.sh"
+        harness.write_text(
+            'getprop() { echo PLC110; }\n'
+            'settings() { echo "$WIFI_ON"; }\n'
+            'id() { echo 0; }\n'
+            'loaded() { return 0; }\n'
+            'etc_is_intact() { return 0; }\n'
+            'ip() { [ "$WLAN_STATE" != absent ] || return 1; '
+            'echo "2: wlan0: <BROADCAST,MULTICAST,$WLAN_STATE,LOWER_UP>"; }\n'
+            'log() { :; }\n' + function + '\npreflight\n')
+
+        def check(wifi_on, state):
+            return subprocess.run(
+                ["/bin/sh", str(harness)],
+                env=dict(os.environ, WIFI_ON=wifi_on, WLAN_STATE=state, PLC110_SESSION="1"),
+                text=True, capture_output=True, check=False)
+
+        self.assertEqual(check("0", "UP").returncode, 3)
+        self.assertEqual(check("1", "DOWN").returncode, 3)
+        self.assertEqual(check("1", "absent").returncode, 3)
+        self.assertEqual(check("1", "UP").returncode, 0)
+
     def test_global_memory_preparation_is_skipped(self):
         """Keep cache and compaction operations outside PLC110 startup."""
         source = (RADIO / "stack.sh").read_text()
