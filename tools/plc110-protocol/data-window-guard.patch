@@ -7,10 +7,10 @@ diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
          None
 +    }
 +
-+    /// Finds a data window with observed activity in the following two bins.
++    /// Finds a data window with activity in the next bin.
 +    ///
 +    /// A peer can leave the channel after its last acknowledgement. Reserving
-+    /// the end of a learned window reduces transmissions near that boundary.
++    /// the final bin of a learned window reduces transmissions near that boundary.
 +    ///
 +    /// @param now The current driver time.
 +    /// @return The delay until a usable window, or None without enough history.
@@ -30,7 +30,7 @@ diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
 +            }
 +        });
 +        // PHASE_BINS is 64. A rotation also handles a window across the period boundary.
-+        let eligible = seen & seen.rotate_right(1) & seen.rotate_right(2);
++        let eligible = seen & seen.rotate_right(1);
 +        if eligible == 0 { return self.wait(now); }
 +        let steps = eligible.rotate_right(bin).trailing_zeros() as u64;
 +        Some(if steps == 0 { 0 } else { steps * width - phase % width })
@@ -53,13 +53,13 @@ diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
              }
          }
          Some(wait)
-@@ -1333,6 +1367,30 @@
+@@ -1333,6 +1367,31 @@
          ip[6] = 17;
          assert!(syn_key(&frame::data_frame(remote, local, 5, 5, &ip), true).is_none());
          assert!(syn_key(&[0u8; 2], false).is_none());
 +    }
 +
-+    /// Verifies that bulk data avoids the end of a learned activity window.
++    /// Verifies that bulk data retains one trailing bin of a learned activity window.
 +    #[cfg(feature = "plc110-data-probe")]
 +    #[test]
 +    fn data_windows_leave_a_trailing_guard() {
@@ -73,7 +73,8 @@ diff --git a/crates/owly-awdl/src/driver.rs b/crates/owly-awdl/src/driver.rs
 +        windows.observe(Time(period + width * 11));
 +        windows.observe(Time(period + width * 12));
 +        assert_eq!(windows.data_wait(Time(period * 2 + width * 10)), Some(0));
-+        assert_eq!(windows.data_wait(Time(period * 2 + width * 11)), Some(width * 63));
++        assert_eq!(windows.data_wait(Time(period * 2 + width * 11)), Some(0));
++        assert_eq!(windows.data_wait(Time(period * 2 + width * 12)), Some(width * 62));
 +        assert_eq!(windows.data_wait(Time(period * (PHASE_HISTORY + 3))), None);
 +
 +        let mut wrapped = PeerWindows::new();
