@@ -49,6 +49,21 @@ echo -1000 > /proc/$$/oom_score_adj 2>/dev/null
 
 note() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$OUT"; }
 
+# @brief Determine whether the active radio session is ready for rate commands.
+session_is_ready() {
+    model=$1
+    event=$2
+    case "$model" in
+        PLC110)
+            case "$event" in *'PLC110 session ready'*) return 0 ;; esac
+            ;;
+        *)
+            case "$event" in *'session up as'*) return 0 ;; esac
+            ;;
+    esac
+    return 1
+}
+
 # preamble guard-interval mcs streams, slowest and most robust first.
 # Only the last entry and DISCOVER were exercised before this controller existed.
 rate_of() {
@@ -100,6 +115,7 @@ counter() {
 }
 
 idx=$TOP
+MODEL=$(getprop ro.product.model 2>/dev/null)
 mode=discover
 applied=""
 session=""
@@ -270,10 +286,16 @@ while :; do
     if [ -z "$index" ]; then
         session=""; session_ok=""
     elif [ "${session%%:*}" != "$index" ] || [ -z "$session_ok" ] || [ $((tick % 5)) -eq 0 ]; then
-        wanted=$(settings get system oshare_state 2>/dev/null)
-        event=$(grep -a -e 'session up as' -e 'session down' "$LOG" 2>/dev/null | tail -1)
+        if [ "$MODEL" = PLC110 ]; then
+            wanted=0
+            [ ! -f "$S/plc110-enabled" ] || wanted=1
+            event=$(grep -a -e 'PLC110 session ready' -e 'PLC110 session stopping' "$LOG" 2>/dev/null | tail -1)
+        else
+            wanted=$(settings get system oshare_state 2>/dev/null)
+            event=$(grep -a -e 'session up as' -e 'session down' "$LOG" 2>/dev/null | tail -1)
+        fi
         session="$index:$event"
-        case "$event" in *'session up as'*) session_ok=1 ;; *) session_ok="" ;; esac
+        if session_is_ready "$MODEL" "$event"; then session_ok=1; else session_ok=""; fi
     fi
 
     marker_fresh=""
