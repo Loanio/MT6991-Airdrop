@@ -47,7 +47,11 @@ for f in /sys/fs/cgroup/cgroup.procs /acct/cgroup.procs /dev/cg2_bpf/cgroup.proc
 done
 echo -1000 > /proc/$$/oom_score_adj 2>/dev/null
 
-note() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$OUT"; }
+note() {
+    message="$(date '+%m-%d %H:%M:%S') $*"
+    echo "$message" >> "$OUT"
+    [ "$MODEL" != PLC110 ] || log -t AirDrop "$message" 2>/dev/null || true
+}
 
 # @brief Determine whether the active radio session is ready for rate commands.
 session_is_ready() {
