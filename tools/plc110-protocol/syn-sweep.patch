@@ -9,7 +9,7 @@
  use crate::frame::Frame;
  use crate::{Action, Config, Input, Ipv6Packet, MacAddr, Node, PeerInfo, Time, UNICAST_QUEUE};
  
-@@ -40,6 +42,12 @@
+@@ -40,6 +42,18 @@
  const UNICAST_GAP_US: u64 = 2_000;
  /// Time between copies within an observed channel visit, in microseconds.
  const COPY_INTERVAL_US: u64 = 2_500;
@@ -19,6 +19,10 @@
 +/// Covers one AWDL period, including the first immediate copy.
 +#[cfg(feature = "plc110-data-probe")]
 +const SYN_SWEEP_COPIES: u8 = 85;
++/// Keeps ordinary duplicate count independent of the initial SYN sweep.
++fn should_schedule_copy(copy_count: u8, is_syn: bool) -> bool {
++    is_syn || copy_count > 1
++}
  /// Maximum number of frames waiting for another copy.
  const MAX_PENDING_COPIES: usize = 1024;
  
@@ -145,7 +149,7 @@
                              });
                          } else {
                              self.tx.copies_skipped += 1;
-@@ -597,6 +688,37 @@
+@@ -597,6 +688,43 @@
          assert!(copy_frame(&action).is_none());
      }
  
@@ -178,6 +182,13 @@
 +        ip[6] = 17;
 +        assert!(syn_key(&frame::data_frame(remote, local, 5, 5, &ip), true).is_none());
 +        assert!(syn_key(&[0u8; 2], false).is_none());
++    }
++
++    #[test]
++    fn syn_sweep_is_preserved_when_data_copies_are_one() {
++        assert!(!should_schedule_copy(1, false));
++        assert!(should_schedule_copy(1, true));
++        assert!(should_schedule_copy(2, false));
 +    }
 +
      /// Uses ordinary copy spacing when the receiver has no observed phase.
