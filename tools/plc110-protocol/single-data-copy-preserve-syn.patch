@@ -1,0 +1,41 @@
+--- a/crates/owly-awdl/src/driver.rs
++++ b/crates/owly-awdl/src/driver.rs
+@@ -57,6 +57,10 @@
+ /// Covers one AWDL period, including the first immediate copy.
+ #[cfg(feature = "plc110-data-probe")]
+ const SYN_SWEEP_COPIES: u8 = 85;
++/// Keeps ordinary duplicate count independent of the initial SYN sweep.
++fn should_schedule_copy(copy_count: u8, is_syn: bool) -> bool {
++    is_syn || copy_count > 1
++}
+ /// Delay before retrying unacknowledged TCP data on the radio.
+ #[cfg(feature = "plc110-data-probe")]
+ const DATA_RETRY_START_US: u64 = 50_000;
+@@ -1111,7 +1115,12 @@
+             acknowledge_tcp_data(&mut frame, false);
+             #[cfg(feature = "plc110-data-probe")]
+             let data = tracked_data(&frame);
+-            let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten();
++            #[cfg(feature = "plc110-data-probe")]
++            let is_syn = syn_key(&frame.bytes, false).is_some();
++            #[cfg(not(feature = "plc110-data-probe"))]
++            let is_syn = false;
++            let copy = should_schedule_copy(self.copy_count, is_syn)
++                .then(|| copy_frame(&frame)).flatten();
+             match self.send_unicast(frame, now) {
+                 Ok(()) => {
+                     #[cfg(feature = "plc110-data-probe")]
+@@ -1418,6 +1427,13 @@
+         ip[6] = 17;
+         assert!(syn_key(&frame::data_frame(remote, local, 5, 5, &ip), true).is_none());
+         assert!(syn_key(&[0u8; 2], false).is_none());
++    }
++
++    #[test]
++    fn syn_sweep_is_preserved_when_data_copies_are_one() {
++        assert!(!should_schedule_copy(1, false));
++        assert!(should_schedule_copy(1, true));
++        assert!(should_schedule_copy(2, false));
+     }
+ 
+     /// Verifies that bulk data retains one trailing bin of a learned activity window.
