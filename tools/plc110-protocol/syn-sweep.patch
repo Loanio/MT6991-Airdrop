@@ -26,7 +26,7 @@
  /// Maximum number of frames waiting for another copy.
  const MAX_PENDING_COPIES: usize = 1024;
  
-@@ -49,6 +57,60 @@
+@@ -49,6 +61,60 @@
      created: Time,
      frame: Frame,
      remaining: u8,
@@ -87,7 +87,7 @@
  }
  
  /// Selects a unicast data frame for independent transmission.
-@@ -297,6 +359,14 @@
+@@ -297,6 +363,14 @@
      }
  
      fn handle(&mut self, input: Input) {
@@ -102,7 +102,7 @@
          let actions: Vec<Action> = self.node.handle(input).collect();
          for a in actions {
              match a {
-@@ -353,6 +423,11 @@
+@@ -353,6 +427,11 @@
              return;
          }
          if !frame.to.is_multicast() {
@@ -114,7 +114,7 @@
              // All data injections pass through the slot and pacing checks.
              self.unicast.push_back((at, frame));
              return;
-@@ -398,7 +473,15 @@
+@@ -398,7 +477,15 @@
                      self.tx.copies += 1;
                      if copy.remaining > 1 {
                          copy.remaining -= 1;
@@ -131,7 +131,7 @@
                          self.copies.push_back(copy);
                      }
                  }
-@@ -419,8 +502,16 @@
+@@ -419,8 +506,16 @@
                  Ok(()) => {
                      if let Some(frame) = copy {
                          if self.copies.len() < MAX_PENDING_COPIES {
@@ -149,7 +149,7 @@
                              });
                          } else {
                              self.tx.copies_skipped += 1;
-@@ -597,6 +688,43 @@
+@@ -597,6 +692,44 @@
          assert!(copy_frame(&action).is_none());
      }
  
