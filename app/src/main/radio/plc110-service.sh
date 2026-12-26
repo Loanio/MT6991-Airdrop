@@ -91,7 +91,7 @@ refresh_uids() {
     mv -f "$tmp" "$S/plc110-app-uid" || return 1
 }
 refresh_uids || exit 1
-export PLC110_TX_COPIES=3
+export PLC110_TX_COPIES=1
 while true; do
     # @brief KSU may be disabled while the daemon is running.
     if ! project_module_enabled; then
