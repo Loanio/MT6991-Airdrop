@@ -148,3 +148,7 @@ git -C "$destination" apply "$here/ack-window-bypass.patch"
 # @brief Spread pure TCP ACK copies across AWDL slot opportunities.
 git -C "$destination" apply --check "$here/ack-copy-spacing.patch"
 git -C "$destination" apply "$here/ack-copy-spacing.patch"
+
+# @brief Preserve the SYN sweep while reducing ordinary unicast copies.
+git -C "$destination" apply --check "$here/single-data-copy-preserve-syn.patch"
+git -C "$destination" apply "$here/single-data-copy-preserve-syn.patch"
