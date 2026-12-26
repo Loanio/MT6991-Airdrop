@@ -81,7 +81,7 @@
      multicast: VecDeque<(Time, Frame)>,
      /// The radio's queue was full at the last try.
      full: bool,
-@@ -286,21 +339,86 @@
+@@ -286,21 +339,90 @@
              }
              return;
          }
@@ -153,7 +153,12 @@
 +                transmission_wait(now, Time(0), self.next_unicast, node.send_wait(frame.to, now)) == Some(0));
 +            let Some(index) = ready else { return; };
 +            let (at, frame) = self.unicast.remove(index).expect("frame exists");
-+            let copy = (self.copy_count > 1).then(|| copy_frame(&frame)).flatten();
++            #[cfg(feature = "plc110-data-probe")]
++            let is_syn = syn_key(&frame.bytes, false).is_some();
++            #[cfg(not(feature = "plc110-data-probe"))]
++            let is_syn = false;
++            let copy = should_schedule_copy(self.copy_count, is_syn)
++                .then(|| copy_frame(&frame)).flatten();
 +            match self.air.send(frame) {
 +                Ok(()) => {
 +                    if let Some(frame) = copy {
